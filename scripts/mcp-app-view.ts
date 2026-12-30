@@ -339,7 +339,7 @@ setInterval(out, 100);
   writeFileSync(file, host);
   // The DevTools protocol (real time and real frames: --dump-dom runs no
   // animation frames, and the views measure in one)
-  const proc = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check", `--user-data-dir=${join(dir, "profile")}`, "--allow-file-access-from-files", "--remote-debugging-port=0", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+  const proc = spawn(chrome, ["--headless=new", "--use-mock-keychain", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check", `--user-data-dir=${join(dir, "profile")}`, "--allow-file-access-from-files", "--remote-debugging-port=0", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   let ws: WebSocket | null = null;
   try {
     const endpoint = await new Promise<string>((resolve, reject) => {

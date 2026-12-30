@@ -8,6 +8,7 @@
 // Run: node scripts/check.mjs app-ai-api
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
+import { mock } from "node:test";
 import OpenAI from "openai";
 import Anthropic from "@anthropic-ai/sdk";
 import { generateText, streamText, tool, stepCountIs } from "ai";
@@ -17,7 +18,7 @@ import { z } from "zod";
 import { readFileSync } from "node:fs";
 import { NEURON_USD, aiDeps, runAppAi, type AiDeps } from "../src/capabilities/hosting/app-ai";
 import { APP_AI_KEY, aiKeyEnv, handleAppAiApi, isAppAiRequest, resolveModel, tokenNeurons } from "../src/capabilities/hosting/app-ai-api";
-import { parseGateway, parseWorkersAi } from "../src/capabilities/hosting/app-ai-catalog";
+import { parseGateway, parseWorkersAi } from "../src/capabilities/hosting/app-ai-catalog-read";
 import { UsageMeter, checkChat, checkMessages, pumpStream, type WireLimits } from "../src/capabilities/hosting/app-ai-wire";
 import { AI_HOLD_MS, USAGE_PRICES, companySink, usageBuffer } from "../src/platform/usage";
 import { fakeCompany } from "./app-fakes";
@@ -577,6 +578,8 @@ await test("errors in each format, with the provider's words only about the requ
 
 // ---------- the company's budget ----------
 
+// In the middle of a month: a call that never reported counts in the month it started
+mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-14T12:00:00Z") });
 await test("the budget: calls at once can't pass it together; each is settled once; one that never reports counts at its most", async () => {
   const c = fakeCompany();
   try {
@@ -611,6 +614,7 @@ await test("the budget: calls at once can't pass it together; each is settled on
     c.cleanup();
   }
 });
+mock.timers.reset();
 
 await test("a worker app with \"ai\" has the keys in its env, and keeps its own", async () => {
   const c = fakeCompany();

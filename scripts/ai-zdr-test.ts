@@ -1,5 +1,5 @@
 // Zero data retention (ZDR) for EU companies' calls to other makers' models
-// (app-ai-zdr.ts, app-ai.ts gatewayFor, app-ai-gateway.ts zdrProblem): those
+// (app-ai-zdr.ts, app-ai.ts gatewayFor): those
 // that offer it only through the gateway that has it on, else refused and
 // nothing sent; the others, and other companies, as before. The gateway and its
 // settings are played; what Cloudflare really does with the setting is
@@ -9,9 +9,10 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { aiDeps, runAppAi, type AiDeps } from "../src/capabilities/hosting/app-ai";
 import { APP_AI_KEY, handleAppAiApi } from "../src/capabilities/hosting/app-ai-api";
-import { parseGateway, parseWorkersAi, type AiModelInfo } from "../src/capabilities/hosting/app-ai-catalog";
-import { ZDR_REFUSED_MS, ZDR_SETTINGS_MS, ZDR_UNREAD_MS, forgetZdrSettings, gatewayConfig, keptBy, zdrGatewayConfig } from "../src/capabilities/hosting/app-ai-gateway";
-import { ZDR_MODELS } from "../src/capabilities/hosting/app-ai-zdr";
+import { aiLate, type AiModelInfo } from "../src/capabilities/hosting/app-ai-catalog";
+import { parseGateway, parseWorkersAi } from "../src/capabilities/hosting/app-ai-catalog-read";
+import { gatewayConfig } from "../src/capabilities/hosting/app-ai-gateway";
+import { ZDR_MODELS, ZDR_REFUSED_MS, ZDR_SETTINGS_MS, ZDR_UNREAD_MS, forgetZdrSettings, keptBy, zdrFor, zdrGateway, zdrGatewayConfig } from "../src/capabilities/hosting/app-ai-zdr";
 import { unclassified, zdrAlerts } from "../src/capabilities/hosting/app-ai-zdr-alert";
 import { forgetAiCatalog } from "../src/capabilities/hosting/app-ai-catalog";
 import { MOST_CALLS, MOST_USD, PAIRS, ending, proof } from "./ai-zdr-proof";
@@ -60,7 +61,7 @@ function platform(o: { region?: "eu" | null | Error; settings?: () => Response |
     meter: () => {},
     budget: { hold: async (_, n) => o.blocked ?? (holds.push(n), null), settle: async () => {} },
     gateway: { gatewayId: "gw", accountId: "acc", token: "tok" },
-    ...(o.noZdr ? {} : { zdrGateway: { gatewayId: o.blank ? "" : "gw-zdr", accountId: "acc", token: "tok", zdr: true as const } }),
+    ...(o.noZdr ? {} : { zdr: (id: string, region: string) => zdrGateway({ gatewayId: o.blank ? "" : "gw-zdr", accountId: "acc", token: "tok", zdr: true }, id, region, deps.fetch!, now) }),
     region: async () => {
       if (o.region instanceof Error) throw o.region;
       return o.region === undefined ? "eu" : o.region;
@@ -304,8 +305,26 @@ await test("the setup: AI_GATEWAY_ZDR_ID beside the gateway's account and token;
   assert.equal(zdrGatewayConfig({ ...env, AI_GATEWAY_ZDR_ID: undefined }), undefined);
   for (const blank of ["", " \n"]) assert.equal(zdrGatewayConfig({ ...env, AI_GATEWAY_ZDR_ID: blank })!.gatewayId, "");
   const deps = aiDeps({ ...env, DB: { prepare: () => { throw new Error("no database"); } } } as any, { companyId: "c-unknown", app: "a", env: "production", tier: "paid" }, () => {});
-  assert.equal(deps.zdrGateway!.gatewayId, "gw-zdr");
+  aiLate.zdr = zdrFor;
+  assert.equal(await deps.zdr!(OPUS, "eu"), null);
+  await assert.rejects(deps.zdr!(HAIKU, "moving"), refused);
   await assert.rejects(deps.region(), "not known: throws");
+  const off = aiDeps({ ...env, AI_GATEWAY_ZDR_ID: undefined } as any, { companyId: "c", app: "a", env: "production", tier: "paid" }, () => {});
+  assert.equal(off.zdr, undefined, "the secret unset: not in use");
+  assert.match(readFileSync("src/entry.ts", "utf8"), /aiLate\.zdr = async \(env, id, region\) => \(await late\(\)\)\.zdrFor\(env, id, region\);/);
+});
+
+await test("the Worker's second part doesn't load: an EU company's call to another maker fails and nothing is sent; Workers AI and other companies go on", async () => {
+  for (const region of ["eu", null] as const) {
+    const p = platform({ region });
+    p.deps.zdr = async () => {
+      throw new Error("the second part doesn't load");
+    };
+    await runAppAi(p.deps, caller, TEXT, { prompt: "x" });
+    if (region) await assert.rejects(runAppAi(p.deps, caller, HAIKU, { prompt: "x" }));
+    else await runAppAi(p.deps, caller, HAIKU, { prompt: "x" });
+    assert.equal(models(p.sent).length, region ? 0 : 1);
+  }
 });
 
 await test("the list: no model known not to offer it; every maker's model our skills name is in it", () => {

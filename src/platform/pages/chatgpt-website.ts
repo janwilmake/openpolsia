@@ -8,17 +8,15 @@
 //     (plans, own domain, selling through a payment processor, export, no
 //     backup of data and files together),
 //   learn.chatgpt.com/docs/sites/usage-and-cost (free hosting until 31 Jan
-//     2027, then credits: allowance per plan, rates),
-//   help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt
-//     (custom MCP servers: Business, Enterprise and Edu, on the web).
+//     2027, then credits: allowance per plan, rates).
 // Read them again before changing a row, and after 1 February 2027 (hosting
-// then costs credits). When ChatGPT's plugin directory has us, the plan rows
-// change here and in clients.ts (/chatgpt). Our side: capabilities.ts,
+// then costs credits). We are in ChatGPT's plugins since 30 Dec 2026; on
+// which plans it connects isn't tried yet, here and in clients.ts (/chatgpt). Our side: capabilities.ts,
 // connect-pages.ts (CHATGPT_ACCESS), mcp-chatgpt.ts and the price markers.
 //
 // Written naming OpenPolsia (brandText renames it on firmkit.ai).
 import { AI_WEBSITE_CSS } from "./claude-website";
-import { appLd, faqBlock, faqLd, page } from "./site-kit";
+import { CHATGPT_LISTING, appLd, faqBlock, faqLd, page } from "./site-kit";
 
 const PATH = "/can-chatgpt-build-a-website";
 /** The day OpenAI's pages were read, as the page says it */
@@ -26,18 +24,17 @@ export const CHATGPT_WEBSITE_CHECKED = "20 December 2026";
 
 const SITES = "https://help.openai.com/en/articles/20001339-creating-and-using-chatgpt-sites";
 const COST = "https://learn.chatgpt.com/docs/sites/usage-and-cost";
-const CUSTOM_MCP = "https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt";
 const out = (href: string, text: string) => `<a href="${href}" target="_blank" rel="noopener">${text}</a>`;
 
 const GET_STARTED = `<a class="btn btn-ink" href="/start">Get started</a>`;
 
 /** [what, ChatGPT Sites, ChatGPT and your own accounts, OpenPolsia] */
 const ROWS: [string, string, string, string][] = [
-  ["Which plan", "ChatGPT Plus, Pro, Business or Enterprise. Not Free or Go", "Any: ChatGPT writes the code, you put it online", "In ChatGPT: Business, Enterprise or Edu for now. On another plan, use it from Claude or Grok"],
+  ["Which plan", "ChatGPT Plus, Pro, Business or Enterprise. Not Free or Go", "Any: ChatGPT writes the code, you put it online", `In ChatGPT: connect our plugin, ${CHATGPT_LISTING.name}. We haven't tried it on every plan. Or use it from Claude or Grok`],
   ["What you get", "A website or a small app with a database", "Anything your host can run", "A website and small apps with a database"],
   ["Your own domain", "Yes, one you already own. You set the records where you bought it", "Yes: you connect it at your host", "Yes: free for your website; SSL included"],
   ["Payments", "Yes, through a payment company such as Stripe. You connect it and look after it", "Yes: with your own Stripe account", "Yes, with a saved card and auto-recharge or a monthly top-up: a Stripe account in your name, set up from the chat. Refunds and price changes: from Claude or in Stripe, not from ChatGPT"],
-  ["Email on your domain", "Not mentioned on OpenAI's page about Sites", "A separate service", "Yes, with a saved card; your AI drafts the replies"],
+  ["Email on your domain", "Not mentioned on OpenAI's page about Sites", "A separate service", "Yes, with a saved card and auto-recharge or a monthly top-up; your AI drafts the replies"],
   ["Use another AI later", "ChatGPT can export the code. Sites has no built-in backup of your data and files together", "Yes: it's your code, at your host", "Yes: Claude, ChatGPT, Grok and others work on the same company"],
   ["Cost next to your AI plan", "Hosting is free through 31 January 2027. After that, use above your plan's monthly allowance costs extra", "The host, the domain and Stripe's fees", "Free to start; usage above {{FREE_ALLOWANCE_USD}} a month at cost + 10%. On sales: {{FEE_SALES}}"],
   ["Pick it if", "You pay for ChatGPT and want a site today", "You like to choose each service, or you sell a lot", "You want site, email and payments in one place, or don't want to depend on one AI"]
@@ -56,7 +53,7 @@ const FAQ: [string, string][] = [
   ["Can I sell on a ChatGPT Site?", "Yes, through a payment company such as Stripe. Card details may only go to that company, never through your site."],
   ["What does ChatGPT Sites cost?", `Hosting is free through 31 January 2027. From 1 February, OpenAI plans to charge for use above a monthly allowance: 125 credits on Plus. An own domain takes about 25 a month, a site with a database about 25, and 100,000 requests about 15. See ${out(COST, "OpenAI's rates")}.`],
   ["When is OpenPolsia the wrong choice?", "When you pay for ChatGPT and only need a site: use Sites. Also when you sell a lot and only want to pay Stripe's fees, or want a ready-made system for a large shop."],
-  ["Can I use OpenPolsia inside ChatGPT?", `On Business, Enterprise and Edu, as a ${out(CUSTOM_MCP, "custom MCP server")} that your admin adds. OpenAI doesn't name Plus and Pro for that. See <a href="/chatgpt">the ChatGPT guide</a>.`],
+  ["Can I use OpenPolsia inside ChatGPT?", `Yes: open ${out(CHATGPT_LISTING.url, `our plugin, ${CHATGPT_LISTING.name}`)}, press Connect and sign in. We haven't tried it on every ChatGPT plan yet. See <a href="/chatgpt">the ChatGPT guide</a>.`],
   ["And Claude or Grok?", 'Claude needs a host for your own domain and payments. See <a href="/can-claude-build-a-website">the same question for Claude</a>, and <a href="/can-grok-build-a-website">for Grok</a>.']
 ];
 
@@ -70,7 +67,7 @@ export function chatgptWebsitePage(): string {
   <section class="sec cw"><div class="wrap">
     <h2>Three ways to do it</h2>
     <div class="tbl"><div class="tbl-scroll"><table><tr><th></th><th>ChatGPT Sites</th><th>ChatGPT + your own host and Stripe</th><th>OpenPolsia</th></tr>${ROWS.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</table></div></div>
-    <p class="legal">OpenPolsia is ours. What ChatGPT does: from OpenAI's pages on ${out(SITES, "Sites")}, ${out(COST, "what Sites costs")} and ${out(CUSTOM_MCP, "custom MCP servers")}, read ${CHATGPT_WEBSITE_CHECKED}. We haven't built a shop with Sites ourselves.</p>
+    <p class="legal">OpenPolsia is ours. What ChatGPT does: from OpenAI's pages on ${out(SITES, "Sites")} and ${out(COST, "what Sites costs")}, read ${CHATGPT_WEBSITE_CHECKED}. We haven't built a shop with Sites ourselves.</p>
   </div></section>
   <section class="sec"><div class="wrap">
     <h2>With ChatGPT Sites, step by step</h2>

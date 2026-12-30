@@ -117,6 +117,7 @@
 
 import { holdsCustomerData, requireDpa, subprocessor } from "../../platform/subprocessors";
 import { outsideEuRefusalStrict, outsideEuState } from "../../platform/outside-eu";
+import { dpaWaits } from "../../platform/dpa-waits";
 import { isDbTrouble } from "../../platform/db-retry";
 import { CARD_GATE, FREE_ALLOWANCE_USD, pricingV3BillingOn } from "../../platform/pricing";
 import { billingState } from "../payments/billing-state";
@@ -186,7 +187,7 @@ import { makeMasker } from "../../platform/net-guard";
 import { parsePhoneSetting, lenientPhoneSetting, PHONE_ENV_NAMES, type PhoneAppSettings } from "../phone/phone-settings";
 import { loadPhoneKey, phoneAppEnv, type PhoneKey } from "../phone/phone-keys";
 import { appPhoneSecret, phoneHookSignature } from "../phone/phone-sign";
-import { secretNameError, resolveSecrets, resolvedVersion, secretValuesFor, accountSecretsFor, accountOwnerChanged, ownerSeen, forgetAppSecrets, keepAccountMasks, maskValues, maskVersion, levelText, MAX_SECRETS, PAYMENT_ENV_NAMES, NO_ACCOUNT_SECRETS, type AccountSecrets } from "../../platform/secrets";
+import { appSecretLevels, secretNameError, resolveSecrets, resolvedVersion, secretValuesFor, accountSecretsFor, accountOwnerChanged, ownerSeen, forgetAppSecrets, keepAccountMasks, maskValues, maskVersion, levelText, MAX_SECRETS, PAYMENT_ENV_NAMES, NO_ACCOUNT_SECRETS, type AccountSecrets } from "../../platform/secrets";
 import { CompanyStripe, STRIPE_LOCAL_SQL, STRIPE_TEST_TRIGGERS, SYNTHETIC_TEST_EVENTS, syntheticTestEvent, parseStripeSettings, lenientStripeSettings, eventMatches, appHolder, type StripeAppSettings } from "../payments/stripe-apps";
 import { isStripeApiUrl, handleStripeApi } from "../payments/stripe-proxy";
 import { APP_MAIL_KEY, APP_MAIL_LIMITS, APP_MAIL_SQL, CompanyAppMail, isAppMailRequest, handleAppMailApi, testEmails, type AppEmail, type AppMailAnswer, type AppMailEvent, type SuppressReason } from "../email/app-mail";
@@ -1099,6 +1100,21 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
       h.delete(PAY_HEADER);
       request = new Request(request, { headers: h });
     }
+    // Twilio: no WhatsApp for a company that holds customer data (whatsapp-gate.ts);
+    // and inside that, so it sees every answer, the company's phone key goes to
+    // the region its numbers are in (phone-ireland.ts): the phone apps need not
+    // know. The rest as it is
+    if (/(^|\.)twilio\.com\.?$/i.test(host)) {
+      const { twilioWithoutWhatsApp, phoneApi } = await late();
+      const res = await twilioWithoutWhatsApp(this.env, props.companyId, request, async (r) => {
+        const to = await phoneApi(r, this.env, props.companyId);
+        if (to instanceof Response) return to;
+        const o = await sendOutbound(to, max);
+        return "res" in o ? o.res : new Response("tooLarge" in o ? "Blocked by OpenPolsia: request body too large." : `Request failed: ${o.error.slice(0, 200)}`, { status: "tooLarge" in o ? 413 : 502 });
+      });
+      log(res.status);
+      return res;
+    }
     const out = await sendOutbound(request, max);
     if ("tooLarge" in out) {
       log("too_large");
@@ -1483,6 +1499,12 @@ const APP_DB_MOVE_COLUMNS: [string, string][] = [
   ["retired_deleted_at", "TEXT"]
 ];
 
+/** appsWithModels: its live apps with AI models or video calls, and the names of the secrets each app gets */
+export interface AppsWithModels {
+  ai: string[];
+  meet: string[];
+  secrets: { app: string; names: string[] }[];
+}
 interface AppRow {
   name: string;
   folder: string;
@@ -2286,7 +2308,7 @@ export class CompanyApps {
       bill: (app, n) => this.usage.add(app, { emails: n }),
       onPaused: (reason, ownerKnows) => this.o.onAppMailPaused?.(reason, ownerKnows),
       waitUntil: (p) => this.o.state?.waitUntil?.(p),
-      // Its sign-in links, the one app email a company that holds customer data still sends (app-mail.ts signInLinkMail)
+      // Its sign-in links, the one app email a company that holds customer data still sends while Resend has no DPA (app-mail.ts signInLinkMail)
       signInLink: async (app, env) => {
         const a = this.app(app);
         const v = a ? this.version(env === "preview" ? a.preview_version : a.production_version) : undefined;
@@ -2555,9 +2577,9 @@ export class CompanyApps {
    *  off. */
   async aiHold(name: string, env: AppEnv, id: string, neurons: number): Promise<string | null> {
     if (!id || !(neurons >= 0) || !Number.isFinite(neurons)) return "AI isn't available for this app.";
-    // An EU company: every model (Workers AI's run worldwide too) only after
-    // the founder's yes (outside-eu.ts; app-ai.ts reserveAi). Unread: throws
-    // (the call: "try again")
+    // An EU company whose owner blocks AI outside the EU: no model (Workers
+    // AI's run worldwide too; outside-eu.ts; app-ai.ts reserveAi). Unread:
+    // throws (the call: "try again")
     const outside = this.o.env?.DB ? await outsideEuRefusalStrict(this.o.env.DB, await this.o.companyId(), "ai") : null;
     if (outside) return outside;
     const refused = (): string | null => {
@@ -5746,9 +5768,8 @@ export class CompanyApps {
     // (and its salt: an app made again under the same name has a new AUTH_SECRET)
     const salt = this.authOn(v) ? this.authSalt(name) : null;
     const epochTag = epoch || salt ? `:e${epoch}${salt ? `.${salt.slice(0, 8)}` : ""}` : "";
-    // Sign-in by email link only (a company that holds customer data:
-    // app-auth.ts appAuthEnv): its own sandbox, so the Google and Microsoft
-    // buttons come and go with the switch
+    // Email links only, while Google and Microsoft sign-in wait for the
+    // owner's yes: its own sandbox, so the buttons come with that yes
     const emailOnlyTag = this.authOn(v) && this.emailOnlyNow ? ":eo" : "";
     // Phone: a new restricted key (phone.ts) starts a new sandbox
     const phoneTag = trusted && this.phoneOf(v) && this.phoneKeyCache?.key ? `:ph${syncHash([this.phoneKeyCache.key.version])}` : "";
@@ -5901,9 +5922,7 @@ export class CompanyApps {
     // Sign-in: the app environment's session key and the broker's address
     // (app-auth.ts; derived, so the sandbox id needs nothing of it)
     const methods = this.authMethods(v);
-    // (the switch as its sandbox id says it: emailOnly, then the env)
-    if (methods) await this.emailOnly();
-    const authEnv = methods ? await appAuthEnv(this.o.env, companyId, name, env, this.authEpoch(name, env), methods.google || methods.microsoft, this.authSalt(name)) : {};
+    const authEnv = methods ? await appAuthEnv(this.o.env, companyId, name, env, this.authEpoch(name, env), (methods.google || methods.microsoft) && !(await this.emailOnly()), this.authSalt(name)) : {};
     // Calls with a webhook: the key its events are signed with (meet.ts;
     // derived, so the sandbox id needs nothing of it)
     const meet = this.meetOf(v);
@@ -6818,15 +6837,12 @@ export class CompanyApps {
     }
   }
 
-  /** Its apps sign in by email link only: the switch "This company holds
-   *  customer data" is on and neither Google nor Microsoft has a DPA with us
-   *  (subprocessors.ts). As last read, for sandboxId (synchronous); the
-   *  switch itself is kept SWITCH_CACHE_MS. A failed read throws. */
+  /** Its apps sign in by email link only until the owner's yes
+   *  (dpa-waits.ts). As last read, for sandboxId (synchronous). A failed
+   *  read throws: no env is built on a guess. */
   private emailOnlyNow = false;
   async emailOnly(): Promise<boolean> {
-    const db = this.o.env?.DB;
-    this.emailOnlyNow = !!db && !subprocessor("google-signin").dpa && !subprocessor("microsoft-signin").dpa && (await holdsCustomerData(db, await this.o.companyId()));
-    return this.emailOnlyNow;
+    return (this.emailOnlyNow = !!this.o.env?.DB && (await dpaWaits(this.o.env.DB, await this.o.companyId())));
   }
 
   /** The company's phone key (phone-keys.ts), kept a minute; phoneChanged
@@ -6834,7 +6850,7 @@ export class CompanyApps {
   private phoneKeyCache: { key: PhoneKey | null; at: number } | null = null;
   async phoneKey(): Promise<PhoneKey | null> {
     if (this.phoneKeyCache && Date.now() - this.phoneKeyCache.at < 60_000) return this.phoneKeyCache.key;
-    // A company that holds customer data, and Twilio has no DPA with us yet
+    // A company that holds customer data, while Twilio has no DPA with us
     // (subprocessors.ts): no key in its apps. That changes the sandbox id
     // (phoneTag), so warm sandboxes with the old key aren't used again (and
     // turning the switch on rotates the key at Twilio: phoneOffForCustomerData).
@@ -6842,9 +6858,9 @@ export class CompanyApps {
     // env is built without the key (its sandbox id too: phoneTag), and the
     // next build asks again
     const companyId = await this.o.companyId();
-    // An EU company: Twilio only after the founder's yes (outside-eu.ts; its
-    // state unread throws too)
-    if (this.o.env?.DB && ((!subprocessor("twilio").dpa && (await holdsCustomerData(this.o.env.DB, companyId))) || !(await outsideEuState(this.o.env.DB, companyId)).on)) {
+    // An EU company whose owner blocks phone (outside-eu.ts; its state unread
+    // throws too)
+    if (this.o.env?.DB && ((!subprocessor("twilio").dpa && (await holdsCustomerData(this.o.env.DB, companyId))) || (await outsideEuState(this.o.env.DB, companyId)).blocked)) {
       this.phoneKeyCache = { key: null, at: Date.now() };
       return null;
     }
@@ -6924,7 +6940,6 @@ export class CompanyApps {
    *  "phone" starts again with the new one. */
   phoneChanged() {
     this.phoneKeyCache = null;
-    this.emailOnlyNow = false;
     this.maskCache = null;
     this.recordsChanged();
   }
@@ -6936,6 +6951,16 @@ export class CompanyApps {
     if (!a) return null;
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
     return v ? this.phoneOf(v) : null;
+  }
+
+  /** The live apps that use AI models and those with video calls: what a
+   *  block of AI outside the EU stops (outside-eu-switch.ts). secrets: the
+   *  names each app lists that are set (its own, the company's, or the
+   *  account's where they reach it). */
+  async appsWithModels(): Promise<AppsWithModels> {
+    const account = await this.accountSecrets().catch(() => null);
+    const uses = ([...this.sql.exec("SELECT * FROM app ORDER BY name")] as AppRow[]).map((a) => ({ app: a.name, v: this.onVersion(a.name, "production") })).map((x) => ({ app: x.app, uses: x.v ? this.usesOf(x.v) : {} }) as { app: string; uses: SandboxUses });
+    return { ai: uses.filter((x) => x.uses.ai).map((x) => x.app), meet: uses.filter((x) => x.uses.meet).map((x) => x.app), secrets: appSecretLevels(this.sql, account).map((x) => ({ app: x.app, names: Object.keys(x.secrets).filter((n) => x.secrets[n]) })) };
   }
 
   /** The apps that ask for phone (live or preview), for the phone tool. */

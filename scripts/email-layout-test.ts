@@ -78,7 +78,7 @@ async function samples(brand: Brand): Promise<Sample[]> {
     brand,
     kind: "New sign-up",
     person: { id: "u_sample", name: "Sam Baker", email: "sam@example.com", picture: "https://lh3.googleusercontent.com/a/sample" },
-    rows: [{ label: "Links", links: ["https://sample-bakery.example/", "https://instagram.com/samplebakery"] }, { label: "Came from", value: "google.com (Search)" }, { label: "AI tapped", value: "Claude ×2, ChatGPT (can't connect yet)" }],
+    rows: [{ label: "Links", links: ["https://sample-bakery.example/", "https://instagram.com/samplebakery"] }, { label: "Came from", value: "google.com (Search)" }, { label: "AI tapped", value: "Claude ×2, ChatGPT (our listing)" }],
     texts: [{ label: "Found", text: "A sourdough bakery in Utrecht; orders by phone only." }]
   });
   return [

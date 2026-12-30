@@ -75,7 +75,7 @@ async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>)
     case "outObject":
       // A background move's: its alarm, its write watch (app-move-job.ts)
       if (a.op === "alarm" || a.op === "watch" || a.op === "written" || a.op === "unmark")
-        return read(await objectWatch(apps.moveOut, s(a.name), s(a.incarnation), objectOf(a.object), a.op, s(a.cursor), { prior: a.prior ?? null, ...(a.schema ? { schema: s(a.schema) } : {}), ...(a.gone ? { gone: s(a.gone) } : {}) }));
+        return read(await objectWatch(apps.moveOut, s(a.name), s(a.incarnation), objectOf(a.object), a.op, s(a.cursor), { prior: a.prior ?? null, ...(a.schema ? { schema: s(a.schema) } : {}), ...(a.gone ? { gone: s(a.gone) } : {}), ...(a.sign === true ? { sign: true } : {}) }));
       return read(await out.objectOp(s(a.name), s(a.incarnation), objectOf(a.object), a.op === "counts" ? "counts" : "export", a.cursor ?? null));
     case "outFinish":
       return wrote(
@@ -105,7 +105,7 @@ async function moveStepOf(d: MoveStepDeps, step: string, a: Record<string, any>)
     }
     // A background move (app-move-job.ts): its freeze in batches, and the job itself
     case "outFreezeSome":
-      return read(await freezeSome(apps.moveOut, s(a.name), s(a.incarnation), objectsOf(a.objects), Math.min(Math.max(Number(a.ms) || 0, 1000), 15 * 60_000), Array.isArray(a.rest) ? a.rest.map(s) : undefined));
+      return read(await freezeSome(apps.moveOut, s(a.name), s(a.incarnation), objectsOf(a.objects), Math.min(Math.max(Number(a.ms) || 0, 1000), 15 * 60_000), Array.isArray(a.rest) ? a.rest.map(s) : undefined, a.renew === true));
     case "outSettleSome":
       return read(await settleSome(apps.moveOut, s(a.name), s(a.incarnation), (Array.isArray(a.objects) ? a.objects : []).map((x: any) => ({ ...objectOf(x), epoch: s(x?.epoch), schema: s(x?.schema) }))));
     case "outRested":

@@ -334,6 +334,7 @@ await test("sent once, a day to a week after the interview, to their AI's page; 
   founder("r-invold"); event("r-invold", "interview_ai", "claude", T - 2 * DAY);
   main.prepare(`INSERT INTO company_invite (id, token_hash, company_id, email, role, invited_by, created_at, expires_at) VALUES ('inv_2', 'h2', 'c-rco', 'r-invold@example.com', 'member', 'r-co', ?, ?)`).run(iso(T - 9 * DAY), T - DAY);
   founder("r-de"); event("r-de", "interview_ai", "claude", T - 2 * DAY); event("r-de", "start_fetched", "claude", T - 2 * DAY);
+  founder("r-gpt"); event("r-gpt", "interview_connect", "chatgpt", T - 2 * DAY); // our listing opened: no interview, no plan in a chat
   founder("r-unread", { brand: "firmkit" }); event("r-unread", "interview_ai", "grok-bot", T - 2 * DAY);
   founder("r-other"); event("r-other", "interview_ai", "claude", T - 2 * DAY); event("r-other", "start_fetched", "other", T - 2 * DAY);
   founder("r-gother"); event("r-gother", "interview_ai", "grok-bot", T - 2 * DAY); event("r-gother", "start_fetched", "other", T - 2 * DAY);

@@ -106,7 +106,7 @@ origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 
 const home = mkdtempSync(join(tmpdir(), "op-diagrams-"));
 const port = 9300 + Math.floor(Math.random() * 600);
-const chrome: ChildProcess = spawn(CHROME, ["--headless=new", "--disable-gpu", "--no-first-run", "--no-sandbox", `--remote-debugging-port=${port}`, `--user-data-dir=${home}`, "--window-size=1280,900", "about:blank"], { stdio: "ignore" });
+const chrome: ChildProcess = spawn(CHROME, ["--headless=new", "--use-mock-keychain", "--disable-gpu", "--no-first-run", "--no-sandbox", `--remote-debugging-port=${port}`, `--user-data-dir=${home}`, "--window-size=1280,900", "about:blank"], { stdio: "ignore" });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let target: { webSocketDebuggerUrl: string } | null = null;
 for (let i = 0; i < 100 && !target; i++) {

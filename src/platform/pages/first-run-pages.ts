@@ -3,9 +3,9 @@
 // (interview). Links and plain forms: they work without script; the one
 // small script only copies.
 //
-// /start/interview: Claude, Grok Bot and ChatGPT (not yet: says so), big, the first two opening the founder's own
+// /start/interview: Claude, Grok Bot and ChatGPT, big, the first two opening the founder's own
 // AI with the message filled in (through /start/interview/go/<ai>, which
-// counts the click); right under them a person instead (Jan's /call, or a
+// counts the click), ChatGPT our listing there (counted too); right under them a person instead (Jan's /call, or a
 // number Jan calls: /waitlist/call); then the message to copy for another AI.
 // Before it, for a new account without a website or social yet (first-run.ts
 // askLink): the home page's field and nothing else (joinForm: its label,
@@ -14,11 +14,11 @@
 // links only: linked from nowhere since 18 Dec; the plan comes by email).
 // /add, /add/claude, /add/grok-bot: connect the founder's AI (which AI; its 4 steps).
 import type { Brand } from "../brand";
-import { fill, stringsOf, type Lang } from "../strings";
+import { fill, rich, stringsOf, type Lang } from "../strings";
 import { CLIENTS } from "./clients";
-import { icon, logo, esc } from "./site-kit";
-import { copyBox, copyScript, shell } from "./start-pages";
-import { CHATGPT_PATH_CLIENT, startAiOptions } from "./start-ais";
+import { CHATGPT_LISTING, icon, esc } from "./site-kit";
+import { chatgptName, copyBox, copyScript, shell } from "./start-pages";
+import { CHATGPT_PATH_CLIENT, startAiAddPath, startAiOptions } from "./start-ais";
 import { JOIN_FORM_CSS, fieldExamples, joinForm } from "./join";
 import { SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN } from "./account-nav";
 import type { ConnectVideo, PlanError } from "../first-run";
@@ -37,7 +37,6 @@ const CSS = `
 .opts.big .opt .tile .logo{width:27px;height:27px}
 .opts.big+.note{margin-top:10px}
 .person{margin-top:14px;font-size:16px}
-.notyet{margin:16px 0;padding:14px 16px;border:1px solid var(--rule);border-radius:14px;font-size:16px;line-height:1.5}
 .person a{color:var(--forest);font-weight:600}
 .more{margin-top:30px;border-top:1px solid var(--rule);padding-top:18px}
 textarea.line{height:auto;min-height:120px;padding:12px 16px;font:16px/1.5 var(--sans);resize:vertical}
@@ -50,21 +49,32 @@ const PERSON = (lang: Lang) => {
   return `<p class="person">${esc(s.person)} <a href="/call">${esc(s.call)}</a> · <a href="/waitlist/call">${esc(s.number)}</a></p>`;
 };
 
-/** /start/interview. message: the whole interview, as the buttons fill it in;
- *  chatgpt: they tapped ChatGPT, which can't connect yet */
-export function interviewPageHTML(v: FirstRunView, o: { message: string; chatgpt?: boolean }): string {
+/** What each of the three needs, under its name */
+const hints = (v: FirstRunView) => {
+  const s = stringsOf(v.lang).interview;
+  // Not tried in ChatGPT's phone app yet (30 Dec 2026)
+  return { claude: s.claudeHint, "grok-bot": s.grokBotHint, chatgpt: v.phone ? s.chatgptPhone : s.chatgptHint };
+};
+/** ChatGPT's tile opens our listing, not a chat: its name there, and what to say once connected */
+const chatgptNote = (v: FirstRunView): string => {
+  const t = stringsOf(v.lang);
+  const app = CHATGPT_LISTING.name;
+  return `${chatgptName(v.brand, t)}<p class="note">${rich(t.interview.chatgptNext, { app, say: fill(t.done.firstNew, { brand: app }) })}</p>`;
+};
+
+/** /start/interview. message: the whole interview, as the buttons fill it in */
+export function interviewPageHTML(v: FirstRunView, o: { message: string }): string {
   const t = stringsOf(v.lang);
   const s = t.interview;
   const title = fill(s.title, { brand: v.brand.name });
-  const gpt = CLIENTS.find((x) => x.ref === "chatgpt")!;
-  const not = o.chatgpt ? `<p class="notyet" role="alert">${esc(fill(s.chatgptNot, { brand: v.brand.name }))} <a href="${gpt.path}">${esc(s.chatgptOwn)}</a></p>` : "";
   return shell(
     { ...v, inApp: false },
     title,
     `<h1>${esc(title)}</h1>
 <p class="who">${esc(s.sub)}</p>
-${not}<ul class="opts big">${startAiOptions({ href: (ai) => (ai === "chatgpt" ? CHATGPT_PATH_CLIENT : `/start/interview/go/${ai}`), hint: { claude: s.claudeHint, "grok-bot": s.grokBotHint }, newTab: ["claude", "grok-bot"] })}</ul>
+<ul class="opts big">${startAiOptions({ href: (ai) => (ai === "chatgpt" ? CHATGPT_PATH_CLIENT : `/start/interview/go/${ai}`), hint: hints(v), newTab: ["claude", "grok-bot", "chatgpt"] })}</ul>
 <p class="note">${esc(s.send)}</p>
+${chatgptNote(v)}
 ${PERSON(v.lang)}
 <div class="more">
 <details><summary>${esc(s.other)}</summary>${copyBox(t, o.message, { say: true })}</details>
@@ -116,19 +126,16 @@ ${PERSON(v.lang)}
 }
 
 /** The short connect link with no AI (first-run.ts CONNECT_PATH): which AI.
- *  Claude and Grok Bot have their own steps; another AI: the guide (/start/ai) */
+ *  Claude and Grok Bot have their own steps, ChatGPT our listing; another AI: the guide (/start/ai) */
 export function connectChooserHTML(v: FirstRunView): string {
   const s = stringsOf(v.lang).interview;
   const title = fill(s.addChoose, { brand: v.brand.name });
-  const ai = (ref: "claude" | "grok-bot", hint: string) => {
-    const c = CLIENTS.find((x) => x.ref === ref)!;
-    return `<li><a class="opt" href="/add/${ref}"><span class="tile">${logo(c.logo)}</span><span>${esc(c.name)}<small>${esc(hint)}</small></span>${icon("arrow")}</a></li>`;
-  };
   return shell(
     { ...v, inApp: false },
     title,
     `<h1>${esc(title)}</h1>
-<ul class="opts big">${ai("claude", s.claudeHint)}${ai("grok-bot", s.grokBotHint)}<li><a class="opt" href="/start/ai">${esc(s.addOther)}${icon("arrow")}</a></li></ul>
+<ul class="opts big">${startAiOptions({ href: startAiAddPath, hint: hints(v), newTab: ["chatgpt"] })}<li><a class="opt" href="/start/ai">${esc(s.addOther)}${icon("arrow")}</a></li></ul>
+${chatgptNote(v)}
 ${PERSON(v.lang)}`,
     { css: CSS }
   );

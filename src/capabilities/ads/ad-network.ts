@@ -1,5 +1,5 @@
 // The one interface every ad network's adapter implements (ads-google.ts,
-// ads-meta.ts, ads-snap.ts, ads-stubs.ts). The core (ads.ts) knows nothing
+// ads-meta.ts, ads-snap.ts, ads-microsoft.ts, ads-tiktok.ts). The core (ads.ts) knows nothing
 // network-specific: it asks an adapter for an account, to create a
 // campaign PAUSED, to switch it on or off, to remove it, and for its
 // lifetime numbers. Money in millionths of the ACCOUNT's currency (budgets
@@ -18,6 +18,8 @@ export type AdsEnv = Pick<Env, "DB" | "BETTER_AUTH_SECRET"> & {
   adsPageFetch?: (request: Request) => Promise<Response>;
   /** How long a launch waits for a network's processing (default adProcessing.budgetMs; the tick: 0, one read) */
   adsPollMs?: number;
+  /** Set by the admin API (ads-admin.ts): a network not open to founders yet can be tried there */
+  adsAdmin?: true;
 } &
   Partial<
     Pick<
@@ -52,8 +54,18 @@ export type AdsEnv = Pick<Env, "DB" | "BETTER_AUTH_SECRET"> & {
       | "MSADS_CUSTOMER_ID"
       | "MSADS_ACCOUNT_ID"
       | "MSADS_REFRESH_TOKEN"
+      | "TIKTOK_ADS_APP_ID"
+      | "TIKTOK_ADS_APP_SECRET"
+      | "TIKTOK_ADS_BC_ID"
+      | "TIKTOK_ADS_INDUSTRY_ID"
+      | "TIKTOK_ADS_OPEN"
     >
   >;
+
+/** Real ads run (campaigns are switched on at the networks) */
+export const adsLive = (env: AdsEnv) => env.ADS_LIVE === "1" || env.ADS_LIVE === "true";
+/** The kill switch: nothing is launched or switched on, and the cron switches every campaign off */
+export const adsKilled = (env: AdsEnv) => env.ADS_KILL === "1" || env.ADS_KILL === "true";
 
 /** What the founder approved (ad_campaign.spec). */
 export interface AdSpec {
@@ -76,7 +88,7 @@ export interface AdSpec {
    *  variations); Google Performance Max: landscape and square; Snap: the first */
   images?: AdImageRef[];
   /** Company files (MP4 or MOV), each with its bytes' SHA-256 when drafted,
-   *  instead of images: Meta one ad per video (1 to 3), Snap the one */
+   *  instead of images: Meta one ad per video (1 to 3), Snap and TikTok the one */
   videos?: AdVideoRef[];
   /** Google Performance Max: the square logo */
   logo?: AdImageRef;
@@ -226,6 +238,10 @@ export interface AdNetwork {
   unavailable(env: AdsEnv): string | null;
   /** Why this company can't use it now (an account of its own isn't possible yet), or null */
   unavailableFor?(env: AdsEnv, companyId: string): string | null;
+  /** Why its campaigns may only be made paused now, whatever ADS_LIVE says (not open yet), or null */
+  pausedOnly?(env: AdsEnv): string | null;
+  /** Its ad accounts spend only what we transfer to them first (ad_transfer keeps that and the spend) */
+  prepaid?: true;
   /** What it shows, for the founder (DSA name, what's pending) */
   notes(env: AdsEnv): string[];
   /** The company's account: the existing one, or a new one (a client
@@ -245,7 +261,7 @@ export interface AdNetwork {
     image: (ref?: AdImageRef) => Promise<AdImage | null>,
     video: (ref: AdVideoRef) => Promise<AdVideo>
   ): Promise<{ ext: AdExt; notes: string[] }>;
-  /** Videos it takes (Meta, Snapchat), checked at the draft */
+  /** Videos it takes (Meta, Snapchat, TikTok), checked at the draft */
   video?: VideoRules;
   /** The network checks the campaign without making anything (Google's
    *  validateOnly): null when it would be accepted, else its words why */

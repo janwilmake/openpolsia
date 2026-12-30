@@ -130,7 +130,7 @@ export const CAPABILITIES: Capability[] = [
       ["Draft, you approve", "Each reply is a card in your approvals. It's sent when you approve it.", ["draftReply", "listApprovals"]],
       ["Send", "From the company's address, up to 20 emails a day per company (200 once you have paid), to customers, sign-ups, people who wrote to you and, a few a day, people who contacted you elsewhere.", ["sendMail"]],
       ["No cold email", "First emails to prospects go from your own mailbox, through your own Google or Microsoft connection in your AI.", []],
-      ["Your own domain", "hello@yourdomain.com, with the DNS records checked for you (with a saved card).", ["setupEmail", "emailSetupStatus"]],
+      ["Your own domain", "hello@yourdomain.com, with the DNS records checked for you (with a saved card and auto-recharge or a monthly top-up).", ["setupEmail", "emailSetupStatus"]],
       ["Email from apps", "Confirmations, booking invites and attachments, sent by your apps; every one logged.", ["appLogs"]],
       ["Email to apps", "Point an address on your domain at your app: its code gets each email, as a Cloudflare Worker does. What it can't handle goes to the inbox.", ["setupEmail"]]
     ],
@@ -141,7 +141,7 @@ export const CAPABILITIES: Capability[] = [
     ],
     facts: [
       ["Address", "name@openpolsia.app for every company, from day one"],
-      ["Own domain", "Send and receive on your domain (with a saved card)"],
+      ["Own domain", "Send and receive on your domain (with a saved card and auto-recharge or a monthly top-up)"],
       ["Limit", "20 emails a day per company, 200 once you have paid"],
       ["Skill", "Answer email: lists what waits, drafts each reply in the company's voice"]
     ],
@@ -224,7 +224,7 @@ export const CAPABILITIES: Capability[] = [
       { id: "landing", prompt: "Put the shop app on shop.mybakery.nl." }
     ],
     facts: [
-      ["Plan", "Free for the website; other apps and email on it need a saved card"],
+      ["Plan", "Free for the website and small apps; email on it, and apps past the free limits, need a saved card with auto-recharge or a monthly top-up"],
       ["SSL", "Free, for www and the bare domain"],
       ["Your domain", "A domain you own, at any provider; Cloudflare connects in one click"],
       ["Changes", "You make the DNS change (or Cloudflare does); your AI can't"]
@@ -297,7 +297,7 @@ export const CAPABILITIES: Capability[] = [
       ]
     },
     can: [
-      ["Connect your accounts", "Your own once: they then work in every company you are in, also for the other people there. A brand's accounts stay with its company. Tokens are never shown, not even to your AI.", ["connectSocial", "socialMedia"]],
+      ["Connect your accounts", "Your own once: they then work in every company you are in (one you joined through Claude: only after your yes), also for the other people there. A brand's accounts stay with its company. Tokens are never shown, not even to your AI.", ["connectSocial", "socialMedia"]],
       ["Your team's accounts", "Several accounts per network. A colleague who isn't in the company connects theirs by an invite link and approves posts for it by email, or you do.", ["connectSocial", "socialMedia"]],
       ["Draft, you approve", "A post is a card with the text and media. It's posted when you approve it (or by your AI, on the networks you let it), and the post's link is kept.", ["requestApproval", "listApprovals", "decideApproval"]],
       ["Schedule and threads", "A post can wait for a time you pick, or go out as a thread with a first comment. Move or delete it later.", ["changePost"]],

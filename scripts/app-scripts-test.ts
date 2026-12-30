@@ -444,7 +444,7 @@ await test("undo: the AppHost's alarm after the restart is the earlier of the bo
       const done = await approve(c, ask.cardId);
       assert.ok(!("error" in done), JSON.stringify(done));
       assert.equal(await st.getAlarm(), want, `bookmark ${atBookmark}, before ${beforeUndo}`);
-      assert.equal(st.sql.exec("SELECT COUNT(*) AS n FROM host_freeze").toArray()[0].n, 0, "no freeze (there was none just before)");
+      assert.equal(st.sql.exec("SELECT COUNT(*) AS n FROM host_freeze WHERE until > 0").toArray()[0].n, 0, "no freeze (there was none just before)");
       assert.equal(st.sql.exec("SELECT COUNT(*) AS n FROM host_identity").toArray()[0].n, 1, "the same identity");
       assert.deepEqual((await c.rows("production")).map((r: any) => r.name), ["production", "production"]);
       const w = await c.apps.serve("booking", "production", new Request("https://booking--acme.openpolsia.app/?email=z@x.com", { method: "POST" }));

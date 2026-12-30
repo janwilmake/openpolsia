@@ -1,6 +1,6 @@
 import { sendConnectWelcomes } from "./platform/connect-welcome";
 import { sendConnectReminders } from "./platform/connect-reminder";
-import { CatalogShrunk, refreshAiCatalog } from "./capabilities/hosting/app-ai-catalog";
+import { CatalogShrunk, refreshAiCatalog } from "./capabilities/hosting/app-ai-catalog-read";
 import { zdrAlerts } from "./capabilities/hosting/app-ai-zdr-alert";
 import { countryOf, recordCountry } from "./platform/founder-country";
 import { dashboardPlace, dashboardStep, founderStepTick, PAID_STEPS, refreshStep, stepLater } from "./platform/founder-step";
@@ -33,8 +33,10 @@ import { sendDailyReport } from "./platform/monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, sweepAppMail } from "./capabilities/email/inbound-mail";
 import { mailTestId, pruneMailTests, recordMailTest } from "./capabilities/email/mail-test";
 import { pollSocialInboxes, pruneSocialInboxes } from "./capabilities/social/inbox";
+import { tellJoined } from "./mcp/auto-connect-mail";
 import { sweepSocialForgets } from "./capabilities/social/social-retention";
 import { handleTelegramWebhook, TELEGRAM_HOOK_PATH } from "./capabilities/social/inbox-telegram";
+import { heldSocials, shareSocials } from "./capabilities/social/join-share";
 import { FOLLOW_PATH, STOP_PATH, handleOwnerMailFollow, handleOwnerMailStop, ownerMail, replyTagOf, setOwnerMail } from "./capabilities/email/owner-mail";
 import { handleOwnerReply } from "./capabilities/email/owner-reply";
 import { NEXT_PATH as SIGNUP_NEXT_PATH, STOP_PATH as SIGNUP_STOP_PATH, handleSignupNext, handleSignupStop } from "./platform/signup-mail";
@@ -67,7 +69,7 @@ import { companyPath, dashboardRef } from "./platform/company-path";
 import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
 import { handleDomainSalesRoutes } from "./capabilities/domains/domain-sales-routes";
 import { carryOutRenewals, checkOpenproviderBalance, transferInTick } from "./capabilities/domains/domain-openprovider";
-import { checkRenewalPrices, domainSalesTick, followFailedRenewals, reconcileRegistrations, refreshRegistrations, remindAutoRenewOff, remindRegistrantConfirm, runDomainRenewals } from "./capabilities/domains/domain-sales";
+import { checkRenewalPrices, domainSalesTick, followFailedRenewals, reconcileRegistrations, refreshRegistrations, remindAutoRenewOff, runDomainRenewals } from "./capabilities/domains/domain-sales";
 import { registrarConfigured } from "./capabilities/domains/registrar";
 import { checkPendingDomains } from "./capabilities/domains/domain-setup";
 import { REACH_PATH, reachAnswer } from "./capabilities/domains/domain-reach";
@@ -127,8 +129,10 @@ import { connectedClients, connectedSince } from "./mcp/mcp-clients";
 import { handleMcpOAuth, listUserGrants, MAX_GRANTS_PER_USER, revokeGrant, pruneMcpAuth } from "./mcp/mcp-oauth";
 import { isMcpPath, MCP_LATEST_PATH } from "./mcp/mcp-paths";
 import { handleAttest } from "./mcp/attest";
-import { handleOutsideEu } from "./platform/outside-eu-page";
-import { OUTSIDE_EU_PATH, outsideEuState } from "./platform/outside-eu";
+import { toAsk, toConfirmOr } from "./platform/ai-confirm";
+import { handleOutsideEuSwitch, outsideEuOldAddress, outsideEuStops, phoneStillOff } from "./platform/outside-eu-switch";
+import { outsideEuState } from "./platform/outside-eu";
+import { allowWaiting } from "./platform/dpa-waits-yes";
 import { ATTEST_PATH, PHONE_KEY_NOT_REPLACED, customerDataCard, setCustomerData } from "./platform/customer-data";
 import { acceptDpa, dpaChanged, dpaCopyHTML, dpaInput, dpaPath, dpaText, lastDpa, savedDetails } from "./platform/company-dpa";
 import { handleBillingPage, handleTokenLink, TOKEN_LINK_PATH } from "./mcp/mcp-account";
@@ -139,7 +143,7 @@ import { BILLING_PATH } from "./platform/billing-urls";
 import { handleApprovalLink, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
 import { handleApprovals } from "./platform/approvals";
 import { INBOX_PATH, pendingCount, pruneConfirmations } from "./platform/confirmations";
-import { PASSKEY_HOSTS, WEBAUTHN_WELL_KNOWN_PATH, passkeyLine, webauthnWellKnown } from "./platform/stepup";
+import { PASSKEY_HOSTS, WEBAUTHN_WELL_KNOWN_PATH, passkeyFirst, passkeyLine, webauthnWellKnown } from "./platform/stepup";
 import { REGISTRANT_CONFIRM_PATH, handleRegistrantConfirm } from "./capabilities/domains/registrant-email";
 import { PAYMENTS_SETUP_PATH, handlePaymentsSetupLink, prepareOwnName } from "./capabilities/payments/stripe-client-setup";
 import { handleWalletLink, WALLET_LINK_PATH } from "./capabilities/payments/wallet-tools";
@@ -182,7 +186,7 @@ import docsPageHTML from "../public/docs.html";
 import { handleAutoConnectPage, pageWithAutoConnect } from "./platform/auto-connect-page";
 import { handleTeamPage, teamView } from "./platform/team-page";
 import { aiManaged } from "./platform/ai-access";
-import { autoConnectFor, autoConnectForAll, autoConnectView, checkTrusts, pruneAutoConnect } from "./platform/claude-org";
+import { autoConnectFor, autoConnectForAll, autoConnectView, checkTrusts, hasTrust, pruneAutoConnect } from "./platform/claude-org";
 import googleMailDocHTML from "../public/docs-google-workspace-mail.html";
 import microsoftMailDocHTML from "../public/docs-microsoft-365-mail.html";
 import { GUIDE_PAGES, GUIDE_REDIRECTS, SITE_PATHS, llmsTxt, robotsTxt, securityTxt, sitemapXml } from "./platform/pages/guides";
@@ -203,7 +207,7 @@ import { githubStarsResponse, GITHUB_STARS_PATH } from "./platform/github-stars"
 const landingPage = landingServer(mcpPageHTML);
 
 import { UNSUBSCRIBE_PATH, handleUnsubscribe } from "./capabilities/email/app-mail";
-import { FORWARD_CONFIRM_PATH, handleForwardConfirm } from "./capabilities/email/mail-routes";
+import { FORWARD_CONFIRM_PATH, forwardRules, handleForwardConfirm, setForwardRules } from "./capabilities/email/mail-routes";
 import { OUTREACH_OPTOUT_PATH, handleOutreachOptOut, pruneOutreach } from "./capabilities/email/outreach";
 import { LIST_CONFIRM_PATH, LIST_UNSUBSCRIBE_PATH, handleListPage } from "./capabilities/email/newsletter";
 import { companyDo } from "./platform/company-region";
@@ -247,7 +251,7 @@ export type { Env } from "./platform/types";
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p === INBOX_PATH || p.startsWith(INBOX_PATH + "/") || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === SETUP_PATH || p === WHATSAPP_PATH || p === TEXTING_PATH || p === PHONE_AI_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith(REGISTRANT_CONFIRM_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/") || p === WAITLIST_PATH || p.startsWith(WAITLIST_PATH + "/") || p.startsWith(ATTEST_PATH + "/") || p.startsWith(OUTSIDE_EU_PATH + "/"))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(TOKEN_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p === INBOX_PATH || p.startsWith(INBOX_PATH + "/") || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === SETUP_PATH || p === WHATSAPP_PATH || p === TEXTING_PATH || p === PHONE_AI_PATH || p.startsWith(WHATSAPP_PATH + "/") || p === BILLING_PATH || p.startsWith(PAYER_PATH) || p.startsWith(CLAIM_PATH) || p.startsWith(INVITE_PATH) || p.startsWith(TRANSFER_PATH) || p.startsWith(PAYMENTS_SETUP_PATH) || p.startsWith(REGISTRANT_CONFIRM_PATH) || p.startsWith("/account/") || p === SIGN_OUT_PATH || p === START_PATH || p.startsWith(START_PATH + "/") || p === SIGN_IN_PATH || p.startsWith(SIGN_IN_PATH + "/") || p === WAITLIST_PATH || p.startsWith(WAITLIST_PATH + "/") || p.startsWith(ATTEST_PATH + "/"))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // The BV's Stripe webhook for ads (ads-stripe-hook.ts): server to server, signature checked
   if (p === ADS_STRIPE_HOOK_PATH) return false;
@@ -378,7 +382,7 @@ const worker = {
     }
     if (controller.cron === DAILY_REPORT_CRON) {
       ctx.waitUntil(sendDailyReport(env));
-      // The models apps' env.AI can call, with their prices: Cloudflare's catalog (app-ai-catalog.ts)
+      // The models apps' env.AI can call, with their prices: Cloudflare's catalog (app-ai-catalog-read.ts)
       ctx.waitUntil(
         refreshAiCatalog(env)
           .then((m) => console.log("ai catalog", m.length))
@@ -471,9 +475,6 @@ const worker = {
             // Auto-renew off without the founder's choice (e.g. imported off): the owner told before the end
             const told = await remindAutoRenewOff(env).catch((e) => (console.log("domain auto-renew-off reminders failed", String(e).slice(0, 120)), 0));
             if (told) console.log("domain auto-renew-off reminders", told);
-            // Bought at Cloudflare 7 and 12 days ago: click the registrar's own link, if one came (ICANN, 15 days)
-            const confirm = await remindRegistrantConfirm(env).catch((e) => (console.log("domain registrant-confirm reminders failed", String(e).slice(0, 120)), 0));
-            if (confirm) console.log("domain registrant-confirm reminders", confirm);
             await reconcileRegistrations(env);
             await checkOpenproviderBalance(env).catch((e) => console.log("openprovider balance failed", String(e).slice(0, 120)));
           })().catch((e) => console.log("domain renewals failed", String(e).slice(0, 120)))
@@ -584,6 +585,8 @@ const worker = {
       // Calls (meet-events.ts): events apps didn't take yet, files to copy
       // or delete, calls over the day's minutes
       ctx.waitUntil(meetCron(meetEventDeps(env, (p) => ctx.waitUntil(p))).catch((e) => console.log("meet cron failed", String(e).slice(0, 120))));
+      // Who joined a company through its Claude organisation: one email that says so (auto-connect-mail.ts)
+      ctx.waitUntil(tellJoined(env).then((n) => n && console.log("auto-connect: told", n)).catch((e) => console.log("auto-connect mail failed", String(e).slice(0, 120))));
       // Disconnected social accounts whose data the company's object didn't delete yet: asked again (within 24 hours: social-retention.ts)
       ctx.waitUntil(sweepSocialForgets(env).then((r) => (r.done || r.failed) && console.log("social forgets", JSON.stringify(r))).catch((e) => console.log("social forget sweep failed", String(e).slice(0, 120))));
       // The social inbox (social/inbox.ts): comments, mentions and DMs read from the networks that are polled
@@ -919,7 +922,7 @@ const worker = {
       return auth.handler(request);
     }
 
-    // --- Snap's and Microsoft's sign-in for ads, back to us (an admin's, once: ads-admin.ts) ---
+    // --- Snap's, Microsoft's and TikTok's sign-in for ads, back to us (an admin's, once: ads-admin.ts) ---
     if (ADS_OAUTH_PATHS.includes(url.pathname)) return (await handleAdsOAuthCallback(request, env, url, auth)) || new Response("Not found", { status: 404 });
 
     // --- Owner admin: passkey-protected pages and the admin API (see admin.ts) ---
@@ -976,7 +979,7 @@ const worker = {
     const teamRes = await handleTeamPage(request, env, ctx, url, auth);
     if (teamRes) return teamRes;
 
-    // --- The company page's switch "This company holds customer data"
+    // --- The company page's switch "Only use providers with a data processing agreement"
     // (customer-data.ts): admins and the owner; in the company's activity.
     // Same origin only (above) ---
     const customerDataMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/customer-data$/);
@@ -985,7 +988,14 @@ const worker = {
       if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
       const company = await companyWithRole(env.DB, customerDataMatch[1], session.user.id, "admin", "c.id");
       if (!company) return Response.json({ error: "Only the company's owner and admins change this." }, { status: 404 });
-      const body = (await request.json().catch(() => null)) as { on?: unknown } | null;
+      const body = (await request.json().catch(() => null)) as { on?: unknown; allow?: unknown } | null;
+      // The owner's yes to email and to Google and Microsoft sign-in (dpa-waits.ts)
+      if (body?.allow === true) {
+        if (company.role !== "owner") return Response.json({ error: "Only the company's owner allows this." }, { status: 403 });
+        const allowed = await allowWaiting(env.DB, customerDataMatch[1], { userId: session.user.id, label: session.user.email });
+        if (allowed) await companyDo(env, customerDataMatch[1]).fetch(new Request("https://do/phone/changed", { method: "POST" })).catch(() => {});
+        return Response.json({ ok: true });
+      }
       if (typeof body?.on !== "boolean") return Response.json({ error: "on: true or false" }, { status: 400 });
       const out = await setCustomerData(env.DB, customerDataMatch[1], body.on, { kind: "user", userId: session.user.id, label: session.user.email, via: "page", signedIn: "website" });
       // Its apps' phone key: replaced at Twilio when it goes on (phone.ts;
@@ -1008,10 +1018,12 @@ const worker = {
       if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
       const company = await companyWithRole(env.DB, ownerMailMatch[1], session.user.id, "owner", "c.id");
       if (!company) return Response.json({ error: "Only the company's owner changes this." }, { status: 404 });
-      const body = (await request.json().catch(() => null)) as { on?: unknown } | null;
+      const body = (await request.json().catch(() => null)) as { on?: unknown; rules?: unknown; seen?: unknown } | null;
       if (typeof body?.on !== "boolean") return Response.json({ error: "on: true or false" }, { status: 400 });
-      const out = await setOwnerMail(env.DB, ownerMailMatch[1], body.on, { kind: "user", userId: session.user.id, label: session.user.email, via: "page", signedIn: "website" });
-      return "error" in out ? Response.json(out, { status: 400 }) : Response.json({ ok: true, ...out });
+      const who = { kind: "user", userId: session.user.id, label: session.user.email, via: "page", signedIn: "website" } as const;
+      // rules: "Forward by rule", to other addresses; seen: the list they said yes to (mail-routes.ts)
+      const out = body.rules === true ? await setForwardRules(env.DB, ownerMailMatch[1], body.on, body.seen, who) : await setOwnerMail(env.DB, ownerMailMatch[1], body.on, who);
+      return "error" in out ? Response.json(out, { status: "rules" in out ? 409 : 400 }) : Response.json({ ok: true, ...out });
     }
     // --- ... and "Show revenue publicly" (revenue-public.ts): its owner only,
     // after the text they saw (agreed: true); on: the numbers at once in the
@@ -1032,6 +1044,17 @@ const worker = {
       else ctx.waitUntil(clearRevenue(env, company.id).catch((e) => console.error("revenue snapshot not deleted", company.id, String(e).slice(0, 160))));
       return Response.json({ ok: true, on: out.on, ...(out.on ? { page } : {}) });
     }
+    // --- ... and "Share them", their own social accounts, for who joined by
+    // auto-connect (social/join-share.ts). Same origin only (above) ---
+    const mySocialsMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/my-socials$/);
+    if (mySocialsMatch && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+      const company = await companyWithRole<{ id: string; slug: string }>(env.DB, mySocialsMatch[1], session.user.id, "member", "c.id, c.slug");
+      if (!company) return Response.json({ error: "Not found" }, { status: 404 });
+      await shareSocials(env.DB, company.id, session.user);
+      return new Response(null, { status: 303, headers: { Location: companyPath(company), "Cache-Control": "no-store" } });
+    }
     // --- The company page's DPA card (company-dpa.ts): the owner and admins
     // accept it for the business; in the company's activity. Same origin
     // only (above) ---
@@ -1051,9 +1074,15 @@ const worker = {
     // their AI account is covered by a DPA (attest.ts) ---
     const attestRes = await handleAttest(request, env, url, auth);
     if (attestRes) return attestRes;
-    // --- An EU company's services outside the EU: the founder's yes, and off
-    // again (outside-eu-page.ts). Same origin only (above) ---
-    const outsideEuRes = await handleOutsideEu(request, env, url, auth, ctx);
+    // --- An EU company's block of AI and phone outside the EU, by its owner on
+    // the company page; its page from before leads there (outside-eu-switch.ts) ---
+    const oldOutsideEu = outsideEuOldAddress(url);
+    if (oldOutsideEu) {
+      // (signed out: as the company page answers, and back here, which keeps the card's anchor)
+      if (request.method === "GET" && !(await auth.api.getSession({ headers: request.headers }))) return firstVisit(request, env, ctx, url, signInRedirect(request, url.pathname));
+      return new Response(null, { status: 303, headers: { Location: oldOutsideEu, "Cache-Control": "no-store" } });
+    }
+    const outsideEuRes = await handleOutsideEuSwitch(request, env, url, auth, ctx);
     if (outsideEuRes) return outsideEuRes;
 
     // --- Email on own domains: set up, check, remove (see mail-domain-routes.ts) ---
@@ -1371,14 +1400,24 @@ const worker = {
           if (company.role === "owner") team!.pay = { may: [...may], pays: who?.userId ?? null, grace: who?.grace ? { until: who.grace.endsAt, paused: who.grace.paused } : null };
           else if (may.has(session.user.id)) pay = who?.arrangement ? (who.userId === session.user.id ? "pays" : null) : "may";
         }
-        // The switch "This company holds customer data" (customer-data.ts): admins and the owner
-        const customerData = company.role === "owner" || company.role === "admin" ? await customerDataCard(env.DB, company.id).catch(() => null) : null;
-        // An EU company: its services outside the EU, off until the founder's yes (outside-eu.ts)
+        // The switch "Only use providers with a data processing agreement" (customer-data.ts): admins and the owner
+        const customerData = company.role === "owner" || company.role === "admin" ? await customerDataCard(env, company.id).catch(() => null) : null;
+        // Their own AI connections still to confirm for it (ai-confirm.ts)
+        const [confirmAI] = await toConfirmOr(env, session.user.id, company.id);
+        // An EU company: does its owner block AI and phone outside the EU (outside-eu.ts), and
+        // for the owner, before they turn it on, what that stops
         const outsideEu = await outsideEuState(env.DB, company.id)
-          .then((s) => (s.eu ? { on: s.on, at: s.at } : null))
-          .catch(() => null);
+          .then(async (s) => {
+            if (!s.eu) return null;
+            if (company.role !== "owner" || s.blocked) return { blocked: s.blocked, waits: s.waits };
+            const [stops, phoneOff, passkey] = await Promise.all([outsideEuStops(env, company.id), phoneStillOff(env, company.id), passkeyFirst(env.DB, session.user.id).catch(() => undefined)]);
+            return { blocked: false, stops, phoneOff, passkey };
+          })
+          .catch(() => "unread" as const);
         // Its email, also to the owner's own mailbox (email/owner-mail.ts)
         const forward = company.role === "owner" ? await ownerMail(env.DB, company.id).catch(() => null) : null;
+        // ... and by its rules, to other addresses
+        const rules = company.role === "owner" ? await forwardRules(env.DB, company.id).catch(() => null) : null;
         // "Show revenue publicly": the owner's switch; the others see the page's link while it is on
         const revenueOn = await revenueSwitch(env.DB, company.id).catch(() => null);
         const revenueAt = revenueUrl(page.brand, company.slug);
@@ -1390,7 +1429,9 @@ const worker = {
             : null;
         // Their Claude team, in by itself (claude-org.ts): admins and the owner;
         // also while it is off, when "Only our organisation's AI" (ai-access.ts) is on: its switch is there
-        const autoConnect = company.role !== "member" && (autoConnectFor(env, company.id) || (await aiManaged(env.DB, company.id).catch(() => false))) ? await autoConnectView(env.DB, company.id).catch(() => null) : null;
+        const autoConnect = company.role !== "member" && (autoConnectFor(env, company.id) || (await hasTrust(env.DB, company.id)) || (await aiManaged(env.DB, company.id).catch(() => false))) ? await autoConnectView(env, company.id).catch(() => null) : null;
+        // Joined by auto-connect: their own social accounts that wait for their yes (social/join-share.ts)
+        const heldSocial = company.role === "owner" ? [] : await heldSocials(env.DB, session.user.id, company.id);
         // The DPA accepted for it (company-dpa.ts): the form for admins and the owner, the state for
         // everyone. The saved details fill it in for the owner only: they can be a person's home address
         const dpa = await Promise.all([lastDpa(env.DB, company.id), dpaText(env), company.role === "owner" ? savedDetails(env.DB, company.id) : null])
@@ -1399,9 +1440,9 @@ const worker = {
         // Its one next step (founder-step.ts) and its setup plan (setup-plan.ts), for the owner: the
         // Setup card, with the Next line above it for a step that guards the plan, in the AI they used last
         const [step, clients, setup] = company.role === "owner" ? await Promise.all([dashboardStep(env, session.user.id, Date.now(), company.id), connectedClients(env.DB, session.user.id).catch(() => []), planFor(env, { companyId: company.id, object: true, waitMs: PLAN_WAIT_MS })]) : [null, [], null];
-        return html(companyPageHTML({ ...page, notice: movedNotice(url.searchParams), company, step, setup, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, outsideEu, forward, revenue, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
+        return html(companyPageHTML({ ...page, notice: movedNotice(url.searchParams), company, step, setup, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, confirmAI, heldSocial, outsideEu, forward, forwardRules: rules, revenue, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
-      const [companies, loose, clients, ideas, last, founder, country, money] = await Promise.all([
+      const [companies, loose, clients, ideas, last, founder, country, money, confirmAI] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),
         looseDomains(env.DB, session.user.id),
         connectedClients(env.DB, session.user.id).catch((e) => {
@@ -1413,7 +1454,9 @@ const worker = {
         dashboardPlace(env, session.user.id),
         stripeCountryFor(env.DB, session.user.id, countryOf(request)),
         // A declined card or no credit left: one line to /billing (billing-cycle.ts)
-        moneyLine(env, session.user.id).catch(() => null)
+        moneyLine(env, session.user.id).catch(() => null),
+        // Companies that wait for their word about their AI (ai-confirm.ts)
+        toConfirmOr(env, session.user.id).then(toAsk)
       ]);
       // Get paid (get-paid.ts): an owner with nothing to buy yet; in the head unless the Next line has it
       const getPaidOn = companies.some((c) => c.role === "owner") && !founder?.milestones.offer;
@@ -1431,7 +1474,7 @@ const worker = {
       const waits = stands === "waiting" && !passing;
       if (waits) ctx.waitUntil(seenWaiting(env, session.user, page.brand, Date.now(), langOf(request)));
       const waiting = waits ? { ...(await waitingView(env.DB, session.user.id)), lang: langOf(request) } : null;
-      return html(dashboardHTML({ ...page, money, companies, loose, passkey, waiting, invites, passing, step: founder?.step ?? null, stepCompany: founder?.company, getPaid: getPaidHere, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
+      return html(dashboardHTML({ ...page, money, confirmAI, companies, loose, passkey, waiting, invites, passing, step: founder?.step ?? null, stepCompany: founder?.company, getPaid: getPaidHere, ...(clients ? { routines: { clients, ideas, last, lang: langOf(request), phone: isPhone(request), timeZone: validTimeZone(request.cf?.timezone) } } : {}) }));
     }
 
     // --- "later" on the dashboard's Next line: that step hidden a few weeks (founder-step.ts) ---

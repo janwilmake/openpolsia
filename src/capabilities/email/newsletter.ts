@@ -48,7 +48,7 @@
 // APP_MAIL_OFF or sendToList stop ends a send mid-way (sendToList again
 // sends the rest, after a new approval).
 
-import { requireDpa, requireDpaStrict } from "../../platform/subprocessors";
+import { requireResend, requireResendStrict } from "../../platform/dpa-waits";
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
@@ -925,7 +925,7 @@ export class CompanyList {
     if (!f.founderEmail) return { error: "The founder's address isn't known." };
     if (!f.postal) return { error: "Every newsletter shows the company's postal address (the law asks for it): set it first with updateCompany postalAddress." };
     // A company that holds customer data: Resend only with a DPA (subprocessors.ts)
-    const noDpa = await requireDpa(this.h.env.DB, await this.h.companyId(), "resend");
+    const noDpa = await requireResend(this.h.env.DB, await this.h.companyId());
     if (noDpa) return { error: `No test: ${noDpa}` };
     if (!reserveDailyCount(this.sql, "newsletter_test", NEWSLETTER_LIMITS.testsPerDay)) return { error: `At most ${NEWSLETTER_LIMITS.testsPerDay} tests a day. Try again tomorrow.` };
     const r = await this.renderFor(n, f, f.postal, f.founderEmail);
@@ -1262,7 +1262,7 @@ export class CompanyList {
     // A company that holds customer data: Resend only with a DPA (subprocessors.ts)
     let noDpa: string | null;
     try {
-      noDpa = await requireDpaStrict(this.h.env.DB, companyId, "resend");
+      noDpa = await requireResendStrict(this.h.env.DB, companyId);
     } catch {
       // Not read: tried again, never stopped on it
       await giveBack(picked.length);

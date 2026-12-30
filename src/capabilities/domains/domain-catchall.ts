@@ -49,7 +49,8 @@ import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits
 import { COMPANY_EXISTS_SQL, NO_SUCH_COMPANY, normalizeHostname, wildcardOwner } from "./domains";
 import { CNAME_TARGET } from "./domain-guide";
 import { OWNED_SQL, beforeMigration } from "./host-routes";
-import { EDGE_SCRIPT, EDGE_WORKER_SOURCE } from "./edge-forward";
+import { EDGE_SCRIPT } from "./edge-forward";
+import { EDGE_WORKER_SOURCE } from "./edge-worker-source";
 import { cfRequest, loggedPath } from "./cf-api";
 import { addRecord, deleteRecord, getRecord, listAllRecords, patchRecord, type ZoneCall } from "./zone-records";
 

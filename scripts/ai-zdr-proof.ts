@@ -8,7 +8,8 @@
 // token can't (AI Gateway Run and Read). It changes no setting itself.
 // It shows that the setting is read, not that a maker keeps nothing: only
 // Cloudflare's written answer says that. No token or account id is printed.
-import { keptBy, zdrGatewayConfig, type GatewayConfig } from "../src/capabilities/hosting/app-ai-gateway";
+import type { GatewayConfig } from "../src/capabilities/hosting/app-ai-gateway";
+import { keptBy, zdrGatewayConfig } from "../src/capabilities/hosting/app-ai-zdr";
 
 type Path = "run" | "v1/messages" | "v1/chat/completions";
 interface Pair {

@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { mock } from "node:test";
 import * as phone from "../src/capabilities/phone/phone";
 import type { PhoneEnv } from "../src/capabilities/phone/phone";
 import { phoneCompliance } from "../src/capabilities/phone/phone-compliance";
@@ -2271,6 +2272,8 @@ await test("a Dutch company with a US number: why toll-free, that it is a second
   assert.match(told[0].text, /send its texts from \+18335550100, and confirm to new people with: Voorbeeld B\.V\./);
 });
 
+// In the middle of a month: the spend is booked now, the fee comes hours later in the same month
+mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-14T12:00:00Z") });
 await test("the monthly limit is looked at again before a fee, and named as a limit, not as credit", async () => {
   const { env, db } = await company({ wallet: 200 });
   let now = Date.now();
@@ -2292,6 +2295,7 @@ await test("the monthly limit is looked at again before a fee, and named as a li
   assert.equal((await row(b.env)).state, "wallet");
   assert.match(emails[0].subject, /spending limit/);
 });
+mock.timers.reset();
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

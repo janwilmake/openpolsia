@@ -14,7 +14,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { AI_DAILY_NEURONS, AI_HOLD_USD, AppAI, NEURON_USD, aiDpaCheck, aiModelList, estimateTokens, failureText, runAppAi, type AiDeps } from "../src/capabilities/hosting/app-ai";
-import { BUILT_IN, LICENCE_EXCLUDED, aiCatalog, aliasesIn, forgetAiCatalog, kindOf, markUnmetered, parseGateway, parseWorkersAi, refreshAiCatalog, type AiModelInfo } from "../src/capabilities/hosting/app-ai-catalog";
+import { BUILT_IN, LICENCE_EXCLUDED, aiCatalog, aiLate, aliasesIn, forgetAiCatalog, markUnmetered, type AiModelInfo } from "../src/capabilities/hosting/app-ai-catalog";
+import { kindOf, parseGateway, parseWorkersAi, refreshAiCatalog } from "../src/capabilities/hosting/app-ai-catalog-read";
 import { mostUsd, textMostUsd, tokenPrices } from "../src/capabilities/hosting/app-ai-price";
 import { COST_WAITS_MS, UNIFIED_BILLING_FEE, gatewayConfig } from "../src/capabilities/hosting/app-ai-gateway";
 import {
@@ -236,6 +237,14 @@ await test("AI catalog: read once a day into D1 with the gateway's token (every 
   forgetAiCatalog();
   assert.equal((await aiCatalog(env, 4000)).size, got.length, "the stored one is kept");
   await assert.rejects(refreshAiCatalog({ DB: d1 }, cf), /AI_GATEWAY_ACCOUNT_ID/);
+  // Nothing stored: the first call reads it, through the Worker's second part (entry.ts sets aiLate)
+  assert.match(readFileSync("src/entry.ts", "utf8"), /aiLate\.refresh = async \(env, doFetch, now\) => \(await late\(\)\)\.refreshAiCatalog\(env, doFetch, now\);/);
+  aiLate.refresh = refreshAiCatalog;
+  few = false;
+  const fresh = fakeD1();
+  fresh.raw.exec(MIGRATION);
+  forgetAiCatalog();
+  assert.equal((await aiCatalog({ ...env, DB: fresh.d1 }, 4500, cf)).size, got.length, "read on the spot");
   // The first read fails and nothing is stored: env.AI runs on the built-in models
   const empty = fakeD1();
   empty.raw.exec(MIGRATION);

@@ -8,6 +8,7 @@
 // one email with the list. Nothing is ever dropped. /dpa §7: "within 37
 // days; failures are retried until done".
 import { hostStub } from "../capabilities/hosting/app-host";
+import { repoStore } from "../capabilities/git/repo-store";
 import { alertOwner } from "./owner-alert";
 import { escapeHtml, type Env } from "./types";
 
@@ -36,7 +37,7 @@ export async function queueDeleteRetry(db: D1Database | undefined, companyId: st
   }
 }
 
-type RetryEnv = Pick<Env, "DB" | "APP_HOST" | "ARTIFACTS" | "ADMIN_EMAILS" | "RESEND_API_KEY">;
+type RetryEnv = Pick<Env, "DB" | "APP_HOST" | "ARTIFACTS" | "ARTIFACTS_EU" | "ADMIN_EMAILS" | "RESEND_API_KEY">;
 
 /** One delete: done (true) or throws. */
 async function deleteOne(env: RetryEnv, row: { company_id: string; kind: string; ref: string }): Promise<void> {
@@ -47,9 +48,16 @@ async function deleteOne(env: RetryEnv, row: { company_id: string; kind: string;
     return;
   }
   if (row.kind === "repo") {
-    if (!env.ARTIFACTS) throw new Error("no ARTIFACTS binding");
+    // Only a deleted company's: a company that is there deletes its own
+    // storage, under the repo's lock (repos.ts dropStorage), and its new
+    // repo of the same name has this same name
+    const there = await env.DB.prepare(`SELECT 1 FROM "company" WHERE id = ?1 UNION ALL SELECT 1 FROM company_trash WHERE company_id = ?1`).bind(row.company_id).first();
+    if (there) throw new Error("its company is still there: not deleted");
+    // (its name says in which namespace: repo-store.ts)
+    const store = repoStore(env);
+    if (!store) throw new Error("no ARTIFACTS binding");
     try {
-      await env.ARTIFACTS.delete(row.ref);
+      await store.delete(row.ref);
     } catch (e) {
       if ((e as any)?.code !== "NOT_FOUND" && !/not.?found/i.test(String((e as Error)?.message ?? e))) throw e;
     }

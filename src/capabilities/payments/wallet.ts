@@ -503,22 +503,27 @@ export async function creditDisputeWon(db: D1Database, o: { dispute: string; now
  * booked whatever is left (usage that already happened: the balance may go
  * below zero, and the caller stops the service). A negative amount is a
  * credit back (a refund of a charge that failed), always booked.
- * "charged", "dup" (that ref was booked before) or "short".
+ * `seen`: a charge worked out from the rows whose ref starts with `prefix`
+ * (x-costs.ts chargeXReads) is booked only while there are still `rows` of
+ * them, checked in the same statement (the ledger is append-only).
+ * "charged", "dup" (that ref was booked before) or "short" (with `seen`
+ * also: a row came in between).
  */
 export async function chargeWallet(
   db: D1Database,
-  o: { userId: string; companyId: string; kind: string; micros: number; ref: string; note: string; day?: string; prepaid: boolean; now?: number }
+  o: { userId: string; companyId: string; kind: string; micros: number; ref: string; note: string; day?: string; prepaid: boolean; now?: number; seen?: { prefix: string; rows: number } }
 ): Promise<"charged" | "dup" | "short"> {
   const micros = Math.round(o.micros);
   if (!micros) return "dup";
   const amount = -micros;
   const guard = o.prepaid && micros > 0 ? `WHERE ${BALANCE("?1")} - ${RESERVED("?1")} >= ?9` : `WHERE ?9 = ?9`;
+  const still = o.seen ? ` AND (SELECT COUNT(*) FROM wallet_ledger WHERE ref >= ?10 AND ref < ?11) = ?12` : "";
   const r = await db
     .prepare(
       `INSERT OR IGNORE INTO wallet_ledger (user_id, kind, amount_micros, company_id, day, ref, note, created_at)
-       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 ${guard}`
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 ${guard}${still}`
     )
-    .bind(o.userId, o.kind, amount, o.companyId, o.day ?? null, o.ref, o.note.slice(0, 300), nowIso(o.now), micros)
+    .bind(o.userId, o.kind, amount, o.companyId, o.day ?? null, o.ref, o.note.slice(0, 300), nowIso(o.now), micros, ...(o.seen ? [o.seen.prefix, `${o.seen.prefix}~`, o.seen.rows] : []))
     .run();
   if (r.meta?.changes) return "charged";
   const had = await db.prepare(`SELECT 1 AS x FROM wallet_ledger WHERE ref = ?`).bind(o.ref).first();

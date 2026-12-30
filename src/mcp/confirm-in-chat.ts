@@ -45,6 +45,7 @@ import { MONTHLY } from "../platform/pricing";
 import { secretValueError } from "../platform/secrets";
 import { atOpenprovider } from "../capabilities/domains/openprovider";
 import { DOMAIN_SALES, DRA_URL, REGISTRANT_RIGHTS_URL, agentBuyDomain, cleanBuyName, savedCard, whichCard } from "../capabilities/domains/domain-sales";
+import { registrarMayEmail } from "../capabilities/domains/registrant-email";
 import { ORDER_BODY_CHARS } from "../capabilities/hosting/app-call";
 import { aboutEur, orderBounds, sellerMoney } from "../capabilities/hosting/app-open-pages";
 import { agentPayer } from "../capabilities/payments/agent-payer";
@@ -68,12 +69,6 @@ import { invitePage, transferPage } from "./mcp-members";
 import { socialsInChat } from "../platform/start-flow";
 import type { McpCallAnswer, McpCaller } from "./mcp-tools";
 import { companyDo } from "../platform/company-region";
-import { OUTSIDE_EU_LEAVES, isOutsideEuRefusal, outsideEuPath, outsideEuState } from "../platform/outside-eu";
-import { afterOutsideEuChange, setOutsideEu } from "../platform/outside-eu-page";
-
-/** Our own tools that refuse in an EU company with the link to the founder's
- *  yes (outside-eu.ts; internal names): a code for it beside the link */
-const OUTSIDE_EU_TOOLS = ["phone", "phoneNumber", "createRepo", "importRepo", "commitFolder", "repoPushLink", "readFile"];
 
 // ---------- The actions ----------
 
@@ -103,9 +98,7 @@ type Act =
   | { k: "phone"; company: string; args: Record<string, string>; cents: number }
   | { k: "repo"; company: string; repo: string }
   // One order in another company's app: the very request, its price and what the app says it is
-  | { k: "order"; company: string; seller: string; app: string; address: string; method: string; body?: string; contentType?: string; cents: number; currency: string; what: string }
-  // An EU company's services outside the EU (outside-eu.ts): the owner's yes
-  | { k: "outsideEu"; company: string };
+  | { k: "order"; company: string; seller: string; app: string; address: string; method: string; body?: string; contentType?: string; cents: number; currency: string; what: string };
 
 interface Who {
   id: string;
@@ -302,7 +295,7 @@ async function look(x: X, a: Act): Promise<Look | null> {
           `Buy ${a.domain} for ${flat(c.name)}, ${a.years} year${a.years > 1 ? "s" : ""}: ${usdText(a.cents)}, charged to ${flat(whichCard(card, c.name))} now. That is above the limit of ${usdText(limits.purchaseCents)} for one purchase.`,
           `In the name of ${[id.name, id.organization].map(flat).filter(Boolean).join(", ")}. Not refundable once registered.`,
           `It renews every year, charged ${DOMAIN_SALES.renewDays} days before it ends, until auto-renew is turned off.`,
-          `Cloudflare may then email ${flat(id.email)} a link to confirm that address: if it comes, click it within 15 days, or the domain is suspended. No email? Then usually nothing is needed.`,
+          registrarMayEmail(flat(id.email)),
           `They confirm: I agree to Cloudflare's Domain Registration Agreement (${DRA_URL}) and have read the registrants' benefits and responsibilities (${REGISTRANT_RIGHTS_URL}).`
         ].join("\n")
       };
@@ -348,15 +341,6 @@ async function look(x: X, a: Act): Promise<Look | null> {
     case "repo": {
       const c = await companyWithRole<{ id: string; name: string; slug: string }>(env.DB, a.company, who.id, "admin", "c.id, c.name, c.slug");
       return c && { company: c.id, shown: `Make the repo ${a.repo} public: anyone can read and copy all of ${flat(c.name)}'s documents, with their whole history.` };
-    }
-    case "outsideEu": {
-      const c = await ownCompany(x, a.company);
-      const s = c ? await outsideEuState(env.DB, c.id) : null;
-      if (!c || !s?.eu || s.on) return null;
-      return {
-        company: c.id,
-        shown: [`Allow services outside the EU for ${flat(c.name)}, which keeps its data in the EU. Then these work, and send data outside the EU:`, ...Object.values(OUTSIDE_EU_LEAVES).map((l) => `- ${l.name}: ${l.leaves}`)].join("\n")
-      };
     }
   }
   return null;
@@ -479,14 +463,6 @@ async function run(x: X, a: Act, seen: Look, key: string, value: string | null):
       const ok = o?.state === "placed";
       return { ok, check: !ok && o?.charged !== false, text: o?.says ?? `Something went wrong, and the card may have been charged: check ${CHECK.order}.`, ...(reply ? { reply } : {}) };
     }
-    case "outsideEu": {
-      const c = await ownCompany(x, a.company);
-      if (!c) return { ok: false, text: "The founder isn't this company's owner any more. Nothing changed." };
-      const out = await setOutsideEu(env.DB, c.id, true, { kind: "user", userId: who.id, label: who.email, via: "chat", signedIn: signInOf(who.grant.client_id) });
-      if ("error" in out) return { ok: false, text: out.error };
-      if (out.changed) await afterOutsideEuChange(env, x.ctx, c.id, out.on);
-      return out.on ? { ok: true, text: `Services outside the EU are on for ${flat(c.name)}: try the call again.` } : { ok: false, text: "Nothing changed." };
-    }
     case "repo": {
       const c = await companyWithRole<{ id: string; slug: string }>(env.DB, a.company, who.id, "admin", "c.id, c.slug");
       const out = c ? await makeRepoPublic(env, c, a.repo, { userId: who.id, email: who.email, signedIn: signInOf(who.grant.client_id) }) : { ok: false, error: "The founder isn't in this company any more." };
@@ -520,7 +496,7 @@ const LINKS: { k: "approve" | "wallet" | "secret"; tools: string[]; token: RegEx
   { k: "wallet", tools: ["setWalletCap", "autoRecharge"], token: /\/mcp\/wallet\/(opwl_[A-Za-z0-9_-]{43})/g, hash: (t) => walletLinkHash(t) },
   { k: "secret", tools: ["uploadSecretLink"], token: /\/mcp\/secret\/(opsl_[A-Za-z0-9_-]{43})/g, hash: (t) => secretLinkHash(t) }
 ];
-const OWN = ["useApp", "wallet", "topUpLink", "checkDomain", "phoneNumber", "setRepoPublic", ...OUTSIDE_EU_TOOLS];
+const OWN = ["useApp", "wallet", "topUpLink", "checkDomain", "phoneNumber", "setRepoPublic"];
 
 /** What is inside a text our tools marked as untrusted (cards.ts) */
 const UNWRAP = /^<<<UNTRUSTED INPUT [^\n]*>>>\n([\s\S]*)\n<<<END UNTRUSTED INPUT id=[0-9a-f]{8}>>>$/;
@@ -589,8 +565,6 @@ async function actsOf(db: D1Database, tool: string, args: Record<string, any>, a
     return over && "domain" in name ? [{ k: "domain", company, domain: name.domain, years: Number(args.years ?? 1), cents: cents(over[1]) }] : [];
   }
   const error = String(v.error || "");
-  // Refused in an EU company: the founder's yes to services outside the EU (outside-eu.ts)
-  if (OUTSIDE_EU_TOOLS.includes(tool) && isOutsideEuRefusal(error) && error.includes(outsideEuPath(company))) return [{ k: "outsideEu", company }];
   if (tool === "phoneNumber") {
     const over = args.action === "buy" ? error.match(OVER_PURCHASE_LIMIT) : null;
     const keep = ["number", "type", "app", "addressSid", "bundleSid"].filter((k) => typeof args[k] === "string" && args[k]);
@@ -685,8 +659,7 @@ const CHECK: Record<Act["k"], string> = {
   domain: "domains",
   phone: "phone",
   order: "the founder's email (Stripe's receipt) and the seller; don't order it again",
-  repo: "listRepos",
-  outsideEu: "the call that was refused (try it again)"
+  repo: "listRepos"
 };
 /** A code used before: by a call whose answer got lost, maybe. */
 const usedUp = (k: Act["k"], at: number) =>

@@ -2,6 +2,7 @@ import { pricingV3BillingOn } from "./pricing";
 import { COMPANY_PAID_SQL } from "./plan";
 import { forgetSwitch } from "./subprocessors";
 import { forgetOutsideEu } from "./outside-eu";
+import { forgetDpaWaits } from "./dpa-waits";
 import { companyCap } from "../capabilities/payments/wallet";
 import { payerOf, payersReady } from "../capabilities/payments/payer-of";
 import { payerLinks, payerPageUrl, payerWalletEmpty } from "../capabilities/payments/payer";
@@ -34,7 +35,7 @@ import { companyBrand, linkSite } from "./brand";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { usd, type CloudAnswer, type UsageStatus } from "./usage";
 import { walletCheck } from "../capabilities/payments/wallet-stripe";
-import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "../capabilities/hosting/apps";
+import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type AppsWithModels, type ServedInfo } from "../capabilities/hosting/apps";
 import type { BuiltCode } from "../capabilities/hosting/app-copies";
 import type { NearRecord, NearUnchanged } from "../capabilities/hosting/app-region";
 import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "../capabilities/hosting/app-serve";
@@ -84,6 +85,7 @@ import type { MeetNotesInput } from "../capabilities/meet/meet-events";
 import { escapeHtml } from "./types";
 import { canBeEu, ObjectRegionCheck, type CompanyRegion } from "./company-region";
 import { regionEnv } from "./region-files";
+import { repoStore } from "../capabilities/git/repo-store";
 
 /** Storage key of a deleted company whose apps' objects are still being wiped. */
 const DESTROYED_KEY = "destroyed";
@@ -139,7 +141,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** The repo list last written to D1 (repo-index.ts); undefined: not read
    *  from storage yet. Writes run one after another (repoIndexRun). */
   private repoIndexWritten?: string | null;
-  /** The skills/ documents' ids and revisions last indexed (skill-index.ts) */
+  /** The slug with the skills/ documents' ids and revisions last indexed (skill-index.ts) */
   private skillGate?: string | null;
   /** The apps with App Provenance last written to D1 (provenance-index.ts) */
   private provenanceWritten?: string | null;
@@ -161,14 +163,17 @@ export class CompanyDO extends DurableObject<Env> {
       const counts = { repos: names.length, apps: apps.length };
       // Its own skills (skill-index.ts), on their own: a failure there
       // leaves the repos and apps to be written
-      // Only when a document under skills/ changed since (the gate: their
-      // ids and revisions), so a visit doesn't load the second part
-      const gate = String(([...this.ctx.storage.sql.exec(`SELECT group_concat(d.id || ':' || COALESCE(r.rev, 0)) AS g FROM document d LEFT JOIN document_rev r ON r.id = d.id WHERE d.title LIKE 'skills/%'`)][0] as any)?.g ?? "");
+      // Only when a document under skills/ changed since, or the slug they're
+      // served under (the gate: it, with their ids and revisions), so a visit
+      // doesn't load the second part
+      const docIds = String(([...this.ctx.storage.sql.exec(`SELECT group_concat(d.id || ':' || COALESCE(r.rev, 0)) AS g FROM document d LEFT JOIN document_rev r ON r.id = d.id WHERE d.title LIKE 'skills/%'`)][0] as any)?.g ?? "");
+      const slug = docIds ? await this.storedSlug() : "";
+      const gate = docIds && `${slug}:${docIds}`;
       if (this.skillGate === undefined) this.skillGate = ((await this.ctx.storage.get("skillGate")) as string | undefined) ?? null;
       // (never written and none: nothing to do, as most companies)
       if (gate !== (this.skillGate ?? ""))
         await (await late())
-          .syncSkillIndex(this.ctx.storage, this.env.DB, companyId)
+          .syncSkillIndex(this.ctx.storage.sql, this.env.DB, companyId, slug)
           .then(() => this.ctx.storage.put("skillGate", (this.skillGate = gate)))
           .catch((e) => console.error("skill index not written", String(e).slice(0, 200)));
       // Its apps in the public index of App Provenance (provenance-index.ts,
@@ -202,10 +207,10 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** One file of the company's own skills (skill-index.ts), for skill://
    *  over MCP, after the worker checked the person is in the company
-   *  (company-skills.ts); null when it isn't one. */
-  async companySkillFile(name: string, path: string): Promise<string | null> {
+   *  (company-skills.ts); null when it isn't one. as: the name it is served by. */
+  async companySkillFile(name: string, path: string, as: string): Promise<string | null> {
     await this.regionGate();
-    return (await late()).skillFileText(this.ctx.storage.sql, String(name), String(path));
+    return (await late()).skillFileText(this.ctx.storage.sql, String(name), String(path), String(as));
   }
 
   /** "Show revenue publicly" (revenue-public.ts): the numbers read from the
@@ -461,7 +466,22 @@ export class CompanyDO extends DurableObject<Env> {
     const l = await late();
     // What was read from its social accounts goes now (they are disconnected; social-retention.ts)
     l.forgetAllSocialData(this.ctx.storage.sql);
-    await l.revokeAllRepoLinks(this.ctx.storage.sql, this.env.ARTIFACTS);
+    await l.revokeAllRepoLinks(this.ctx.storage.sql, repoStore(this.env, this.region()));
+  }
+
+  /** Its Git repos from before the EU storage (repo-eu.ts), also of a company
+   *  in the trash: what is outside the EU, whether one can be moved (reads only),
+   *  move the next one, or delete old copies by name. */
+  async reposToEu(companyId: string, step: "state" | "check" | "transfer" | "delete-old", names: string[] = []): Promise<unknown> {
+    await this.regionGate();
+    if ((await this.ctx.storage.get("companyId")) !== companyId) return { error: "This step is for another company." };
+    await this.ensureInit(true);
+    const l = await late();
+    const ctx = await this.ownRepoCtx(companyId);
+    if (step === "check") return l.checkToEu(ctx, String(names[0]));
+    if (step === "transfer") return l.transferToEu(ctx);
+    if (step === "delete-old") return l.deleteOldCopies(ctx, names.map(String));
+    return l.outsideState(ctx);
   }
 
   /** Back, under this slug. Can run again. */
@@ -583,6 +603,14 @@ export class CompanyDO extends DurableObject<Env> {
     if (this.inTrash() || !this.hasApps()) return "gone";
     await this.ensureInit();
     return this.apps.domainsSwitch(String(app));
+  }
+
+  /** Its live apps that use AI models or have video calls (outside-eu-switch.ts). */
+  async appsWithModels(): Promise<AppsWithModels> {
+    await this.regionGate();
+    if (!this.hasApps()) return { ai: [], meet: [], secrets: [] };
+    await this.ensureInit();
+    return this.apps.appsWithModels();
   }
 
   /** An app's AI call before it runs, and after (app-ai.ts aiDeps). */
@@ -1076,7 +1104,7 @@ export class CompanyDO extends DurableObject<Env> {
       db: this.env.DB,
       env: this.env,
       apps: this.apps,
-      artifacts: this.env.ARTIFACTS,
+      artifacts: repoStore(this.env, this.region()),
       companyId,
       companySlug: slug || "unknown",
       companyName: ((await storage.get("companyName")) as string) || "Unknown Company",
@@ -1467,7 +1495,8 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** Someone who was in the team deleted their account (account.ts): the
-   *  cards they proposed or decided name "deleted account" instead. */
+   *  cards they proposed or decided name "deleted account" instead, the notes
+   *  about the team "a former member" (company-log.ts). */
   async forgetPerson(email: string): Promise<number> {
     await this.regionGate();
     if (!this.hasApps(true)) return 0;
@@ -1636,7 +1665,7 @@ export class CompanyDO extends DurableObject<Env> {
     await this.regionGate();
     await this.ensureInit();
     const rotated = previews ? this.apps.rotatePreviewTokens() : 0;
-    const repoLinks = await (await late()).revokeTeamRepoLinks(this.ctx.storage.sql, this.env.ARTIFACTS);
+    const repoLinks = await (await late()).revokeTeamRepoLinks(this.ctx.storage.sql, repoStore(this.env, this.region()));
     return { repoLinks, previews: rotated };
   }
 
@@ -2170,13 +2199,13 @@ export class CompanyDO extends DurableObject<Env> {
       this.apps.destroyAll();
       // Its Git repos go too (Artifacts storage is billed)
       const destroyedId = (await this.ctx.storage.get("companyId")) as string | undefined;
-      await (await late()).deleteAllRepos(sql, this.env.ARTIFACTS, this.env.DB, destroyedId);
+      await (await late()).deleteAllRepos(sql, repoStore(this.env, this.region()), this.env.DB, destroyedId);
       if (destroyedId && this.env.DB) await writeRepoIndex(this.env.DB, destroyedId, []).catch((e) => console.error("repo index not cleared", String(e).slice(0, 200)));
       // Its apps in the index of App Provenance, only if it ever had one there
       if (destroyedId && this.env.DB && (await this.ctx.storage.get("provenanceIndex")) !== undefined)
         await (await late()).writeProvenanceIndex(this.env.DB, destroyedId, []).catch((e) => console.error("provenance index not cleared", String(e).slice(0, 200)));
       // Its skills' rows, only if it ever had an index (most companies never do)
-      if (destroyedId && this.env.DB && (await this.ctx.storage.get("skillIndex")) !== undefined)
+      if (destroyedId && this.env.DB && (await this.ctx.storage.get("skillGate")) !== undefined)
         await (await late()).writeSkillIndex(this.env.DB, destroyedId, []).catch((e) => console.error("skill index not cleared", String(e).slice(0, 200)));
       // Its apps' objects are wiped on their own: with more than one
       // invocation reaches, the list of them stays until the alarm has
@@ -2251,11 +2280,12 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json(why ? await this.apps.emailKept(app, rule, why) : await this.apps.deliverEmail(app, rule, request.body, Number(request.headers.get("x-mail-size")), request.headers.get("x-mail-note")));
     }
     if (url.pathname === "/phone/changed" && request.method === "POST") {
-      // (also the switch "This company holds customer data": its apps' phone keys, subprocessors.ts,
-      // and the founder's yes to services outside the EU, outside-eu.ts: this object's copy
-      // of it, so the retry right after the yes goes through)
+      // (also the switch "Only use providers with a data processing agreement": its apps' phone keys, subprocessors.ts,
+      // and the owner's block of services outside the EU, outside-eu.ts: this object's copy
+      // of it, so it holds, or is lifted, at once)
       forgetSwitch();
       forgetOutsideEu();
+      forgetDpaWaits();
       this.apps.phoneChanged();
       return Response.json({ ok: true });
     }
@@ -2470,7 +2500,7 @@ export class CompanyDO extends DurableObject<Env> {
     return {
       sql: this.ctx.storage.sql,
       db: this.env.DB,
-      artifacts: this.env.ARTIFACTS,
+      artifacts: repoStore(this.env, this.region()),
       companyId,
       companySlug: (await this.storedSlug()) || "unknown",
       paidSubscriber: (await this.apps.tier()) === "paid",
@@ -2484,7 +2514,7 @@ export class CompanyDO extends DurableObject<Env> {
     return {
       sql: this.ctx.storage.sql,
       db: this.env.DB,
-      artifacts: this.env.ARTIFACTS,
+      artifacts: repoStore(this.env, this.region()),
       companyId: request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || "unknown",
       companySlug: await this.slug(request),
       companyName: request.headers.get("x-company-name") || ((await this.ctx.storage.get("companyName")) as string) || undefined,
@@ -2501,7 +2531,7 @@ export class CompanyDO extends DurableObject<Env> {
     const repo: RepoCtx = {
       sql: this.ctx.storage.sql,
       db: this.env.DB,
-      artifacts: this.env.ARTIFACTS,
+      artifacts: repoStore(this.env, this.region()),
       companyId,
       companySlug: slug,
       paidSubscriber: (await this.apps.tier()) === "paid",

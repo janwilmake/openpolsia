@@ -50,6 +50,8 @@ db.exec(`
   CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, created_at TEXT);
   CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT, client_name TEXT, created_at TEXT, last_used_at TEXT, revoked_at TEXT);
   CREATE TABLE mcp_token (grant_id TEXT, created_at INTEGER);
+  CREATE TABLE claude_org_person (trust_id TEXT NOT NULL, user_id TEXT NOT NULL, company_id TEXT NOT NULL, grant_id TEXT, joined INTEGER NOT NULL DEFAULT 0, first_at TEXT NOT NULL, last_at TEXT NOT NULL);
+  CREATE TABLE user_terms (user_id TEXT NOT NULL, version_id TEXT NOT NULL, status TEXT NOT NULL, how TEXT, notice_id TEXT, at TEXT NOT NULL);
   CREATE TABLE admin_token (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
   CREATE TABLE admin_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, company_id TEXT, detail TEXT);
 `);
@@ -149,6 +151,33 @@ async function main() {
     const audits = db.prepare(`SELECT method, path, detail FROM admin_audit WHERE path LIKE '/admin/api/onboarding/%'`).all() as any[];
     assert.ok(audits.length >= 5 && audits.every((x) => x.method === "POST"), JSON.stringify(audits).slice(0, 200));
     assert.ok(!audits.some((x) => String(x.detail).includes("base64")), "the audit keeps no body");
+  });
+
+  await test("who only joined through their company's Claude isn't on the list, and nothing about them is saved; once they accepted the terms themselves, they are as anyone", async () => {
+    user("byclaude", "Colleague", "colleague@example.com", daysAgo(1));
+    db.exec(`INSERT INTO claude_org_person (trust_id, user_id, company_id, joined, first_at, last_at) VALUES ('t', 'byclaude', 'c1', 1, '${daysAgo(1)}', '${daysAgo(1)}')`);
+    const listed = async () => (await call("GET", "/admin/api/onboarding")).data.people.some((p: any) => p.id === "byclaude");
+    try {
+      assert.equal(await listed(), false);
+      assert.equal((await call("POST", "/admin/api/onboarding/byclaude", { niche: "x" })).status, 409);
+      // Notes from before: not shown, in the list or on their own page; counted, and kept
+      db.exec(`INSERT INTO founder_profile (user_id, headline, links, updated_at, updated_by) VALUES ('byclaude', 'Old note', '[]', '${daysAgo(1)}', 'x')`);
+      assert.equal(await listed(), false);
+      assert.ok(!(await call("GET", "/admin/onboarding")).text.includes("Old note"));
+      const own = (await call("GET", "/admin/onboarding/byclaude")).text;
+      assert.ok(!own.includes("Old note") && own.includes("we don&#39;t look those people up"), own.slice(-400));
+      const notes = readFileSync(join(ROOT, "scripts/owner-yes-check.sql"), "utf8").match(/\((SELECT COUNT\(\*\) FROM founder_profile[\s\S]*?)\) AS notes_by_claude/)![1];
+      const count = () => (db.prepare(`SELECT (${notes}) AS n`).get() as any).n;
+      assert.equal(count(), 1);
+      db.exec(`INSERT INTO user_terms (user_id, version_id, status, how, at) VALUES ('byclaude', 'v', 'accepted', 'sign-in', '${daysAgo(0)}')`);
+      assert.equal(await listed(), true);
+      assert.equal(count(), 0);
+    } finally {
+      db.exec(`DELETE FROM "user" WHERE id = 'byclaude'`);
+      db.exec(`DELETE FROM founder_profile WHERE user_id = 'byclaude'`);
+      db.exec(`DELETE FROM claude_org_person WHERE user_id = 'byclaude'`);
+      db.exec(`DELETE FROM user_terms WHERE user_id = 'byclaude'`);
+    }
   });
 
   await test("the JSON: recent sign-ups and everyone researched, never us or evals", async () => {

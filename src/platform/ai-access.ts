@@ -36,7 +36,7 @@
 // admin turns it off, at once. A trust turned off or suspended later leaves
 // it on (no silent opening): the company's page says so. Each change is in
 // the company's activity and its team notes.
-import { MANAGED_SQL, attestationMissing } from "./attest-check";
+import { MANAGED_SQL, attestValid, attestationMissing } from "./attest-check";
 import { retryRead } from "./db-retry";
 import { recordAudit, type SignIn } from "./audit";
 import { liveTrusts } from "./claude-org";
@@ -82,6 +82,33 @@ export async function closedFor(db: D1Database, grant: { id: string; user_id: st
   try {
     const { results } = await retryRead(() => db.prepare(`SELECT c.id, c.slug FROM "company" c WHERE ${MANAGED_SQL} AND ${accessSql("?2")}`).bind(grant.id, grant.user_id).all<{ id: string; slug: string | null }>(), `closed:${grant.id}`);
     for (const r of results ?? []) {
+      out.ids.add(r.id);
+      if (r.slug) out.slugs.add(r.slug);
+    }
+  } catch (e) {
+    if (!isMissing(e)) throw e;
+  }
+  return out;
+}
+
+/** The companies of this connection's person with the customer-data switch on
+ *  that it has no tick for (left out at the sign-in, or not confirmed yet;
+ *  not those of closedFor): a chat doesn't start on one while another is
+ *  open, and lists that show more than names give only its name. One query;
+ *  one that still fails throws, as closedFor. */
+export async function unconfirmedFor(db: D1Database, grant: { id: string; user_id: string }, now = Date.now()): Promise<{ ids: Set<string>; slugs: Set<string> }> {
+  const out = { ids: new Set<string>(), slugs: new Set<string>() };
+  try {
+    const { results } = await retryRead(
+      () =>
+        db
+          .prepare(`SELECT c.id, c.slug, c.customer_data_at AS since, (SELECT MAX(a.at) FROM ai_attestation a WHERE a.grant_id = ?1 AND a.company_id = c.id) AS at FROM "company" c WHERE c.customer_data_at IS NOT NULL AND ${accessSql("?2")}`)
+          .bind(grant.id, grant.user_id)
+          .all<{ id: string; slug: string | null; since: string; at: string | null }>(),
+      `unconfirmed:${grant.id}`
+    );
+    for (const r of results ?? []) {
+      if (attestValid(r.at, r.since, now)) continue;
       out.ids.add(r.id);
       if (r.slug) out.slugs.add(r.slug);
     }

@@ -2,7 +2,7 @@
 
 29 Dec 2026. Built, not live, and off until a secret is set. In an EU company (`company-region.ts`), calls to other makers' models (Claude, GPT, Gemini, ...) that offer zero data retention (ZDR) go through a gateway that asks for it. That a maker then really keeps nothing isn't proven here: only Cloudflare's written answer can say that. Models that don't offer it keep working, through the ordinary gateway. It says nothing about where a model runs: that is still outside the EU.
 
-The strict version is the owner's choice (Jan, 28 Dec 2026): "Block AI and phone services outside the EU" (`outside-eu.ts`) stops every model, with or without ZDR, because none of them runs only in the EU. The company's object asks that one function (`outsideEuRefusalStrict`, "ai", in `CompanyApps.aiHold`) before each call is sent, so nothing here asks it again. Before that switch is live the older rule holds in the same place: AI only after the founder's yes.
+The strict version is the owner's choice (Jan, 28 Dec 2026): "Block AI and phone services outside the EU" (`outside-eu.ts`) stops every model, with or without ZDR, because none of them runs only in the EU. The company's object asks that one function (`outsideEuRefusalStrict`, "ai", in `CompanyApps.aiHold`) before each call is sent, so nothing here asks it again. That switch is live since 30 Dec 2026 (#1065, #1071).
 
 ## How the setting works (Cloudflare's docs, read 28 Dec 2026)
 
@@ -10,14 +10,15 @@ The strict version is the owner's choice (Jan, 28 Dec 2026): "Block AI and phone
 - It is a setting of the gateway, `zdr` ([API](https://developers.cloudflare.com/api/resources/ai_gateway/methods/update/)), and a header per call, `cf-aig-zdr`. The header "applies to model objects only, because catalog models and dynamic routes do not read it" ([AI SDK page](https://developers.cloudflare.com/agents/models/ai-sdk/)). We call catalog models, so the header alone isn't enough. We send it too, for if that changes.
 - So: **a second gateway with `zdr` on**, `firmkit-apps-zdr` (`AI_GATEWAY_ZDR_ID`), only for EU companies' calls to models that offer it. Turning it on at the one gateway of all companies could break their calls: the docs don't say what happens to a model without ZDR there.
 - **Not in the docs**: whether the gateway's setting is read for catalog ids on `/ai/run`, `/ai/v1/chat/completions` and `/ai/v1/messages`, and what a model without ZDR does there. Hence the question and the proof below. Until Cloudflare answers, no text says "not stored".
-- Which models: only the models' own pages say it. The list is kept by hand (`app-ai-zdr.ts`, 145 models); `node scripts/ai-zdr-list.mjs` compares both lists with the docs. Not on it: Claude Opus 5.6 and Fable, gpt-image-2.6, nano-banana-3, most of Black Forest Labs, all of ElevenLabs, Kling and Runway.
+- Which models: only the models' own pages say it. The list is kept by hand (`app-ai-zdr.ts`, 144 models on 30 Dec 2026); `node scripts/ai-zdr-list.mjs` compares both lists with the docs. Not on it: Claude Opus 5.6 and Fable, gpt-image-2.6, nano-banana-3, most of Black Forest Labs, all of ElevenLabs, Kling and Runway.
 
 ## In the code
 
 - `app-ai.ts gatewayFor` chooses the gateway, for the one check every call passes (`usableModel`). The callers use the gateway it gives.
+- The list, the reading of the settings and the refusals (`app-ai-zdr.ts`) are in the Worker's second part (`late.ts`; `entry.ts` sets `aiLate`), so an app's door and the start don't carry them. Asked only with the secret set, for an EU company's call to another maker's model. If that part doesn't load on a server, such a call fails, also of a model without ZDR, and nothing is sent. Reading the model catalog from Cloudflare moved there too (`app-ai-catalog-read.ts`), which made the room.
 - Before a call the ZDR gateway's settings are read. Each must be there and say the right thing (`keptBy`); one that is missing counts as wrong: `zdr` true, `authentication` true, `cache_ttl` 0 or null, `logpush` false, `log_classification` false (Cloudflare reads logged prompts), `otel` null or empty, `multiprovider_enabled` false (Claude at Google or AWS is another sub-processor).
 - Calls that come during a read share it. A refusal counts for 30 seconds, so failing calls don't use up the token that the cost reads need too.
-- **A daily email** to the admins (`app-ai-zdr-alert.ts`, only while the secret is set) when the gateway isn't right (read three times first, so a hiccup mails nobody). Once a week when the catalog has a model that is in neither list. Models without ZDR are listed there (123).
+- **A daily email** to the admins (`app-ai-zdr-alert.ts`, only while the secret is set) when the gateway isn't right (read three times first, so a hiccup mails nobody). Once a week when the catalog has a model that is in neither list. Models without ZDR are listed there (128).
 - **Which it was** is in the gateway's own log, per call: metadata `zdr: "asked"` or `"no"`, next to the company and the app. "Asked", not "applied": what Cloudflare does with it is the open question.
 
 **A model that offers ZDR never falls back to the ordinary gateway while the secret is set.** A call that quietly went without would make our texts untrue, and nobody would see it.

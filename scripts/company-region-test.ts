@@ -1081,6 +1081,34 @@ await test("EU_REGION_FROM in prod's vars, and the public texts say what it says
   }
 });
 
+await test("Git repos: ARTIFACTS and ARTIFACTS_EU only through repo-store.ts, both bound in dev and production; a deploy only once the EU namespace says eu", async () => {
+  const bad = SRC.filter((f) => !["src/capabilities/git/repo-store.ts", "src/platform/types.ts"].includes(f)).flatMap((f) =>
+    read(f)
+      .split("\n")
+      .filter((l) => /\.ARTIFACTS(_EU)?\b|\{[^}]*\bARTIFACTS(_EU)?\b[^}]*\}\s*=/.test(l.replace(/\/\/.*$/, "")))
+      .map((l) => `${f}: ${l.trim().slice(0, 140)}`)
+  );
+  assert.deepEqual(bad, [], "use repoStore(env, region)");
+  const c = JSON.parse(read("wrangler.json"));
+  for (const list of [c.artifacts, c.env.prod.artifacts])
+    assert.deepEqual(list.map((a: any) => [a.binding, a.namespace]), [["ARTIFACTS", "openpolsia-companies"], ["ARTIFACTS_EU", "openpolsia-companies-eu"]]);
+  // The check before every deploy
+  const { euNamespaces, notEu, stops, PROVEN } = await import(join(ROOT, "scripts/artifacts-eu.mjs"));
+  assert.deepEqual(euNamespaces(c), ["openpolsia-companies-eu"]);
+  const said = (stdout: string) => notEu("n", { status: 0, stdout, stderr: "" });
+  assert.equal(said('{"name":"n","jurisdiction":"eu"}'), null);
+  assert.equal(stops("n", null), false);
+  // Another region or not there: always. No answer: unless it was proven before
+  const wrong = [said('{"name":"n","jurisdiction":"unrestricted"}'), said('{"name":"n"}'), said("null"), ...["Namespace not found", "NAMESPACE_NOT_FOUND"].map((stderr) => notEu("n", { status: 1, stdout: "", stderr }))];
+  const silent = [said(""), said("not json"), ...["Authentication error", "getaddrinfo ENOTFOUND api.cloudflare.com"].map((stderr) => notEu("n", { status: 1, stdout: "", stderr })), notEu("n", { status: null, stdout: "", stderr: "" })];
+  for (const no of [...wrong, ...silent]) assert.ok(stops("n", no, {}), JSON.stringify(no));
+  for (const no of wrong) assert.ok(stops("n", no, { n: "2026-12-30" }), JSON.stringify(no));
+  for (const no of silent) assert.ok(!stops("n", no, { n: "2026-12-30" }), JSON.stringify(no));
+  assert.deepEqual(PROVEN, {}, "the namespace isn't made yet: only its day of proof goes in here");
+  const scripts = JSON.parse(read("package.json")).scripts;
+  for (const [name, s] of Object.entries(scripts) as [string, string][]) if (/wrangler deploy/.test(s)) assert.match(s, /^node scripts\/artifacts-eu\.mjs && /, name);
+});
+
 await test("wrangler.json binds FILES_EU in the EU jurisdiction, in the top level (dev) and in production", () => {
   const c = JSON.parse(read("wrangler.json"));
   const eu = (list: any[]) => list.find((b) => b.binding === "FILES_EU");

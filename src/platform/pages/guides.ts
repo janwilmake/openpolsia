@@ -19,6 +19,7 @@ import { LANG_CODES, landingPath } from "../strings";
 import { CAPABILITIES, NETWORK_STATUS, type Capability } from "./capabilities";
 import { CLIENTS, USES, type ClientGuide, type Support } from "./clients";
 import {
+  CHATGPT_LISTING,
   MARK,
   MCP_URL,
   NETWORK_LOGOS,
@@ -122,8 +123,8 @@ function useCards(list: { id: keyof typeof USES; prompt: string }[]): string {
 
 const SHARED_FAQ: [string, string][] = [["Is OpenPolsia open source?", 'Yes: AGPL-3.0, <a href="https://github.com/janwilmake/openpolsia">on GitHub</a>.']];
 
-const trademark = (name: string, maker: string) =>
-  `${name} is a product of ${maker}. Named here only to say OpenPolsia works with it; OpenPolsia is not affiliated with or endorsed by ${maker}.`;
+const trademark = (name: string, maker: string, formerly?: string) =>
+  `${name} is a product of ${maker}${formerly ? `, formerly ${formerly}` : ""}. Named here only to say OpenPolsia works with it; OpenPolsia is not affiliated with or endorsed by ${maker}.`;
 
 /** Connect / Approve / Ask for a client; `box` replaces step 1's copy box
  *  (the landing page shows the plain URL its own button adds) */
@@ -192,7 +193,7 @@ ${section({
 ${section({ h2: "Questions", body: faqBlock(faq) })}
 ${section({ h2: "Works with your other AI tools", sub: "The same companies in every client. One sign-in each.", body: clientCards(CLIENTS.filter((o) => o !== c)) + `<p class="note"><a href="/agents">All agents, compared</a></p>` })}
   <section class="band"><div class="wrap"><div><h2>Start free in ${c.name}</h2><p>Companies are free, small apps with code too; a saved card when you need email from apps, payments or a phone number.</p></div><div class="ctas">${addCta(c, "btn btn-ink")}<a class="btn btn-line" href="/pricing">Pricing</a></div></div></section>
-  <div class="wrap"><p class="legal">${trademark(c.name, c.maker)}</p></div>`;
+  <div class="wrap"><p class="legal">${trademark(c.name, c.maker, c.formerly)}</p></div>`;
   return page({
     path: c.path,
     title: c.title,
@@ -277,16 +278,19 @@ ${section({ h2: "Everything else a company gets", body: capStrip() })}
 
 /** /agents' first three: the AIs we optimise for, in /start's order
  *  (first-run.ts INTERVIEW_AIS, then ChatGPT; pages/first-run-pages.ts
- *  interviewPageHTML). ChatGPT can't connect yet (first-run.ts CHATGPT_PATH:
- *  in review), so its card says so and goes to its guide. */
-const TOP_AIS: { ref: string; line: string; tag?: string; cta: (c: ClientGuide) => string }[] = [
+ *  interviewPageHTML). ChatGPT: our listing there. */
+const TOP_AIS: { ref: string; line: string; cta: (c: ClientGuide) => string }[] = [
   {
     ref: "claude",
     line: "Web, desktop and phone. Its free plan works too.",
     cta: (c) => `<a class="btn btn-ink" href="${c.add!.href}" target="_blank" rel="noopener">${c.add!.label}</a><a class="gl" href="${c.path}">Steps</a>`
   },
   { ref: "grok-bot", line: "Runs on a schedule, also while you're away.", cta: (c) => `<a class="btn btn-ink" href="${c.path}">Add to ${c.name}</a>` },
-  { ref: "chatgpt", tag: "In review", line: "Not in ChatGPT yet. Business, Enterprise or Edu: add it yourself.", cta: (c) => `<a class="btn btn-line" href="${c.path}">Steps${icon("arrow")}</a>` }
+  {
+    ref: "chatgpt",
+    line: `Listed there as ${CHATGPT_LISTING.name}. Press Connect and sign in.`,
+    cta: (c) => `<a class="btn btn-ink" href="${c.add!.href}" target="_blank" rel="noopener">${c.add!.label}</a><a class="gl" href="${c.path}">Steps</a>`
+  }
 ];
 const TOP_CSS = `
 .top3{margin-top:32px}
@@ -320,8 +324,8 @@ function agentsPage(): string {
     <p class="sec-sub">One connector for ${names} and ${n - top.length} other AIs. Your AI builds your website, puts it on your domain, sets up its email and takes payments.</p>
     <div class="grid g3 top3">${top
       .map(
-        ({ c, line, tag, cta }) =>
-          `<div class="card">${tile(c.logo, c.name)}<h2>${c.name}${tag ? ` <span class="tag dim">${tag}</span>` : ""}</h2><p>${line}</p><div class="acts">${cta(c)}</div></div>`
+        ({ c, line, cta }) =>
+          `<div class="card">${tile(c.logo, c.name)}<h2>${c.name}</h2><p>${line}</p><div class="acts">${cta(c)}</div></div>`
       )
       .join("")}</div>
   </div></section>
@@ -372,7 +376,7 @@ function phonePage(): string {
   const faq: [string, string][] = [
     ["Do I need a computer?", "No. Connect it, sign in with Google and run it all from your phone."],
     ["Which is easiest?", "Poke: one tap fills in its form. Pally: you send it one message. Then you text what you want."],
-    ["Can I add it to ChatGPT on my phone?", "No. OpenAI says custom MCP servers are added on the web only, and only for Business, Enterprise and Edu for sure. Open OpenPolsia on a computer for that."],
+    ["Can I add it to ChatGPT on my phone?", 'We haven\'t tried that yet. Connect it on a computer: <a href="/chatgpt">how</a>.'],
     ["Is it the same company everywhere?", "Yes. One sign-in reaches all your companies, from your phone or a computer."]
   ];
   const first = ["/poke", "/pally", "/claude"];

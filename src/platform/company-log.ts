@@ -204,13 +204,31 @@ export function logExport(sql: Sql): LogEntry[] {
   }
 }
 
+/** One address in a text, in any case; never part of another address (a full
+ *  stop after it ends the sentence, not the address) */
+export const wholeAddress = (email: string): RegExp => new RegExp(`(?<![\\p{L}\\p{N}_.+-])${email.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\.?[\\p{L}\\p{N}_-])`, "giu");
+
 /** Someone deleted their account: the entries they wrote or resolved say
- *  "deleted account" */
+ *  "deleted account", and the notes that name them (chat-note.ts: who joined,
+ *  left or was removed) "a former member". Throws when the notes couldn't be
+ *  done: the deletion's cron tries again. */
 export function forgetLogPerson(sql: Sql, email: string): number {
+  const e = email.trim().toLowerCase();
+  if (!e) return 0;
+  let n = 0;
+  // (a card's result too: whose leaving took a scheduled post off, account-cards.ts)
+  const clean = (table: "chat_message" | "card", select: string, update: string) => {
+    if (!rows(sql, "SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = ?", table).length) return;
+    for (const r of rows(sql, select, e)) {
+      const text = String(r.text).replace(wholeAddress(e), "a former member");
+      if (text !== r.text) sql.exec(update, text, r.id), n++;
+    }
+  };
+  clean("chat_message", "SELECT id, content AS text FROM chat_message WHERE instr(lower(content), ?) > 0", "UPDATE chat_message SET content = ? WHERE id = ?");
+  clean("card", "SELECT id, result AS text FROM card WHERE instr(lower(result), ?) > 0", "UPDATE card SET result = ? WHERE id = ?");
   try {
     ensureLog(sql);
-    const e = email.trim().toLowerCase();
-    return (
+    n +=
       Number(
         sql.exec(
           `UPDATE company_log SET who = CASE WHEN lower(who) = ?1 THEN 'deleted account' ELSE who END,
@@ -218,11 +236,9 @@ export function forgetLogPerson(sql: Sql, email: string): number {
             WHERE lower(who) = ?1 OR lower(resolved_by) = ?1`,
           e
         ).rowsWritten
-      ) || 0
-    );
-  } catch {
-    return 0;
-  }
+      ) || 0;
+  } catch {}
+  return n;
 }
 
 /** The company's context documents (context-docs.ts) */

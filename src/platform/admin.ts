@@ -23,6 +23,7 @@ import { cappedText } from "./capped-body";
 import { forgetAudit, recordAudit } from "./audit";
 import { reconcileFilesPages } from "../capabilities/files/files-cron";
 import { forgetMeet } from "../capabilities/meet/meet-events";
+import { deleteOldCopiesOf, companyFacts, euReposReport, checkOf, transferNextOf } from "../capabilities/git/repo-eu";
 import { handleAdsAdmin } from "../capabilities/ads/ads-admin";
 import { handleDomainsAdmin } from "../capabilities/domains/domain-admin";
 import { handleAppUserDomainsAdmin } from "../capabilities/domains/app-user-domains";
@@ -85,6 +86,7 @@ import { adjustWallet, adjustmentError, walletNumbers, walletOverview, walletVie
 import { notifyCompanies } from "../capabilities/payments/wallet-stripe";
 import { clearCredit, closeOrder } from "../capabilities/hosting/app-open-pages";
 import { meterPhoneUsage } from "../capabilities/phone/phone";
+import { checkNumberRegion, setNumberRegion } from "../capabilities/phone/phone-ireland";
 import { lastReconciledAt, raiseAllowed } from "./usage";
 import { companyDo } from "./company-region";
 import { hmac } from "./hmac";
@@ -749,6 +751,43 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     if (row) await companyAdminAudit(env, actor, row, request, "its file index checked against storage and fixed");
     return res;
   }
+  // EU companies' Git repos still outside the EU, and what their transfer
+  // left there (repo-eu.ts; scripts/opadmin.sh repos-eu). GET: every one,
+  // reads only; ?company=<id>: that company's name, region, and how many
+  // domains, payments and other people it has (scripts/prove-eu-repos.sh).
+  // POST {company, do: "check", storage}: what a transfer would do
+  // with that repo, reads only. POST {company, do: "transfer"}:
+  // that company's next one.
+  // POST {company, do: "delete-old", copies: [...]}: those old copies for
+  // good, only on Jan's yes to that list
+  if (path === "/admin/api/repos-eu" && method === "GET") {
+    const one = url.searchParams.get("company");
+    await audit(env, actor, request, one);
+    if (!one) return json(await euReposReport(env));
+    return json((await companyFacts(env, one)) ?? { error: "Company not found" });
+  }
+  if (path === "/admin/api/repos-eu" && method === "POST") {
+    const b = jsonObject(await request.text());
+    const company = typeof b?.company === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(b.company) ? b.company : null;
+    const copies = Array.isArray(b?.copies) ? b.copies.filter((c: unknown): c is string => typeof c === "string") : [];
+    if (company && b?.do === "check" && typeof b.storage === "string") {
+      await audit(env, actor, request, company, { do: b.do, storage: b.storage });
+      return json(await checkOf(env, company, b.storage));
+    }
+    if (!company || !(b?.do === "transfer" || (b?.do === "delete-old" && copies.length))) return json({ error: 'company: an id; do: "check" with storage, "transfer", or "delete-old" with copies' }, 400);
+    await audit(env, actor, request, company, { do: b.do, ...(copies.length ? { copies } : {}) });
+    const out = b.do === "transfer" ? await transferNextOf(env, company) : await deleteOldCopiesOf(env, company, copies);
+    const res = json(out, "error" in out ? 409 : 200);
+    const row = await env.DB.prepare(`SELECT id, brand FROM "company" WHERE id = ?`).bind(company).first<{ id: string; brand: string | null }>().catch(() => null);
+    const what =
+      "done" in out
+        ? out.done.flatMap((d) => ("moved" in d ? [`its Git repo ${d.moved} moved to storage in the EU; private clone links made before stopped`] : []))
+        : "deleted" in out && out.deleted.length
+          ? [`old copies of its Git repos outside the EU deleted: ${out.deleted.length}`]
+          : [];
+    if (row && what.length) await companyAdminAudit(env, actor, row, request, what.join("; "));
+    return res;
+  }
   // App runtimes (runtimes/index.ts; the rules: app-runtime.ts). GET: the
   // kept ones. POST {after?, limit?}: the app versions per runtime in one
   // page of companies (by id; "next" for the next page), after each moved
@@ -1071,9 +1110,10 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     // A write's body, read once
     const bodyText = method === "POST" ? await request.text() : "";
     const body = method === "POST" ? jsonObject(bodyText) : null;
-    await audit(env, actor, request, company.id);
+    const move = sub === "/phone/region" ? { number: String(body?.number || "").slice(0, 20), to: String(body?.to || "").slice(0, 5), ...(body?.texts ? { texts: String(body.texts).slice(0, 5) } : {}), ...(body?.check === true ? { check: true } : {}) } : null;
+    await audit(env, actor, request, company.id, move);
     // In the company's activity after it ran: a dry run as a view, nothing for a refusal
-    const dryRun = (sub === "/stripe/fee-returns" || sub === "/stripe/fee-rebate") && body?.apply !== true;
+    const dryRun = ((sub === "/stripe/fee-returns" || sub === "/stripe/fee-rebate") && body?.apply !== true) || (sub === "/phone/region" && body?.check === true);
     const res = await (async (): Promise<Response> => {
       const doGet = async (p: string) => {
         const r = await stub.fetch(new Request("https://do" + p));
@@ -1085,6 +1125,18 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       // support and checks (phone.ts)
       if (sub === "/phone/meter" && method === "POST") {
         return json(await meterPhoneUsage(env, Date.now(), { companyId: company.id, today: true }));
+      }
+      // POST /admin/api/company/:id/phone/region {number, to: "ie1"|"us1", texts?: "ie1"|"us1", check?: true}:
+      // one number's calls and texts to Ireland or back (phone-ireland.ts);
+      // texts: where its texts go whatever we would choose; check: only says
+      // where it is and what stands in the way
+      if (sub === "/phone/region" && method === "POST") {
+        const one = (v: unknown): "ie1" | "us1" | null => (v === "ie1" || v === "us1" ? v : null);
+        const [to, texts] = [one(body?.to), one(body?.texts)];
+        if (!to || (body?.texts !== undefined && !texts)) return json({ error: 'to (and texts, if given): "ie1" or "us1".' }, 400);
+        const number = String(body?.number || "");
+        const out = body?.check === true ? await checkNumberRegion(env, company.id, number, to, texts) : await setNumberRegion(env, company.id, number, to, { texts });
+        return json(out, out.ok ? 200 : 409);
       }
       // POST /admin/api/company/:id/usage/budget {usd, force?}: the apps'
       // monthly budget (founders have no field for it). Lower than the
@@ -1221,7 +1273,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       }
       return json({ error: "Not found" }, 404);
     })();
-    if (ran(res)) await companyAdminAudit(env, actor, company, request, companyPart(sub, url), dryRun);
+    if (ran(res)) await companyAdminAudit(env, actor, company, request, companyPart(sub, url) + (move ? `: ${move.number} to ${move.to === "ie1" ? "Ireland" : "the US"}` : ""), dryRun);
     return res;
   }
 
@@ -1245,6 +1297,7 @@ function companyPart(sub: string, url: URL): string {
     "/apps": "the list of apps",
     "/app-mail": "app email: paused or not, its numbers",
     "/phone/meter": "phone usage charged",
+    "/phone/region": "which Twilio region a phone number is in",
     "/usage/budget": "the apps' monthly budget",
     "/usage/cloud": "a month's Cloudflare usage numbers",
     "/stripe/fee-returns": "Stripe: fees on refunds",

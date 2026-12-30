@@ -57,6 +57,7 @@
 //            socket that outlived the restart): written ones copied again,
 //            restarted and checked (only those again: redo); after
 //            `finalPasses` such passes it stops, naming them and why
+//            (it renews the freeze of each object it asks)
 //   switch   one step: the rest of its rows (documents, sign-ups, visits),
 //            the files checked, the app turned on there, its domains
 //            switched (recorded before: a step cut off there is finished or
@@ -118,6 +119,7 @@ import { MOVE_SWITCH, countsDiffer, recordMove } from "../../mcp/mcp-move";
 import { TRASH_DAYS } from "../../platform/trash";
 import { SINCE_HEADS_AT_ONCE } from "../files/files-cron";
 import { isCopy } from "../files/copy-object";
+import { blockLeft } from "../../platform/outside-eu";
 import { companyDo } from "../../platform/company-region";
 
 /** The app's rows before this table (app-move-steps.ts ROW_TABLES:
@@ -179,6 +181,9 @@ export const MOVE_JOB_LIMITS = {
    *  old copy's read-only time after the switch, MOVE_LIMITS.afterMs) */
   freezeMs: FREEZE_LIMITS.maxMs,
   renewMs: 7 * 60_000,
+  /** ... one short call each, and not for those with more than this left
+   *  (the last check renews each object it asks) */
+  renewOverMs: 10 * 60_000,
   /** Errors in a row before the job stops (paused) */
   retries: 5,
   /** A freeze that found an object still busy (requests running after
@@ -215,6 +220,8 @@ export const MOVE_JOB_LIMITS = {
   /** The last check before the switch, again over what it found, at most
    *  this often: then the job stops and says which objects and why */
   finalPasses: 4,
+  /** This many renewals that came too late (tooLate): it stops */
+  lateTries: 4,
   /** How often it checks that its copy in the target is still there */
   checkMs: 60_000,
   /** A group (params.group): how often one looks whether the others are
@@ -314,6 +321,10 @@ interface Cur extends Obj {
   bytes: number;
 }
 
+/** The last check's objects by the class their code ran in: the freeze's
+ *  ("moving": the freeze held there), the app's own, or not known; and how
+ *  often a WebSocket woke one without a call. Counts only */
+type Held = { moving: number; own: number; unknown: number; woke: number };
 interface JobState {
   phase: Phase;
   beginning?: boolean;
@@ -388,7 +399,7 @@ interface JobState {
    *  done again because the others weren't there yet */
   finalAt?: number;
   finalAgain?: number;
-  fin?: { trashId: string; documentsTrashId?: string; lateRows?: string; readOnlySeconds: number } | null;
+  fin?: { trashId: string; documentsTrashId?: string; lateRows?: string; readOnlySeconds: number; finalChecks?: number; inFreeze?: Held } | null;
   /** The sign-ups the switch's step copied there (ids after lo, up to hi):
    *  only those go when it is undone (new ones made there stay) */
   tail?: { lo: number; hi?: number } | null;
@@ -415,6 +426,13 @@ interface JobState {
    *  restarted and checked again (rowids), how often, and why */
   redo?: number[] | null;
   finalPasses?: number;
+  /** What the last check found the objects' code running in (Held) */
+  held?: Held;
+  /** How often a renewal came too late (lateTries) */
+  lates?: number;
+  /** ... found while it wasn't known whether it had switched: frozen again
+   *  from the start once that is known */
+  lapsed?: boolean;
   redoWhy?: string[] | null;
   /** Steps in a row that ended on Cloudflare's subrequest depth (DEPTH)
    *  without moving on */
@@ -552,7 +570,7 @@ export function ensureMoveJobTables(sql: any): void {
   next_at INTEGER NOT NULL DEFAULT 0, started_at TEXT NOT NULL, updated_at TEXT NOT NULL, finished_at TEXT)`);
   sql.exec(`CREATE TABLE IF NOT EXISTS app_move_job_object (
   job TEXT NOT NULL, env TEXT NOT NULL, cls TEXT NOT NULL, name TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL,
-  epoch TEXT, schema TEXT, alarm INTEGER, alarm_pre INTEGER, frozen INTEGER NOT NULL DEFAULT 0, prior TEXT, rest INTEGER NOT NULL DEFAULT 0, alarm_there INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (job, env, cls, name))`);
+  epoch TEXT, schema TEXT, alarm INTEGER, alarm_pre INTEGER, frozen INTEGER NOT NULL DEFAULT 0, prior TEXT, rest INTEGER NOT NULL DEFAULT 0, alarm_there INTEGER NOT NULL DEFAULT 0, until INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (job, env, cls, name))`);
   // (made before `rest`: at rest since its check, settleSome)
   try {
     sql.exec("SELECT rest FROM app_move_job_object LIMIT 0");
@@ -567,6 +585,12 @@ export function ensureMoveJobTables(sql: any): void {
     sql.exec("ALTER TABLE app_move_job_object ADD COLUMN alarm_there INTEGER NOT NULL DEFAULT 0");
     sql.exec("UPDATE app_move_job_object SET alarm_there = 1");
   }
+  // (... and before `until`: read-only at least until then)
+  try {
+    sql.exec("SELECT until FROM app_move_job_object LIMIT 0");
+  } catch {
+    sql.exec("ALTER TABLE app_move_job_object ADD COLUMN until INTEGER NOT NULL DEFAULT 0");
+  }
 }
 
 // ---------- Each company's own steps for it (move-steps.ts) ----------
@@ -578,18 +602,20 @@ export function ensureMoveJobTables(sql: any): void {
  *  a handler of an open one would write past the freeze). */
 /** rest: their marks (settleSome); one still at rest is only frozen, one
  *  that isn't is left as it is (rested: false; the job freezes it with the
- *  others). */
-export async function freezeSome(out: MoveOut, name: string, incarnation: string, objects: Obj[], ms: number, rest?: string[]): Promise<{ ok: true; alarms: (number | null)[]; rested?: boolean[] } | Err> {
+ *  others). renew: read-only already, now for longer: nothing restarts
+ *  (what runs in them began read-only). late: one's freeze had ended by its
+ *  own clock, so it may have been written: all of it from the start. */
+export async function freezeSome(out: MoveOut, name: string, incarnation: string, objects: Obj[], ms: number, rest?: string[], renew = false): Promise<{ ok: true; alarms: (number | null)[]; rested?: boolean[]; late?: boolean } | Err> {
   const a = out.p.app(name);
   if (!a || a.created_at !== incarnation) return err(`${name} changed meanwhile.`);
   if (!out.jobHolds(name)) return err(`${name} has no background move.`);
   out.keep(name, ms);
   const companyId = await out.p.companyId();
-  if (rest) {
-    const r = await Promise.all(objects.map((o, i) => out.p.host(a, o.env, companyId, o.cls, o.name).freeze(a.created_at, ms, rest[i] || "-").catch((e) => ({ error: words(e) }))));
+  if (rest || renew) {
+    const r = await Promise.all(objects.map((o, i) => out.p.host(a, o.env, companyId, o.cls, o.name).freeze(a.created_at, ms, rest && (rest[i] || "-"), undefined, renew && !rest).catch((e) => ({ error: words(e) }))));
     const bad = r.find((x) => "error" in x) as Err | undefined;
     // (an AppHost from before marks: frozen, and not at rest)
-    return bad ? err(`Couldn't freeze ${name}'s data for the switch: ${bad.error.slice(0, 200)}`) : { ok: true, alarms: [], rested: r.map((x) => "rested" in x && x.rested === true) };
+    return bad ? err(`Couldn't freeze ${name}'s data for the switch: ${bad.error.slice(0, 200)}`) : { ok: true, alarms: [], rested: r.map((x) => "rested" in x && x.rested === true), ...(renew && !rest && r.some((x) => !("late" in x) || x.late) ? { late: true } : {}) };
   }
   const alarms: (number | null)[] = [];
   const results = await Promise.all(
@@ -649,13 +675,8 @@ export async function settleSome(out: MoveOut, name: string, incarnation: string
         console.error("move job: an object not put at rest", o.cls, words(e).slice(0, 200));
         return busy;
       } finally {
-        // What connected in this moment still has "read-only" (a WebSocket's
-        // messages go by the last request): asked something as it writes again
-        if (frozen)
-          await host
-            .unfreeze()
-            .then(() => objectWatch(out, name, incarnation, o, "written", o.epoch, { schema: o.schema }))
-            .catch(() => {});
+        // (no WebSocket connected in this moment: AppHost refuses them)
+        if (frozen) await host.unfreeze().catch(() => {});
       }
     })
   );
@@ -766,6 +787,16 @@ const schemaHash = (t: string) => "v2:" + hashOf(t);
 const schemaSqlOf = (hash: string) => (hash.startsWith("v2:") ? SCHEMA_SQL : SCHEMA_SQL_1);
 const schemaHashOf = (hash: string, t: string) => (hash.startsWith("v2:") ? schemaHash(t) : hashOf(t));
 
+/** The class an object's code runs in (Held), and how often a WebSocket woke it */
+export async function signOf(ask: () => Promise<number>): Promise<{ cls: keyof Held; woke: number }> {
+  try {
+    return { cls: "moving", woke: await ask() };
+  } catch (e) {
+    // (workerd's words; an AppHost from before freezeSign misses that one: unknown)
+    return { cls: /not implement the method "?__openpolsiaMoving/.test(String(e)) ? "own" : "unknown", woke: 0 };
+  }
+}
+
 /** One of the app's objects in the old company: its alarm, or its write
  *  mark (header): watch (a clean mark of this epoch; the row from before,
  *  if any, answered as prior; its schema's hash), written (whether the
@@ -781,7 +812,7 @@ export async function objectWatch(
   o: Obj,
   op: "alarm" | "watch" | "written" | "unmark",
   epoch: string,
-  x: { prior?: unknown; schema?: string; gone?: string } = {}
+  x: { prior?: unknown; schema?: string; gone?: string; sign?: boolean } = {}
 ): Promise<string | Err> {
   let a = out.p.app(name);
   if (x.gone) {
@@ -821,7 +852,9 @@ export async function objectWatch(
         row = null;
       }
       const why = !row ? "its mark is gone" : row.run !== epoch ? "another mark" : Number(row.dirty) !== 0 ? "rows written" : !!was && schemaHashOf(was, String(row.s ?? "")) !== was ? "its schema changed" : null;
-      return JSON.stringify({ ok: true, written: why !== null, ...(why ? { why } : {}) });
+      // (a note only: an AppHost from before it, or one that fails, is "unknown")
+      const sign = x.sign ? await signOf(async () => out.p.host(a!, o.env, await out.p.companyId(), o.cls, o.name).freezeSign(await out.p.specFor(a!, o.env, v, o.cls, o.name))) : null;
+      return JSON.stringify({ ok: true, written: why !== null, ...(why ? { why } : {}), ...(sign ? { sign } : {}) });
     }
     const was = await sqlOf([`CREATE TABLE IF NOT EXISTS ${IMPORT_MARK_TABLE} (id INTEGER PRIMARY KEY CHECK (id = 1), run TEXT, at INTEGER, dirty INTEGER NOT NULL DEFAULT 0)`, `DELETE FROM ${IMPORT_MARK_TABLE} RETURNING run, at, dirty`]);
     if (op === "watch") {
@@ -1416,7 +1449,11 @@ class Run {
             this.state.cur = null;
           }
         }
-        if (!this.state.targetGone && !moved && this.state.phase !== "thaw") await this.companies();
+        if (!this.state.targetGone && !moved && this.state.phase !== "thaw") {
+          await this.companies();
+          // (At the switch it asks itself, once it knows that nothing switched yet)
+          if (this.state.phase !== "switch") await this.blockAsked();
+        }
         // (Stopping needs none: writes work again in any case)
         if (!(await this.keepLocks()) && this.state.phase !== "thaw") throw new Pause("one of the two companies is being deleted.");
       }
@@ -1586,7 +1623,7 @@ class Run {
     };
     if (!this.params.group!.lead) return wait();
     const all = [this as Run, ...this.others()];
-    if (!all.every((x) => x.state.phase === "switch" && (x.state.frozenUntil ?? 0) - now > L.switchLeftMs)) return wait();
+    if (!all.every((x) => x.state.phase === "switch" && !x.state.lapsed && (x.state.frozenUntil ?? 0) - now > L.switchLeftMs)) return wait();
     const old = all.filter((x) => now - (x.state.finalAt ?? 0) > L.finalFreshMs && (x.state.finalAgain ?? 0) < 2);
     for (const x of old) {
       x.state.finalAgain = (x.state.finalAgain ?? 0) + 1;
@@ -1601,14 +1638,15 @@ class Run {
   private async phaseStep(): Promise<boolean> {
     // The freeze is renewed before it ends (a long last copy)
     const s = this.state;
-    if (s.frozenUntil && ["verify", "restart", "alarms", "final", "switch"].includes(s.phase) && !s.freezing && !s.switching) {
-      if (Date.now() >= s.frozenUntil) {
-        // It ended: what was written since is found again
+    if (s.frozenUntil && ["verify", "restart", "alarms", "final", "switch", "freeze"].includes(s.phase) && (!s.freezing || s.freezing.renewal) && !s.switching) {
+      if (Date.now() >= s.frozenUntil || s.lapsed) {
+        s.lapsed = false;
+        // It ended (also half-way a renewal): what was written since is found again
         readOnlyClose(s, Date.now());
         s.freezing = null;
         s.frozenUntil = null;
         s.phase = "freeze";
-      } else if (s.frozenUntil - Date.now() < MOVE_JOB_LIMITS.renewMs) {
+      } else if (!s.freezing && s.frozenUntil - Date.now() < MOVE_JOB_LIMITS.renewMs) {
         s.freezing = { rid: 0, started: Date.now(), renewal: true, back: s.phase };
         s.phase = "freeze";
       }
@@ -2023,7 +2061,28 @@ class Run {
   // ----- scan: the copied ones written since? Another round, or the freeze -----
 
   private batch(where: string, after: number, ...args: unknown[]): any[] {
-    return [...this.d.sql.exec(`SELECT rowid AS rid, * FROM app_move_job_object WHERE job = ? AND ${where} AND rowid > ? ORDER BY rowid LIMIT ?`, this.r.id, ...args, after, this.room(3, MOVE_JOB_LIMITS.batch))];
+    return this.some(where, after, this.room(4, MOVE_JOB_LIMITS.batch), ...args);
+  }
+  private some(where: string, after: number, most: number, ...args: unknown[]): any[] {
+    return [...this.d.sql.exec(`SELECT rowid AS rid, * FROM app_move_job_object WHERE job = ? AND ${where} AND rowid > ? ORDER BY rowid LIMIT ?`, this.r.id, ...args, after, most)];
+  }
+  /** These are read-only for freezeMs from at (when that was asked) */
+  private heldFor(list: any[], at: number): void {
+    this.d.sql.exec("UPDATE app_move_job_object SET until = ? WHERE job = ? AND rowid IN (SELECT value FROM json_each(?))", at + MOVE_JOB_LIMITS.freezeMs, this.r.id, JSON.stringify(list.map((o) => o.rid)));
+  }
+  /** A renewal found a freeze that had ended: the whole freeze again
+   *  (phaseStep), at most lateTries times, then it stops. (An AppHost of an
+   *  earlier release can't say its freeze still held: the same) */
+  private tooLate(): true {
+    this.state.lates = (this.state.lates || 0) + 1;
+    if (this.state.lates >= MOVE_JOB_LIMITS.lateTries) throw new Pause(`the freeze of an object ended before it was renewed ${this.state.lates} times (or a part of the platform was still being updated). Writes work again; resume in a few minutes to try again.`);
+    this.state.frozenUntil = 1;
+    this.save();
+    return true;
+  }
+  /** All of them are read-only until then */
+  private heldUntil(): number {
+    return Number(([...this.d.sql.exec("SELECT MIN(until) AS t FROM app_move_job_object WHERE job = ?", this.r.id)][0] as any)?.t) || 0;
   }
 
   /** Whether each of these wrote since its copy (its mark) */
@@ -2031,10 +2090,15 @@ class Run {
     return (await this.writtenWhy(list)).map((w) => w !== null);
   }
   /** ... and why (null: it didn't) */
-  private async writtenWhy(list: any[]): Promise<(string | null)[]> {
+  private async writtenWhy(list: any[], held?: Held): Promise<(string | null)[]> {
     const p = this.params;
     return this.each(list, async (o) => {
-      const r = this.parsed(await this.read({ name: p.name, incarnation: this.r.incarnation, object: objOf(o), op: "written", cursor: o.epoch, schema: o.schema }));
+      const r = this.parsed(await this.read({ name: p.name, incarnation: this.r.incarnation, object: objOf(o), op: "written", cursor: o.epoch, schema: o.schema, ...(held ? { sign: true } : {}) }));
+      if (held) {
+        const k: unknown = r.sign?.cls;
+        held[k === "moving" || k === "own" ? k : "unknown"]++;
+        held.woke += Number(r.sign?.woke) || 0;
+      }
       return r.written === true ? String(r.why || "written") : null;
     });
   }
@@ -2128,17 +2192,20 @@ class Run {
   }
 
   /** The next ones at rest (a mark each: their epoch), after a rowid */
-  private resting(after: number): any[] {
-    return [...this.d.sql.exec("SELECT rowid AS rid, * FROM app_move_job_object WHERE job = ? AND rest = 1 AND rowid > ? ORDER BY rowid LIMIT ?", this.r.id, after, this.room(1, MOVE_JOB_LIMITS.restBatch))];
+  private resting(after: number, until = Number.MAX_SAFE_INTEGER): any[] {
+    return this.some("rest = 1 AND until < ?", after, this.room(1, MOVE_JOB_LIMITS.restBatch), until);
   }
   /** Asks a batch of those at rest whether they still are ("copied": while
-   *  the app writes; "ok": read-only); false once all were (restAt) */
+   *  the app writes; "ok": read-only, and now for longer); false once all were (restAt) */
   private async askRested(lost: "copied" | "ok"): Promise<boolean> {
     const s = this.state;
     if ((s.restAt ?? 0) < 0) return false;
     const at = this.resting(s.restAt ?? 0);
     if (at.length) {
-      const r = await this.must("src", "outRested", { name: this.params.name, incarnation: this.r.incarnation, objects: at.map(objOf), rest: at.map((o) => o.epoch), writing: lost === "copied" }, at.length);
+      const a = { name: this.params.name, incarnation: this.r.incarnation, objects: at.map(objOf), rest: at.map((o) => o.epoch) };
+      const now = Date.now();
+      const r = lost === "copied" ? await this.must("src", "outRested", { ...a, writing: true }, at.length) : await this.must("src", "outFreezeSome", { ...a, ms: MOVE_JOB_LIMITS.freezeMs }, at.length);
+      if (lost === "ok") this.heldFor(at.filter((_, i) => r.rested?.[i] === true), now);
       this.awake(at, r.rested ?? [], lost);
     }
     s.restAt = at.length ? Number(at[at.length - 1].rid) : -1;
@@ -2184,12 +2251,19 @@ class Run {
       this.d.sql.exec("UPDATE app_move_job_object SET frozen = 1 WHERE job = ? AND rowid IN (SELECT value FROM json_each(?))", this.r.id, JSON.stringify(list.map((o) => o.rid)));
       this.save();
     };
-    const list = f.others ? [] : this.batch(f.woken ? "rest = 2" : "rest = 0", f.rid);
+    // (a renewal: one short call each, and only for those that need it)
+    const L = MOVE_JOB_LIMITS;
+    const over = f.renewal ? f.started + L.renewOverMs : Number.MAX_SAFE_INTEGER;
+    const now = Date.now();
+    const most = f.renewal ? this.room(1, L.restBatch) : this.room(3, L.batch);
+    const list = f.others ? [] : this.some(`rest = ${f.woken ? 2 : 0} AND until < ?`, f.rid, most, over);
     if (list.length) {
       await frozen(list);
-      const fz = await this.call("src", "outFreezeSome", { name: p.name, incarnation: this.r.incarnation, objects: list.map(objOf), ms }, list.length * 3);
+      const fz = await this.call("src", "outFreezeSome", { name: p.name, incarnation: this.r.incarnation, objects: list.map(objOf), ms, renew: f.renewal }, list.length * (f.renewal ? 1 : 3));
       if (isErr(fz) && (fz as { busy?: boolean }).busy) return this.tooBusy(fz.error);
       if (isErr(fz)) throw new Error(fz.error);
+      if (fz.late) return this.tooLate();
+      this.heldFor(list, now);
       // Their alarms before the freeze (once: a renewal finds the put-off ones)
       if (!f.renewal) list.forEach((o, i) => this.d.sql.exec("UPDATE app_move_job_object SET alarm_pre = ? WHERE job = ? AND rowid = ?", fz.alarms?.[i] ?? null, this.r.id, o.rid));
       if (f.woken) list.forEach((o) => this.d.sql.exec("UPDATE app_move_job_object SET rest = 0 WHERE job = ? AND rowid = ?", this.r.id, o.rid));
@@ -2202,10 +2276,11 @@ class Run {
     if (!f.woken) {
       if (!f.others) f.rid = 0;
       f.others = true;
-      const at = this.resting(f.rid);
+      const at = this.resting(f.rid, over);
       if (at.length) {
         await frozen(at);
         const fz = await this.must("src", "outFreezeSome", { name: p.name, incarnation: this.r.incarnation, objects: at.map(objOf), ms, rest: at.map((o) => o.epoch) }, at.length);
+        this.heldFor(at.filter((_, i) => fz.rested?.[i] === true), now);
         this.awake(at, fz.rested ?? [], f.renewal ? "ok" : "copied", 2);
         f.rid = Number(at[at.length - 1].rid);
         this.save();
@@ -2218,7 +2293,7 @@ class Run {
       if (!f.renewal) this.tooMany();
       return true;
     }
-    s.frozenUntil = f.started + ms;
+    s.frozenUntil = this.heldUntil() || f.started + ms;
     s.freezing = null;
     s.freezeFails = 0;
     if (f.renewal) s.phase = f.back;
@@ -2362,11 +2437,16 @@ class Run {
     if (!s.scan) {
       if (this.tooMany()) return true;
       s.redoWhy = [];
+      s.held = { moving: 0, own: 0, unknown: 0, woke: 0 };
     }
     const list = this.batch("status = 'ok' AND rest = 0", s.scan || 0);
     if (list.length) {
       const p = this.params;
-      const w = await this.writtenWhy(list);
+      // Read-only for longer in the same go: so no renewal of all of them comes in between
+      const now = Date.now();
+      const [w, fz] = await Promise.all([this.writtenWhy(list, (s.held ??= { moving: 0, own: 0, unknown: 0, woke: 0 })), this.must("src", "outFreezeSome", { name: p.name, incarnation: this.r.incarnation, objects: list.map(objOf), ms: MOVE_JOB_LIMITS.freezeMs, renew: true }, list.length)]);
+      if (fz.late) return this.tooLate();
+      this.heldFor(list, now);
       // An alarm set (or deleted) while read-only counts as a write too
       const alarms = await this.each(list, async (o) => this.alarmOf(o.rid, this.parsed(await this.read({ name: p.name, incarnation: this.r.incarnation, object: objOf(o), op: "alarm" })).alarm));
       const when = (t: unknown) => (typeof t === "number" ? new Date(t).toISOString() : "none");
@@ -2381,6 +2461,7 @@ class Run {
       return true;
     }
     s.scan = s.restAt = 0;
+    s.frozenUntil = Math.max(s.frozenUntil ?? 0, this.heldUntil());
     const dirty = [...this.d.sql.exec("SELECT rowid AS rid FROM app_move_job_object WHERE job = ? AND status = 'dirty' ORDER BY rowid", this.r.id)].map((o: any) => Number(o.rid));
     if (!dirty.length) {
       s.phase = "switch";
@@ -2409,6 +2490,14 @@ class Run {
     if (!from || !to || from.role !== "owner" || to.role !== "owner") throw new Pause("the founder no longer owns both companies.");
     this.from = from;
     this.to = to;
+  }
+
+  /** The owner turned on the block of AI and phone outside the EU after this
+   *  began (or while it was stopped), and the target has none: it stops, as
+   *  a new move is refused (outside-eu.ts). Not read now: tried again. */
+  private async blockAsked(): Promise<void> {
+    const opens = await blockLeft(this.d.env.DB, this.from!, this.to!, true);
+    if (opens) throw new Pause(`It stopped before the switch: ${this.params.name} runs and writes in ${this.from!.name} as before, and its copy is kept. Once the owner decided, the same call goes on; cancel: true takes the copy away. ${opens}`);
   }
 
   /** Half moved: the domains (or the payments) point at the new copy and
@@ -2522,7 +2611,9 @@ class Run {
       trashId: String(fin.trashId),
       ...(fin.documentsTrashId ? { documentsTrashId: String(fin.documentsTrashId) } : {}),
       ...(fin.lateRows ? { lateRows: String(fin.lateRows) } : {}),
-      readOnlySeconds: readOnlySecondsOf(s)
+      readOnlySeconds: readOnlySecondsOf(s),
+      finalChecks: (s.finalPasses || 0) + 1,
+      ...(s.held ? { inFreeze: s.held } : {})
     };
     s.phase = "after";
     s.afterStep = 0;
@@ -2616,13 +2707,14 @@ class Run {
   /** While where a switch ended isn't known, the old app stays read-only (in a
    *  group each of them, in its own step):
    *  its freeze renewed before it ends, a batch at a time. (One that ended
-   *  all the same: frozenUntil stays past, so all is checked again.)
+   *  all the same: lapsed, so all is frozen and checked again after it.)
    *  true: there is more to renew. */
   private async holdFrozen(): Promise<boolean> {
     const s = this.state;
     const L = MOVE_JOB_LIMITS;
     if (!s.frozenUntil || (!s.holding && s.frozenUntil - Date.now() >= L.renewMs)) return false;
     s.holding ??= { rid: 0, started: Date.now() };
+    if (Date.now() >= s.frozenUntil) s.lapsed = true;
     // (those at rest: one call each; one used since is with the others)
     while (!s.holding.restDone) {
       const at = this.resting(s.holding.rid);
@@ -2635,13 +2727,18 @@ class Run {
     }
     for (;;) {
       const list = this.batch("rest = 0", s.holding.rid);
-      const fz = await this.call("src", "outFreezeSome", { name: this.params.name, incarnation: this.r.incarnation, objects: list.map(objOf), ms: L.freezeMs }, list.length * 3 + 1);
+      const fz = await this.call("src", "outFreezeSome", { name: this.params.name, incarnation: this.r.incarnation, objects: list.map(objOf), ms: L.freezeMs, renew: !s.lapsed }, list.length * 3 + 1);
       if (isErr(fz)) throw new Error(fz.error);
+      if (fz.late) {
+        // (the same ones again, from the start)
+        s.lapsed = true;
+        continue;
+      }
       if (!list.length) break;
       s.holding.rid = Number(list[list.length - 1].rid);
       if (!this.left()) return true;
     }
-    if (Date.now() < s.frozenUntil) s.frozenUntil = s.holding.started + L.freezeMs;
+    s.frozenUntil = s.holding.started + L.freezeMs;
     s.holding = null;
     return false;
   }
@@ -2843,6 +2940,8 @@ class Run {
       }
       // Another app may have begun to use the account while they got ready
       if (group) pay = await this.paymentsReady(all);
+      // The owner's block turned on meanwhile: nothing switches
+      await this.blockAsked();
       // A cancel asked meanwhile: it stops here, before anything switches
       if (all.some((x) => ([...sql.exec("SELECT cancel FROM app_move_job WHERE id = ?", x.r.id)][0] as any)?.cancel)) throw new Error("cancelled");
       const domains = ready.map((r) => r.domains);
@@ -2972,6 +3071,8 @@ class Run {
       ...(p.after.length ? { after: p.after } : {}),
       ...(p.group?.pay ? { payments: Object.fromEntries(p.group.pay.accounts.map((x) => [x.mode, x.accountId])) } : {}),
       readOnlySeconds: s.fin?.readOnlySeconds ?? 0,
+      ...(s.fin?.finalChecks ? { finalChecks: s.fin.finalChecks } : {}),
+      ...(s.fin?.inFreeze ? { inFreeze: s.fin.inFreeze } : {}),
       ...(warnings.length ? { warnings } : {}),
       oldCopy: `In ${from?.slug ?? "the old company"}'s trash for ${TRASH_DAYS} days (trash id ${s.fin?.trashId}${s.fin?.documentsTrashId ? `, its documents ${s.fin.documentsTrashId}` : ""}): restoreFromTrash there brings the old copy back, turned off.`,
       note: `listApps in ${to?.slug ?? "the new company"} shows its addresses. Tell the founder in one line${p.stays.length ? ", with what stays" : ""}.`
@@ -3063,7 +3164,8 @@ class Run {
     // A copy read-only now isn't one any more (a background one goes on)
     if (s.cur?.frozen) s.cur = null;
     s.redo = s.redoWhy = null;
-    s.finalPasses = 0;
+    s.finalPasses = s.lates = 0;
+    s.lapsed = false;
     s.gather = s.finalAgain = 0;
     // A cancel asked while it stopped: cancelled, not paused
     const asked = !!([...sql.exec("SELECT cancel FROM app_move_job WHERE id = ?", this.r.id)][0] as any)?.cancel;

@@ -71,7 +71,7 @@
 //   the page says so when they have any.
 // - The company's own emails (alerts) go to the new owner.
 import { LINKS_LATER, PASSES_LATER, teamLinksOff, teamShrank } from "../platform/team-shrank";
-import { requireDpa } from "../platform/subprocessors";
+import { requireResend } from "../platform/dpa-waits";
 import { attestations, customerDataSince } from "../platform/customer-data";
 import { PAID_THINGS, autoChargeOf, usesPaidThings } from "../platform/pricing";
 import { shownAction, workingTools } from "./tool-surface";
@@ -88,6 +88,7 @@ import { TASK_MAX, WHY_MAX, companyCard, foreignAddress, inviteMail, posesAsUs, 
 import { FEW_MAX, acceptInvite, cameByLink, isFew, joinedByFew, seatsUsed } from "../platform/invite-accept";
 import { BACK_PATH, backCookie, waitingPath } from "../platform/key-path";
 import { startForMember } from "../platform/start-flow";
+import { askAfterJoin } from "../platform/ai-confirm";
 import { INVITE_PATH, closedLink, emailReadyLink, hashOf, inviteLinkPage, makeInviteLink, mask, newInviteId, randomToken, sharePath, takeInvite, teamNote, userOf } from "../platform/invite-link";
 import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
 import { isEvalGrant } from "./mcp-oauth";
@@ -139,7 +140,7 @@ import { PAYER_OFFERS_PER_DAY, PAYER_PATH, giveRight, invitedToPay, payerGone, r
 import { payerOf, payersReady } from "../capabilities/payments/payer-of";
 import { CODE_MS, codeRecord, type DomainCode } from "../platform/domain-proof";
 import { CONFIRM_TTL_MS, addConfirmation, autoConnectAsk, confirmUrl, inboxLine, type ConfirmationRow } from "../platform/confirmations";
-import { autoConnectFor, autoConnectForUser, autoConnectView, checkTrust, codeFor, endTrustsOnHandover, issuerShort, letBackIn, removeFromTeam, setTrust, turnOffTrust, usableGrant } from "../platform/claude-org";
+import { autoConnectFor, autoConnectForUser, autoConnectView, checkTrust, codeFor, endTrustsOnHandover, hasTrust, issuerShort, letBackIn, pausedText, removeFromTeam, setTrust, turnOffTrust, usableGrant } from "../platform/claude-org";
 import { isAutoGrant } from "./auto-connect";
 import { companyDo } from "../platform/company-region";
 
@@ -338,7 +339,7 @@ function handoverMailOf(v: { to: string; url: string; company: string; by: { ema
 async function emailInvite(env: Env, send: typeof sendMail, v: { id: string; email: string; url: string; companyId: string; company: string; why: string | null; by: { email: string; name: string | null; verified?: boolean }; /** Sent again: the days left, and a key of its own */ again?: { days: number; key: string } }): Promise<boolean> {
   // A company that holds customer data: the invite goes out, without the
   // inviter's own words, while Resend has no DPA (subprocessors.ts)
-  const why = v.why && (await requireDpa(env.DB, v.companyId, "resend").catch(() => "unread")) ? null : v.why;
+  const why = v.why && (await requireResend(env.DB, v.companyId).catch(() => "unread")) ? null : v.why;
   const mail = async () =>
     inviteMail({ to: v.email, url: v.url, company: v.company, by: v.by, why, card: await companyCard(env.DB, v.companyId), brand: await companyBrand(env.DB, v.companyId), days: v.again?.days ?? INVITE_TTL_MS / 86400_000 });
   return mail()
@@ -497,7 +498,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
             ...(pays.grace ? { nobodyAccepted: pays.grace.paused ? "Paused: nobody pays. The owner pays again on the company's page in the dashboard, or someone with billing accepts." : `On the owner's wallet until ${pays.grace.endsAt.slice(0, 10)}, then its apps pause: the owner pays, or someone with billing accepts.` } : {})
           }
         : {}),
-      ...(autoConnectFor(env, c.id) && atLeast(role, "admin") ? await autoConnectList(db, c.id) : {}),
+      ...(atLeast(role, "admin") && (autoConnectFor(env, c.id) || (await hasTrust(db, c.id))) ? await autoConnectList(env, c.id) : {}),
       ...(on ? {} : { note: NOT_ON })
     });
   }
@@ -911,12 +912,12 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
 
 /** list's part about auto-connect, for the owner and admins */
 /** For the owner and admins of a company that has it on, or had people in by it */
-async function autoConnectList(db: D1Database, companyId: string): Promise<Record<string, unknown>> {
-  const v = await autoConnectView(db, companyId).catch(() => null);
+async function autoConnectList(env: Env, companyId: string): Promise<Record<string, unknown>> {
+  const v = await autoConnectView(env, companyId).catch(() => null);
   if (!v || !(v.trusts.length || v.joined.length)) return {};
   return {
     autoConnect: {
-      on: v.trusts.map((t) => ({ claudeOrganisation: t.issuer, domain: t.domain, since: t.since.slice(0, 10), ...(t.proven ? {} : { paused: `The record that shows ${t.domain} is the company's isn't in its DNS any more: nobody gets in by it until the owner turns it on again, with a new code.` }) })),
+      on: v.trusts.map((t) => ({ claudeOrganisation: t.issuer, domain: t.domain, since: t.since.slice(0, 10), ...(t.paused ? { paused: pausedText(t.paused, t.domain) } : {}) })),
       ...(v.joined.length ? { joined: v.joined.map((j) => ({ email: j.email, since: j.since.slice(0, 10) })) } : {}),
       ...(v.blocked.length ? { keptOut: v.blocked } : {}),
       domains: v.domains
@@ -1187,7 +1188,9 @@ export async function invitePage(request: Request, env: Env, ctx: Pick<Execution
   const connect = `In Claude or ChatGPT, connect ${site.host}/mcp, then ask it to switch to ${row.name}.`;
   // In: on to connecting their AI, then the first message (start-flow.ts)
   // (the chat only looking, confirm-in-chat.ts: nothing noted)
-  const onward = async (userId: string) => new Response(null, { status: 303, headers: { Location: chat && request.method === "GET" ? "/start/ai" : await startForMember(env, request, userId, row.company_id, site.brand), "Cache-Control": "no-store" } });
+  // (first their AI, when the company holds customer data and one is connected: ai-confirm.ts)
+  const afterJoin = async (userId: string, next: string) => (chat ? next : askAfterJoin(env, userId, row.company_id, next));
+  const onward = async (userId: string) => new Response(null, { status: 303, headers: { Location: chat && request.method === "GET" ? "/start/ai" : await afterJoin(userId, await startForMember(env, request, userId, row.company_id, site.brand)), "Cache-Control": "no-store" } });
   const shut = () =>
     row.accepted_at
       ? pageOf("Link used", "This invite was used already.", 410)
@@ -1339,7 +1342,7 @@ export async function invitePage(request: Request, env: Env, ctx: Pick<Execution
     // after it can lose it, then on to that page (it links to the steps)
     const mayPay = await rightFromInvite(env, r.id, user.id).catch(() => false);
     const steps = await onward(user.id);
-    return mayPay ? new Response(null, { status: 303, headers: { Location: `${PAYER_PATH}${encodeURIComponent(r.company_id)}?joined=1`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } }) : steps;
+    return mayPay ? new Response(null, { status: 303, headers: { Location: await afterJoin(user.id, `${PAYER_PATH}${encodeURIComponent(r.company_id)}?joined=1`), "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } }) : steps;
   }
 }
 

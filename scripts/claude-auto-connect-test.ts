@@ -11,12 +11,16 @@
 // the docs, the account's export and deletion; "Only our organisation's AI"
 // (ai-access.ts): on by the owner's passkey with a live trust, what a
 // person's own connection gets then, off by an admin.
+import { usableAccounts } from "../src/capabilities/social/social";
 import { UNRELEASED } from "../src/mcp/unreleased";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { joinedEmail, tellJoined } from "../src/mcp/auto-connect-mail";
+import { LANG_CODES } from "../src/platform/strings";
+import { brandOf } from "../src/platform/brand";
 import { SignJWT, exportJWK, generateKeyPair, type JWK } from "jose";
 import worker from "../src/worker";
 import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
@@ -24,7 +28,7 @@ import { AUTO_ACCOUNT_TOOLS, AUTO_CLIENT_ID, AUTO_CLOSED_TOOLS, AUTO_COMPANY_TOO
 import { ACCOUNT_TOOL_NAMES, accountTools } from "../src/mcp/mcp-account";
 import { listedTools } from "../src/mcp/tool-surface";
 import { pruneMcpAuth } from "../src/mcp/mcp-oauth";
-import { autoConnectFor, autoConnectHolds, autoConnectOn, blockKeys, checkTrusts, cleanIssuer, domainProblem, isBlocked, knownDomains, PERSON_SQL, pruneAutoConnect, usableGrant } from "../src/platform/claude-org";
+import { autoConnectFor, autoConnectHolds, autoConnectOn, blockKeys, checkTrusts, cleanIssuer, domainProblem, isBlocked, knownDomains, PERSON_SQL, pruneAutoConnect, usableGrant, setTrust } from "../src/platform/claude-org";
 import { codeInDns, newCode } from "../src/platform/domain-proof";
 import { handleCallback } from "../src/capabilities/domains/domain-cloudflare";
 import { TOOL_ROLES } from "../src/platform/tool-roles";
@@ -34,7 +38,7 @@ import { insertTransfer } from "../src/platform/members";
 import { unacceptedTerms } from "../src/platform/terms-versions";
 import { afterTransfer } from "../src/mcp/mcp-members";
 import { addConfirmation, seenOf } from "../src/platform/confirmations";
-import { attestText, setCustomerData } from "../src/platform/customer-data";
+import { orgAttestText, setCustomerData } from "../src/platform/customer-data";
 import { recordAudit, recordGrantAudit } from "../src/platform/audit";
 import { createAuth, emailLinkAuth, googleSignInRedirect } from "../src/platform/auth";
 import { deleteAccount, buildExport } from "../src/platform/account";
@@ -687,27 +691,92 @@ await test("an existing account: Ada (an admin here, with her own company) keeps
   assert.notEqual((await call(`${ORIGIN}/dashboard`, { headers: { authorization: `Bearer ${tok}` } })).status, 200);
 });
 
-await test("who joins by it with social accounts of their own connected before: their AI tells them once, with its first answer there; not who was in already or connects one later", async () => {
+await test("who joins by it saw no page: the company can't use their own social accounts, connected before or later, until they say yes on its page; their AI tells them once", async () => {
   const before = new Date(Date.now() - 3600_000).toISOString();
   const own = (user: string, key: string, network: string, at: string) =>
     run(`INSERT INTO social_account (company_id, network, account_id, token_enc, connected_at, updated_at, account_key, owner_kind) VALUES (?, ?, ?, 't', ?, ?, ?, 'user')`, `user:${user}`, network, key, at, at, key);
+  const usable = async () => (await usableAccounts(DB, "c1")).map((a) => a.account_id).sort();
   addUser("u7", "kim@acme-care.com");
   own("u7", "kim1", "linkedin", before);
   const tok = await token("kim@acme-care.com");
+  assert.deepEqual(await usable(), [], "joined, nothing shared");
+  const hello = ((await (await rpc(tok, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "Claude" } })).json()) as any).result.instructions;
+  assert.match(hello, /aren't shared with it until they say yes on the company's page/);
   // A scheduled run has nobody to tell: it waits
   run(`UPDATE mcp_grant SET run_at = ? WHERE user_id = 'u7'`, new Date().toISOString());
   assert.doesNotMatch((await tool(tok, "listApps")).text, /yourSocials/);
   run(`UPDATE mcp_grant SET run_at = NULL WHERE user_id = 'u7'`);
-  const first = await tool(tok, "whoami");
-  assert.match(first.text, /yourSocials.*can use the social accounts they connected to their own account \(linkedin\) in full, and so can the other people there\. To stop: .*openpolsia\.com\/account#socials, or leave/);
+  assert.match((await tool(tok, "whoami")).text, /yourSocials.*can't use the social accounts they connected to their own account \(LinkedIn\).*openpolsia\.com\/dashboard\/acme-care/);
   assert.doesNotMatch((await tool(tok, "whoami")).text, /yourSocials/, "once");
-  // Connected after joining: that page said it
+  // Connected after joining: waits too, and is told once
   own("u7", "kim2", "x", new Date(Date.now() + 1000).toISOString());
-  assert.doesNotMatch((await tool(tok, "whoami")).text, /yourSocials/);
-  // In the team before it, by an invite
+  assert.deepEqual(await usable(), []);
+  // In the team before it, by an invite, whose page says it: as it was
   own("u3", "max1", "x", before);
   assert.doesNotMatch((await tool(await token("max@acme-care.com"), "whoami")).text, /yourSocials/);
+  assert.deepEqual(await usable(), ["max1"]);
+
+  // The company's page: the line for them alone
+  const page = async (u: string) => (await call(`${ORIGIN}/dashboard/acme-care`, { headers: { cookie: await sessionCookie(u) } })).text();
+  assert.match(await page("u7"), /id="my-socials" method="post" action="\/api\/company\/c1\/my-socials">Acme Care can't use the social accounts you connected to your account \(LinkedIn, X\)/);
+  for (const u of ["u1", "u3"]) assert.doesNotMatch(await page(u), /my-socials/, u);
+  // Only they can say yes: not another member, not a stranger, not another site, not their AI's token
+  const yes = `${ORIGIN}/api/company/c1/my-socials`;
+  await call(yes, post(await sessionCookie("u3"), ""));
+  assert.equal((await call(yes, post(await sessionCookie("u4"), ""))).status, 404);
+  assert.equal((await call(yes, post("", ""))).status, 401);
+  assert.equal((await call(yes, post(await sessionCookie("u7"), "", { origin: "https://evil.com", "sec-fetch-site": "cross-site" }))).status, 403);
+  assert.equal((await call(yes, { method: "POST", headers: { authorization: `Bearer ${tok}`, origin: ORIGIN, "sec-fetch-site": "same-origin" } })).status, 401);
+  assert.deepEqual(await usable(), ["max1"], "still waiting");
+  const r = await call(yes, post(await sessionCookie("u7"), ""));
+  assert.equal(r.status, 303);
+  assert.equal(r.headers.get("location"), "/dashboard/acme-care");
+  assert.deepEqual(await usable(), ["kim1", "kim2", "max1"]);
+  assert.doesNotMatch(await page("u7"), /my-socials/);
+  const log = () => q(`SELECT actor_id, detail, signed_in FROM company_audit WHERE company_id = 'c1' AND action = 'socials.share'`);
+  assert.deepEqual(log(), [{ actor_id: "u7", detail: "LinkedIn, X", signed_in: "website" }]);
+  await call(yes, post(await sessionCookie("u7"), ""));
+  assert.equal(log().length, 1, "once");
   run(`DELETE FROM social_account WHERE company_id IN ('user:u7', 'user:u3')`);
+});
+
+await test("the code before migration 0222: everyone's accounts work as they did, a new join gets a 503 and leaves no account", async () => {
+  run(`INSERT INTO social_account (company_id, network, account_id, token_enc, connected_at, updated_at, account_key, owner_kind) VALUES ('user:u1', 'x', 'o1', 't', ?, ?, 'o1', 'user'), ('user:u3', 'x', 'm1', 't', ?, ?, 'm1', 'user')`, nowIso, nowIso, nowIso, nowIso);
+  const usable = async () => (await usableAccounts(DB, "c1")).map((a) => a.account_id).sort();
+  const waits = q(`SELECT company_id, user_id, socials_wait_at AS w FROM company_member WHERE socials_wait_at IS NOT NULL`);
+  assert.deepEqual(await usable(), ["m1", "o1"]);
+  main.exec(`ALTER TABLE company_member DROP COLUMN socials_wait_at`);
+  try {
+    assert.deepEqual(await usable(), ["m1", "o1"], "the owner's and a member's");
+    const r = await exchange(await assertion({ claims: { email: "newcomer@acme-care.com" } }));
+    assert.equal(r.status, 503, JSON.stringify(r.body));
+    assert.equal(r.body.error, "temporarily_unavailable");
+    assert.equal(q(`SELECT COUNT(*) AS n FROM "user" WHERE email = 'newcomer@acme-care.com'`)[0].n, 0);
+    assert.ok(await token("max@acme-care.com"), "who is in already still connects");
+  } finally {
+    main.exec(`ALTER TABLE company_member ADD COLUMN socials_wait_at TEXT`);
+    for (const m of waits) run(`UPDATE company_member SET socials_wait_at = ? WHERE company_id = ? AND user_id = ?`, m.w, m.company_id, m.user_id);
+    run(`DELETE FROM social_account WHERE company_id IN ('user:u1', 'user:u3')`);
+  }
+});
+
+/** After a rollback, or for who joined between the migration and the deploy */
+const AGAIN = `UPDATE company_member SET socials_wait_at = created_at
+ WHERE socials_wait_at IS NULL
+   AND EXISTS (SELECT 1 FROM claude_org_person p WHERE p.company_id = company_member.company_id AND p.user_id = company_member.user_id AND p.joined = 1)
+   AND NOT EXISTS (SELECT 1 FROM company_audit a WHERE a.company_id = company_member.company_id AND a.actor_id = company_member.user_id AND a.action = 'socials.share' AND a.at >= company_member.created_at)`;
+await test("migration 0222: who joined by auto-connect before it waits too; who came by an invite doesn't", () => {
+  const sql = readFileSync(join(MIGRATIONS, "0222_auto_join_socials.sql"), "utf8");
+  const m = new DatabaseSync(":memory:");
+  m.exec(`CREATE TABLE company_member (company_id TEXT, user_id TEXT, created_at TEXT); CREATE TABLE claude_org_person (company_id TEXT, user_id TEXT, joined INTEGER);
+    INSERT INTO company_member VALUES ('c', 'auto', 't1'), ('c', 'invited', 't2'), ('d', 'auto', 't3'); INSERT INTO claude_org_person VALUES ('c', 'auto', 1), ('c', 'invited', 0)`);
+  m.exec(sql);
+  assert.deepEqual(m.prepare(`SELECT company_id AS c, user_id AS u, socials_wait_at AS w FROM company_member ORDER BY created_at`).all().map((r) => ({ ...r })), [{ c: "c", u: "auto", w: "t1" }, { c: "c", u: "invited", w: null }, { c: "d", u: "auto", w: null }]);
+  // Again after a rollback (the PR's statement): who joined meanwhile waits, not who said yes since they joined
+  m.exec(`CREATE TABLE company_audit (company_id TEXT, actor_id TEXT, action TEXT, at TEXT); INSERT INTO company_member VALUES ('c', 'yes', 't4', NULL), ('c', 'back', 't6', NULL), ('c', 'new', 't7', NULL);
+    INSERT INTO claude_org_person VALUES ('c', 'yes', 1), ('c', 'back', 1), ('c', 'new', 1); INSERT INTO company_audit VALUES ('c', 'yes', 'socials.share', 't5'), ('c', 'back', 'socials.share', 't5')`);
+  m.exec(AGAIN);
+  assert.deepEqual(m.prepare(`SELECT user_id AS u FROM company_member WHERE socials_wait_at IS NOT NULL ORDER BY created_at`).all().map((r: any) => r.u), ["auto", "back", "new"]);
 });
 
 await test("the owner by it: an admin's work at once, live money and the team's big steps still wait for their own confirm; nothing of their wallet; only this company's approvals are counted", async () => {
@@ -859,13 +928,13 @@ await test("a company that holds customer data: the owner ticks the DPA sentence
   assert.deepEqual(live(), []);
   assert.equal(cfRow(no.id).status, "pending");
   const html = await (await call(`${ORIGIN}/approvals/${no.id}`, { headers: { cookie: await sessionCookie("u1") } })).text();
-  assert.ok(html.includes('name="attest" value="1" required') && html.includes(attestText("Acme Care").replace(/'/g, "&#39;")));
+  assert.ok(html.includes('name="attest" value="1" required') && html.includes(orgAttestText("Acme Care", "acme-care.com")));
   await confirm(no.id, { attest: true });
   assert.equal(live().length, 1, cfRow(no.id).result);
   const tok = await token("new.person@acme-care.com");
   assert.equal((await tool(tok, "whoami")).isError, false);
   const rows = q(`SELECT user_id, text, via FROM ai_attestation`);
-  assert.deepEqual(rows, [{ user_id: "u1", text: attestText("Acme Care"), via: "auto-connect" }]);
+  assert.deepEqual(rows, [{ user_id: "u1", text: orgAttestText("Acme Care", "acme-care.com"), via: "auto-connect" }]);
   await token("new.person@acme-care.com");
   assert.equal(q(`SELECT COUNT(*) AS n FROM ai_attestation`)[0].n, 1);
   // Switched on again later: the earlier word doesn't count; each person is asked, or the owner confirms again
@@ -874,8 +943,27 @@ await test("a company that holds customer data: the owner ticks the DPA sentence
   await new Promise((r) => setTimeout(r, 10));
   const stopped = await tool(await token("new.person@acme-care.com"), "whoami");
   assert.match(stopped.data.attestUrl, /\/attest\/c1\?grant=/);
-  await turnOn(true);
-  assert.equal((await tool(await token("new.person@acme-care.com"), "whoami")).isError, false);
+  // The owner's one tick for everyone, where the sign-in lies in the past (ai-confirm.ts): on their page, theirs only
+  const tok2 = await token("new.person@acme-care.com");
+  const tid = q(`SELECT id FROM claude_org_trust WHERE off_at IS NULL AND company_id = 'c1'`)[0].id;
+  const attest = async (user: string, body?: string) => call(`${ORIGIN}/attest/c1`, body === undefined ? { headers: { cookie: await sessionCookie(user) } } : post(await sessionCookie(user), body));
+  assert.ok(!(await (await attest("u2")).text()).includes(tid), "not an admin's to give");
+  await attest("u2", `trust=${tid}`);
+  assert.equal((await tool(tok2, "whoami")).isError, true);
+  const asked = await (await attest("u1")).text();
+  assert.ok(asked.includes(`name="trust" value="${tid}"`) && asked.includes("The Claude accounts of everyone who joins through our organisation at acme-care.com are covered by a data processing agreement with Acme Care."));
+  assert.match(await (await call(`${ORIGIN}/dashboard`, { headers: { cookie: await sessionCookie("u1") } })).text(), /href="\/attest\/c1">Confirm yours/);
+  assert.match(await (await attest("u1", `trust=${tid}`)).text(), /<h1>Confirmed<\/h1>/);
+  assert.equal((await tool(tok2, "whoami")).isError, false, "works at once, without a new sign-in");
+  // On the colleague's connection: the owner's word about the team's accounts, never the colleague's "I use"
+  assert.deepEqual(q(`SELECT DISTINCT user_id, text FROM ai_attestation`), [{ user_id: "u1", text: orgAttestText("Acme Care", "acme-care.com") }]);
+  assert.equal((await tool(await token("new.person@acme-care.com"), "whoami")).isError, false, "and with the next token");
+  assert.ok(q(`SELECT 1 FROM company_audit WHERE company_id = 'c1' AND action = 'ai.attest' AND actor_id = 'u1' AND detail LIKE 'The Claude accounts of everyone who joins through our organisation at acme-care.com are covered%'`).length);
+  // A company that takes only its organisation's AI is asked this too
+  run(`UPDATE claude_org_trust SET attested_at = NULL WHERE id = ?`, tid);
+  run(`UPDATE "company" SET ai_access = 'managed' WHERE id = 'c1'`);
+  assert.ok((await (await attest("u1")).text()).includes(tid));
+  run(`UPDATE "company" SET ai_access = NULL WHERE id = 'c1'`);
   await setCustomerData(DB, "c1", false, { kind: "user", userId: "u1" });
 });
 
@@ -1240,11 +1328,16 @@ await test("review 1: EMA_COMPANIES: only the companies named, in the tool, on t
   await pruneAutoConnect(env);
   assert.equal(q(`SELECT revoked_at FROM mcp_grant WHERE id = ?`, g.id)[0].revoked_at, null, "it waits");
   const team = async (t: string) => ((await (await rpc(atLatest(t), "tools/list", {}, LATEST)).json()) as any).result.tools.find((x: any) => x.name === "manageTeam");
-  assert.doesNotMatch(JSON.stringify(await team(owner.token)), /autoConnect/);
+  // (Acme has it on: its team keeps the tool, to turn it off)
+  addUser("u8", "none@no-trust.com");
+  addCompany("c8", "u8", "No Trust");
+  assert.doesNotMatch(JSON.stringify(await team(connect("u8").token)), /autoConnect/);
+  assert.match(JSON.stringify(await team(owner.token)), /autoConnectOff/);
   assert.match(JSON.stringify(await team(connect("u4").token)), /autoConnect/);
   assert.ok((await tool(owner.token, "manageTeam", { action: "autoConnect", claudeOrganisation: ORG, domain: "acme-care.com", company: "acme-care" })).isError);
   const cookie = await sessionCookie("u1");
-  assert.doesNotMatch(await (await call(`${ORIGIN}/dashboard/acme-care`, { headers: { cookie } })).text(), /Let your Claude team/);
+  assert.doesNotMatch(await (await call(`${ORIGIN}/dashboard/acme-care`, { headers: { cookie } })).text(), /name="issuer"/);
+  assert.doesNotMatch(await (await call(`${ORIGIN}/dashboard/no-trust`, { headers: { cookie: await sessionCookie("u8") } })).text(), /Let your Claude team/);
   assert.equal((await call(`${ORIGIN}/api/company/c1/auto-connect`, post(cookie, `issuer=${encodeURIComponent(ORG)}&domain=acme-care.com`))).status, 404);
   assert.doesNotMatch(await (await call(`${ORIGIN}/docs`)).text(), /claude-team/, "the docs only once it is for everyone");
   // Asked while allowed, confirmed when not
@@ -1688,13 +1781,107 @@ await test("the card: folded with who it is for while it is off, for the owner; 
   run(`UPDATE "company" SET ai_access = NULL WHERE id = 'c3'`);
 });
 
+// ---------- The follow-up: the review's four low findings ----------
+
+const cardOf = async (slug: string, user: string) => (await (await call(`${ORIGIN}/dashboard/${slug}`, { headers: { cookie: await sessionCookie(user) } })).text()).match(/<div class="card" id="claude-team">[\s\S]*?<\/ul>/)?.[0] ?? "";
+
+await test("low 1: while we switched it off, a company that has it on still sees that and turns it off, on the page (owner or admin) and with its AI; nobody turns it on; a company without it sees nothing", async () => {
+  await alone(async () => {
+    const add = (id: string) => run(`${TRUST_ROW} VALUES (?1, 'c1', ?2, ?3, 'u1', ?4, 'n', 'v', 1, ?4, ?4)`, id, ORG, id + ".com", nowIso);
+    try {
+      for (const [from, companies] of [["", "*"], [ON, ""], [ON, "c4"]]) {
+        for (const id of ["low-a", "low-b", "low-c"]) add(id);
+        Object.assign(env, { EMA_FROM: from, EMA_COMPANIES: companies });
+        const page = `${ORIGIN}/api/company/c1/auto-connect`;
+        const card = await cardOf("acme-care", "u2");
+        assert.match(card, /low-a\.com[\s\S]*Paused by us for now<\/span>[\s\S]*value="low-a">Turn off/);
+        assert.doesNotMatch(await cardOf("acme-care", "u1"), /name="issuer"|name="managed" value="on"|name="back"/, "nothing that would be refused");
+        assert.equal((await call(page, post(await sessionCookie("u3"), "off=low-a"))).status, 404, "a member");
+        assert.equal((await call(page, post(await sessionCookie("u2"), "off=low-a"))).status, 303, "an admin");
+        assert.equal((await call(page, post(await sessionCookie("u1"), "off=low-b"))).status, 303, "the owner");
+        assert.deepEqual(live().map((t) => t.domain), ["low-c.com"]);
+        assert.match((await tool(owner.token, "team", { company: "acme-care" })).data.autoConnect.on[0].paused, /We switched auto-connect off for now/);
+        assert.equal((await tool(owner.token, "manageTeam", { action: "autoConnect", company: "acme-care", claudeOrganisation: ORG, domain: "new-one.com" })).isError, true);
+        assert.equal((await call(page, post(await sessionCookie("u1"), `issuer=${encodeURIComponent(ORG)}&domain=new-one.com`))).status, 404);
+        // (not on the stable address, as while it is on)
+        assert.match((await tool(owner.token, "manageTeam", { action: "autoConnectOff", company: "acme-care" }, false)).text, /Invalid arguments/);
+        assert.deepEqual((await tool(owner.token, "manageTeam", { action: "autoConnectOff", company: "acme-care" })).data.off, [{ issuer: ORG, domain: "low-c.com" }]);
+        assert.deepEqual(live(), []);
+        assert.equal(await cardOf("acme-care", "u1"), "");
+        assert.ok(!("autoConnect" in (await tool(owner.token, "team", { company: "acme-care" })).data));
+        run(`DELETE FROM claude_org_trust WHERE id LIKE 'low-%'`);
+      }
+    } finally {
+      Object.assign(env, { EMA_FROM: ON, EMA_COMPANIES: "*" });
+    }
+  });
+});
+
+await test("low 2: only our look is late: the page, team and Claude's test say we look again and it goes on by itself; a record that is gone still says to turn it on again", async () => {
+  uncap();
+  const says = async () => [(await cardOf("acme-care", "u1")).match(/class="pill[^>]*>([^<]*)/)![1], (await tool(ada.token, "team", { company: "acme-care" })).data.autoConnect.on[0].paused, (await exchange(await assertion())).body.error_description];
+  assert.deepEqual((await says()).slice(0, 2), ["On", undefined]);
+  age(90);
+  const late = await says();
+  assert.equal(late[0], "Paused until we've checked your DNS again");
+  assert.match(late[1], /until we've checked the DNS of acme-care\.com again\. Then it goes on by itself/);
+  assert.match(late[2], /^Paused until we've checked the DNS of acme-care\.com again\. Then it goes on by itself/);
+  assert.doesNotMatch(late.join(), /turn(s)? it on again|any more/);
+  await checkTrusts(env);
+  assert.deepEqual((await says()).slice(0, 2), ["On", undefined]);
+  run(`UPDATE claude_org_trust SET proof_failed_at = ? WHERE off_at IS NULL`, nowIso);
+  const gone = await says();
+  assert.equal(gone[0], "Paused: turn it on again");
+  assert.match(gone[1], /isn't in its DNS any more[\s\S]*turns it on again/);
+  assert.match(gone[2], /isn't shown to be Acme Care's right now/);
+  run(`UPDATE claude_org_trust SET proof_failed_at = NULL WHERE off_at IS NULL`);
+});
+
+await test("low 3: 5 for one company, also when 4 are on and 4 more are confirmed at once", async () => {
+  await alone(async () => {
+    uncap();
+    run(`${TRUST_ROW} SELECT 'four' || n, 'c1', '${madeUp("four")}' || n, 'four.com', 'u1', ?1, 'n', 'v', 1, ?1, ?1 FROM ${NUMBERS(4)}`, nowIso);
+    // Four confirms that all passed the check before any was written
+    const at = Date.now();
+    const code = (i: number) => ({ name: "_firmkit-" + i, value: "firmkit-team=" + i, at });
+    for (let i = 0; i < 4; i++) dns.set(`_firmkit-${i}.more${i}.com`, [`"firmkit-team=${i}"`]);
+    const all = await Promise.all([0, 1, 2, 3].map((i) => setTrust(env, { companyId: "c1", companyName: "Acme Care", owner: { id: "u1", email: null }, issuer: madeUp("more" + i), domain: `more${i}.com`, code: code(i), attested: true }, at)));
+    assert.equal(live().length, 5);
+    assert.deepEqual(all.map((r) => r.ok).sort(), [false, false, false, true]);
+    for (const r of all) if (!r.ok) assert.match(r.text, /^Nothing was done: another company took this[^.]*there are too many now/, "refused by the insert itself");
+  });
+});
+
+await test("low 4: a new code confirmed while we look for the old one: the old one's answer (gone, or nobody could say) doesn't touch it", async () => {
+  await alone(async () => {
+    const real = globalThis.fetch;
+    const long = new Date(Date.now() - 90 * 3600_000).toISOString();
+    const lately = new Date(Date.now() - 21 * 3600_000).toISOString();
+    try {
+      for (const down of [false, true]) {
+        run(`DELETE FROM claude_org_trust WHERE id = 'race'`);
+        run(`${TRUST_ROW} VALUES ('race', 'c1', ?1, 'race.com', 'u1', ?2, 'old', 'old-value', 1, ?3, ?4)`, ORG, nowIso, long, lately);
+        globalThis.fetch = (async (u: any, i?: any) => {
+          if (!String(u).includes("race.com")) return real(u, i);
+          run(`UPDATE claude_org_trust SET code_name = 'new', code_value = 'new-value', proof_ok_at = ?1, proof_checked_at = ?1 WHERE id = 'race'`, nowIso);
+          return Response.json({ Status: down ? 2 : 3 });
+        }) as typeof fetch;
+        assert.deepEqual(await checkTrusts(env), { asked: 1, suspended: 0 });
+        assert.deepEqual(q(`SELECT code_value, proof_ok_at, proof_checked_at, proof_failed_at, off_at FROM claude_org_trust WHERE id = 'race'`), [{ code_value: "new-value", proof_ok_at: nowIso, proof_checked_at: nowIso, proof_failed_at: null, off_at: null }]);
+      }
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+});
+
 // What a connection sees of Acme Care's and Secret Beta's own skills (company-skills.ts)
 const skillsSeen = async (tok: string) => {
   const listed = await (await rpc(tok, "skills/list")).text();
   const res = await (await rpc(tok, "resources/list")).text();
-  const got: any = await (await rpc(tok, "skills/get", { uri: "skill://acme-care--care-rules/SKILL.md" })).json();
-  const read: any = await (await rpc(tok, "resources/read", { uri: "skill://acme-care--care-rules/steps.md" })).json();
-  return { acme: [/acme-care-care-rules/.test(listed), /acme-care--care-rules/.test(res), !!got.result?.skill, !!read.result?.contents], beta: /secret-beta-beta-plan/.test(listed) && /secret-beta--beta-plan/.test(res) };
+  const got: any = await (await rpc(tok, "skills/get", { uri: "skill://acme-care-care-rules/SKILL.md" })).json();
+  const read: any = await (await rpc(tok, "resources/read", { uri: "skill://acme-care-care-rules/steps.md" })).json();
+  return { acme: [/acme-care-care-rules/.test(listed), /acme-care-care-rules/.test(res), !!got.result?.skill, !!read.result?.contents], beta: /secret-beta-beta-plan/.test(listed) && /secret-beta-beta-plan/.test(res) };
 };
 
 await test("only our organisation's AI: on by the owner's passkey with a live trust only; a person's own connection gets nothing of the company (tools, lists, resources, links); a connection by auto-connect works; a removed trust keeps it; off by an admin", async () => {
@@ -1744,8 +1931,8 @@ await test("only our organisation's AI: on by the owner's passkey with a live tr
   assert.ok(listed.find((c: any) => c.id === "c2").current !== undefined, "the other one as before");
   for (const m of ["resources/list", "skills/list"]) assert.doesNotMatch(await (await rpc(owner.token, m)).text(), /acme-care|Acme Care/, m);
   // The company's own skills (company-skills.ts): none of a closed one, the other's as before
-  const files = (n: number) => JSON.stringify([{ path: "SKILL.md", size: n, digest: "d" }, { path: "steps.md", size: 1, digest: "e" }]);
-  run(`INSERT INTO company_skill (company_id, name, description, files, updated_at) VALUES ('c1', 'care-rules', 'How Acme answers', ?, ?), ('c2', 'beta-plan', 'How Beta sells', ?, ?)`, files(10), nowIso, files(11), nowIso);
+  const files = (as: string) => JSON.stringify([{ path: "SKILL.md", size: 10, digest: "d", as }, { path: "steps.md", size: 1, digest: "e" }]);
+  run(`INSERT INTO company_skill (company_id, name, description, files, updated_at) VALUES ('c1', 'care-rules', 'How Acme answers', ?, ?), ('c2', 'beta-plan', 'How Beta sells', ?, ?)`, files("acme-care-care-rules"), nowIso, files("secret-beta-beta-plan"), nowIso);
   assert.deepEqual(await skillsSeen(owner.token), { acme: [false, false, false, false], beta: true });
   const init: any = await (await rpc(owner.token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } })).json();
   assert.ok(init.result?.instructions, "the instructions still come");
@@ -2049,6 +2236,97 @@ await test("switched off again (EMA_FROM empty): the tokens given stop", async (
   assert.equal(await works(owner.token), true);
   env.EMA_FROM = ON;
   assert.equal(await works(tok), true);
+});
+
+await test("who joined through Claude is told once by email: whose address, from whom, what for, how to object; tried again until it is sent; not who joined before 0223, who was in the team already, or a second time", async () => {
+  const mails: any[] = [];
+  let up = false;
+  const before = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.url;
+    if (url !== "https://api.resend.com/emails") throw new Error("no network in checks: " + url);
+    if (!up) return Response.json({ message: "down" }, { status: 500 });
+    mails.push({ ...JSON.parse(String(init?.body)), key: new Headers(init?.headers).get("idempotency-key") });
+    return Response.json({ id: "em_1" });
+  }) as typeof fetch;
+  const old = q(`SELECT rowid AS id, told_at FROM claude_org_person`);
+  run(`UPDATE claude_org_person SET told_at = 'x'`);
+  const e = { DB, RESEND_API_KEY: "re_x" } as any;
+  const at = new Date().toISOString();
+  const row = (trust: string, user: string, joined: number, told: string | null = null) => run(`INSERT INTO claude_org_person (trust_id, user_id, company_id, joined, first_at, last_at, told_at) VALUES (?, ?, 'c4', ?, ?, ?, ?)`, trust, user, joined, at, at, told);
+  try {
+    addUser("told1", "new@rival-shop.com");
+    addUser("told2", "earlier@rival-shop.com");
+    addUser("told3", "inalready@rival-shop.com");
+    for (const id of ["told1", "told2"]) run(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c4', ?, 'member', ?)`, id, at);
+    row("tt1", "told1", 1);
+    row("tt1", "told2", 1, "before");
+    row("tt1", "told3", 0);
+    assert.equal(await tellJoined(e), 0, "not sent: not told");
+    assert.equal(q(`SELECT told_at FROM claude_org_person WHERE user_id = 'told1'`)[0].told_at, null);
+    up = true;
+    assert.equal(await tellJoined(e), 1);
+    assert.equal(mails.length, 1);
+    const m = mails[0];
+    assert.deepEqual([[m.to].flat()[0], m.subject, m.key], ["new@rival-shop.com", "You joined Rival on OpenPolsia", "auto-connect-told:c4:told1"]);
+    for (const part of ["We got your email address from Rival's Claude organisation", "legitimate interest", "You can object to this: reply to this email.", "/privacy#auto-connect", "/terms", "Autoriteit Persoonsgegevens", "Wilmake B.V."]) assert.ok(m.text.includes(part), part);
+    // Again by a second organisation of the same company: told already
+    row("tt2", "told1", 1);
+    assert.equal(await tellJoined(e), 0);
+    // Joined, and removed again before the cron came: told what is so
+    addUser("told4", "short@rival-shop.com");
+    row("tt1", "told4", 1);
+    assert.equal(await tellJoined(e), 1);
+    const leftMail = (m: any, to: string) => {
+      assert.deepEqual([[m.to].flat()[0], m.subject], [to, "Your email address and Rival on OpenPolsia"]);
+      assert.ok(!/you are now a member|leave the team/i.test(m.text), m.text);
+      for (const part of ["You aren't any more", "We still keep it", "You can object to this: reply to this email.", "/privacy#auto-connect", "Autoriteit Persoonsgegevens"]) assert.ok(m.text.includes(part), part);
+    };
+    leftMail(mails[1], "short@rival-shop.com");
+    // Those from before: only by the separate step, however long ago they last
+    // came in, and also who has left since; the check counts each of them
+    const long = new Date(Date.now() - 90 * 86400_000).toISOString();
+    addUser("told5", "gone@rival-shop.com");
+    row("tt1", "told5", 1, "before");
+    run(`UPDATE claude_org_person SET last_at = ? WHERE user_id IN ('told2', 'told5')`, long);
+    const file = (f: string) => readFileSync(join(ROOT, `scripts/${f}.sql`), "utf8");
+    const counts = () => {
+      const r = q(file("owner-yes-check").replaceAll(":own_user_id", "'nobody'"))[0];
+      return [r.told_before, r.told_due, r.not_told];
+    };
+    assert.deepEqual(counts(), [2, 0, 0]);
+    assert.equal(await tellJoined(e), 0);
+    run(file("auto-connect-tell-earlier"));
+    assert.deepEqual(counts(), [0, 2, 0]);
+    up = false;
+    assert.equal(await tellJoined(e), 0);
+    assert.deepEqual(counts(), [0, 2, 0], "not sent: the check says so, and it is tried again");
+    up = true;
+    assert.equal(await tellJoined(e), 2);
+    assert.deepEqual(counts(), [0, 0, 0]);
+    const to = (a: string) => mails.slice(2).find((m) => [m.to].flat()[0] === a);
+    assert.equal(to("earlier@rival-shop.com").subject, "You joined Rival on OpenPolsia");
+    leftMail(to("gone@rival-shop.com"), "gone@rival-shop.com");
+    assert.equal(await tellJoined(e), 0);
+    assert.equal(mails.length, 4);
+  } finally {
+    globalThis.fetch = before;
+    run(`DELETE FROM claude_org_person WHERE trust_id IN ('tt1', 'tt2')`);
+    run(`DELETE FROM company_member WHERE user_id IN ('told1', 'told2')`);
+    for (const id of ["told1", "told2", "told3", "told4", "told5"]) run(`DELETE FROM "user" WHERE id = ?`, id);
+    for (const r of old) run(`UPDATE claude_org_person SET told_at = ? WHERE rowid = ?`, r.told_at, r.id);
+  }
+  // Every language says all of it; a company's name brings no link or line of its own
+  for (const lang of LANG_CODES) for (const left of [false, true]) {
+    const t = joinedEmail("Acme\nhttps://evil.example", brandOf(null), lang, left);
+    assert.ok(!/\{\w+\}/.test(t.subject + t.text) && !t.text.includes("https://evil") && !t.subject.includes("\n"), lang);
+    // A name is never a link: not one in pieces, not a bare domain, not an address (it still reads the same)
+    for (const name of ["hthttps://tps://evil.example", "evil.example", "www.evil.example/pay", "pay@evil.example"]) {
+      const m = joinedEmail(name, brandOf(null), lang, left);
+      for (const part of [m.subject, m.text]) assert.ok(!/https?:\/\/(?!openpolsia\.com\/)|evil\.example|www\.evil|pay@evil/.test(part) && part.replaceAll("\u2060", "").includes(name), `${lang}: ${name}`);
+    }
+    assert.ok(/#auto-connect/.test(t.text) && /Wilmake B\.V\./.test(t.text) && t.text.includes("Autoriteit Persoonsgegevens"), lang);
+  }
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

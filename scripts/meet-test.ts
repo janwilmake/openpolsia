@@ -21,7 +21,7 @@ import { MEET_PUBLIC_KEY_URL, copyPendingFiles, deleteExpiredFiles, forgetMeet, 
 import { NOVA, SUMMARY_MODEL, WHISPER, fixNames, transcribeAudio, writeFollowUp } from "../src/capabilities/meet/meet-transcribe";
 import { followUpDraft, titleSlug, writeMeetNotes } from "../src/capabilities/meet/meet-notes";
 import { USAGE_PRICES, MEET_LIST_PRICES, MEET_MARKUP_BPS } from "../src/platform/usage";
-import { parseWorkersAi } from "../src/capabilities/hosting/app-ai-catalog";
+import { parseWorkersAi } from "../src/capabilities/hosting/app-ai-catalog-read";
 import { v3Blocks } from "../src/platform/pages/price-pages";
 import { withBindings, sandboxBindings } from "../src/capabilities/hosting/app-serve";
 import { parseAppSettings } from "../src/capabilities/hosting/apps";

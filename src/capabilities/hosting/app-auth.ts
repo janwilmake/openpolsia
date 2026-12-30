@@ -61,7 +61,6 @@
 // expires, and the daily count per app.
 
 import { D1_READ_ONLY_MESSAGE, isReadOnlyDb } from "../../platform/db-read-only";
-import { holdsCustomerData, subprocessor } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
 import { b64url, fromB64url, timingSafeEqual } from "../../platform/encode";
 import { companyBrand, DEFAULT_BRAND } from "../../platform/brand";
@@ -308,11 +307,6 @@ export async function appAuthEnv(
   const out: Record<string, string> = { AUTH_SECRET: await appSessionSecret(env.BETTER_AUTH_SECRET, companyId, app, appEnv, epoch, salt) };
   // An older version's {"google": false} or {}: email links only, no broker
   if (!social) return out;
-  // A company that holds customer data, and neither Google nor Microsoft
-  // has a DPA with us yet (subprocessors.ts): email links only (app-mail.ts
-  // still sends those). A switch that can't be read throws: no env is
-  // built on a guess (subprocessors.ts SwitchUnreadable)
-  if (!subprocessor("google-signin").dpa && !subprocessor("microsoft-signin").dpa && (await holdsCustomerData(env.DB, companyId))) return out;
   return { ...out, AUTH_URL: (await brandSiteOrigin(env, companyId)) + APP_AUTH_START_PATH };
 }
 

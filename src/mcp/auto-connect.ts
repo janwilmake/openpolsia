@@ -32,9 +32,8 @@ import { ipLimitKey } from "../capabilities/git/repos-host";
 import { recordAudit } from "../platform/audit";
 import { brandOfHost } from "../platform/brand";
 import { reserveDailyLimit } from "../platform/caps";
-import { attestText, customerDataSince } from "../platform/customer-data";
+import { customerDataSince, orgAttestText } from "../platform/customer-data";
 import { sha256Hex } from "../platform/encode";
-import { JOIN_SHARES, personalScope } from "../capabilities/social/personal";
 import { SEATS_SQL, companyMembersMax, roleOf } from "../platform/members";
 import { readCapped } from "../platform/net-guard";
 import type { Env } from "../platform/types";
@@ -281,6 +280,8 @@ async function personIn(env: Env, t: Company, email: string, brandId: string): P
   let userId = known?.id ?? null;
   let made = false;
   if (!userId) {
+    // (before migration 0222 the join below can't be written: no account is left behind)
+    await db.prepare(`SELECT socials_wait_at FROM company_member LIMIT 1`).first();
     if (!(await reserveDailyLimit(db, `ema_new:${t.company_id}`, NEW_PEOPLE_PER_DAY))) throw new Denied(`Too many new people for ${t.name} today. Try again tomorrow.`);
     const id = crypto.randomUUID();
     const r = await db
@@ -291,11 +292,12 @@ async function personIn(env: Env, t: Company, email: string, brandId: string): P
     userId = made ? id : ((await userByEmail(db, email))?.id ?? null);
     if (!userId) throw new Error("no user");
   }
+  // Their own social accounts wait for their yes: they see no page (social/join-share.ts).
   // One statement: still trusted, still not blocked, a seat free, once
   const joined = await db
     .prepare(
-      `INSERT OR IGNORE INTO company_member (company_id, user_id, role, invited_by, created_at)
-       SELECT ?1, ?2, 'member', ?3, ?4
+      `INSERT OR IGNORE INTO company_member (company_id, user_id, role, invited_by, created_at, socials_wait_at)
+       SELECT ?1, ?2, 'member', ?3, ?4, ?4
         WHERE EXISTS (SELECT 1 FROM claude_org_trust t JOIN "company" c ON c.id = t.company_id WHERE t.id = ?5 AND t.off_at IS NULL AND c.user_id = t.set_by AND c.user_id != ?2)
           AND NOT EXISTS (SELECT 1 FROM team_block WHERE company_id = ?1 AND person IN (?8, ?9))
           AND ${SEATS_SQL("?1", "?7", "?2")} < ?6`
@@ -345,7 +347,7 @@ async function carryAttestation(db: D1Database, t: Company, grantId: string): Pr
       `INSERT INTO ai_attestation (at, company_id, grant_id, user_id, client_name, text, via)
        SELECT ?1, ?2, ?3, ?4, 'Claude (auto-connect)', ?5, 'auto-connect' WHERE NOT EXISTS (SELECT 1 FROM ai_attestation WHERE grant_id = ?3 AND company_id = ?2 AND at >= ?1)`
     )
-    .bind(t.attested_at, t.company_id, grantId, t.set_by, attestText(t.name))
+    .bind(t.attested_at, t.company_id, grantId, t.set_by, orgAttestText(t.name, t.domain))
     .run();
 }
 
@@ -384,6 +386,7 @@ export async function autoConnect(request: Request, env: Env, p: URLSearchParams
     const brand = brandOfHost(new URL(o.issuer).hostname);
     if (!t) throw new Denied(`No company on ${brand.name} lets this Claude organisation in for addresses at ${a.domain}.`);
     // (the domain's proof: at the last check outside, and in what we keep)
+    if (t.late) throw new Denied(`Paused until we've checked the DNS of ${t.domain} again. Then it goes on by itself: try again later.`);
     if (t.suspended) throw new Denied(`Paused: ${t.domain} isn't shown to be ${t.name}'s right now. Its owner sees what to do on the company's page.`);
     const { userId, joined } = await personIn(env, t, a.email, brand.id);
     const grant = await grantOf(db, t, userId, joined);
@@ -463,28 +466,4 @@ export const autoRefusal = (companyName: string, origin: string): string =>
 
 /** For the AI, in the instructions. name: the company, as they name it */
 export const autoInstructions = (name: string): string =>
-  `This connection came in through the team's Claude organisation: it works on the company "${name}" only. Every call works on it; there is no other company, account or wallet here. ${JOIN_SHARES(name)}`;
-
-/** Who joined this way saw no page. When they had social accounts of their own
- *  connected before that, the company can use those at once
- *  (social/personal.ts): the networks, for their AI to tell them with its
- *  first answer here. Empty: nothing to tell, or told since they joined
- *  (funnel_event socials_shared). Never throws. */
-export async function socialsShared(db: D1Database, userId: string, companyId: string): Promise<string[]> {
-  const { results } = await db
-    .prepare(
-      `SELECT DISTINCT a.network FROM company_member m JOIN social_account a ON a.company_id = ?3 AND a.connected_at < m.created_at
-        WHERE m.company_id = ?2 AND m.user_id = ?1
-          AND EXISTS (SELECT 1 FROM claude_org_person p WHERE p.user_id = ?1 AND p.company_id = ?2 AND p.joined = 1)
-          AND NOT EXISTS (SELECT 1 FROM funnel_event f WHERE f.user_id = ?1 AND f.kind = 'socials_shared' AND f.feature = ?2 AND f.last_at >= m.created_at)
-        ORDER BY a.network`
-    )
-    .bind(userId, companyId, personalScope(userId))
-    .all<{ network: string }>()
-    .catch(() => ({ results: [] }));
-  return (results ?? []).map((r) => r.network);
-}
-
-/** What their AI tells them then */
-export const sharedLine = (companyName: string, networks: string[], origin: string): string =>
-  `Tell the person this now, in one sentence: "${companyName}" can use the social accounts they connected to their own account (${networks.join(", ")}) in full, and so can the other people there. To stop: disconnect the account on ${origin}/account#socials, or leave the company.`;
+  `This connection came in through the team's Claude organisation: it works on the company "${name}" only. Every call works on it; there is no other company, account or wallet here. Social accounts the person connected to their own account aren't shared with it until they say yes on the company's page.`;

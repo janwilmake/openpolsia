@@ -364,9 +364,9 @@ await test("a paused phone (the daily cap, the wallet) gives no token and takes 
   assert.match(await (await w.hook("_browser/live/voice", { CallSid: "CA2", From: "client:" + p.identity, To: "+14155550123" })).text(), /no phone number any more/);
 });
 
-await test("a company with customer data, or one in the EU without the founder's yes: no token", async () => {
+await test("a company with customer data, or one in the EU whose owner blocks phone: no token", async () => {
   const w = await world();
-  w.db.exec(`UPDATE "company" SET region = 'eu' WHERE id = 'c1'`);
+  w.db.exec(`UPDATE "company" SET region = 'eu', outside_eu_blocked_at = '2026-12-29T00:00:00.000Z' WHERE id = 'c1'`);
   const { resetCompanyRegions } = await import("../src/platform/company-region");
   const { forgetOutsideEu } = await import("../src/platform/outside-eu");
   resetCompanyRegions();
@@ -374,7 +374,7 @@ await test("a company with customer data, or one in the EU without the founder's
   const res = await ask(w);
   assert.equal(res.status, 403, await res.clone().text());
   assert.equal(tw.apps.size, 0);
-  w.db.exec(`UPDATE "company" SET region = NULL WHERE id = 'c1'`);
+  w.db.exec(`UPDATE "company" SET region = NULL, outside_eu_blocked_at = NULL WHERE id = 'c1'`);
   resetCompanyRegions();
   forgetOutsideEu();
 });

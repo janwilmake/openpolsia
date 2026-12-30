@@ -30,12 +30,27 @@ export const TWILIO_HOSTS = {
   messagingV2: "https://messaging.twilio.com/v2",
   /** WhatsApp templates (Content API, whatsapp.ts): JSON bodies */
   content: "https://content.twilio.com/v1",
-  pricing: "https://pricing.twilio.com/v1"
+  pricing: "https://pricing.twilio.com/v1",
+  /** Which region handles a number (phone-ireland.ts); one address for all */
+  routes: "https://routes.twilio.com/v3"
 } as const;
 
 export interface TwilioCreds {
   user: string;
   pass: string;
+  /** Twilio's Ireland region (phone-region.ts): these work only there, and
+   *  twilio() asks them only there. Without: the US */
+  region?: "ie1";
+}
+
+/** An error for our logs and alerts: Twilio's words can have phone numbers in them */
+export const noNumbers = (e: unknown): string => String((e as Error)?.message || e).replace(/(\+|%2B|\b)\d[\d ().-]{5,}\d/gi, "(number)").slice(0, 200);
+
+/** The address in the credentials' region. With the edge ("dublin"): Twilio
+ *  handles an address with only the region in the US, without a word
+ *  (docs: using-the-twilio-rest-api-in-a-non-us-region). */
+export function regionUrl(url: string, region: TwilioCreds["region"]): string {
+  return region ? url.replace(/^https:\/\/([a-z-]+)\.twilio\.com(?=\/)/, `https://$1.dublin.${region}.twilio.com`) : url;
 }
 
 /** Our main account's Main API key, or null when phone isn't set up. */
@@ -87,7 +102,7 @@ const b64 = (s: string) => btoa(Array.from(new TextEncoder().encode(s), (c) => S
  * TwilioError with Twilio's code and message otherwise.
  */
 export async function twilio(creds: TwilioCreds, method: "GET" | "POST" | "DELETE", url: string, params: Params = {}, opts: { body?: FormData; json?: unknown; timeoutMs?: number } = {}): Promise<any> {
-  const u = new URL(url);
+  const u = new URL(regionUrl(url, creds.region));
   let body: BodyInit | undefined;
   const headers: Record<string, string> = { authorization: "Basic " + b64(`${creds.user}:${creds.pass}`), accept: "application/json" };
   if (method === "POST" && opts.json !== undefined) {
@@ -119,12 +134,12 @@ export async function twilio(creds: TwilioCreds, method: "GET" | "POST" | "DELET
 
 /** Every page of a 2010-04-01 list (next_page_uri) or a v1/v2 list
  *  (meta.next_page_url), up to `max` items. */
-export async function twilioList(creds: TwilioCreds, url: string, key: string, params: Params = {}, max = 1000): Promise<any[]> {
+export async function twilioList(creds: TwilioCreds, url: string, key: string, params: Params = {}, max = 1000, opts: { timeoutMs?: number } = {}): Promise<any[]> {
   const out: any[] = [];
   let next: string | null = url;
   let first = true;
   while (next && out.length < max) {
-    const j: any = await twilio(creds, "GET", next, first ? params : {});
+    const j: any = await twilio(creds, "GET", next, first ? params : {}, opts);
     first = false;
     const items = Array.isArray(j?.[key]) ? j[key] : typeof j?.meta?.key === "string" && Array.isArray(j[j.meta.key]) ? j[j.meta.key] : [];
     out.push(...items);

@@ -12,7 +12,7 @@ export { removeAppDomain } from "./capabilities/domains/domains";
 // An app's users' own domains (app-user-domains.ts): AppGateway's answer to the app, and the purge of a deleted app
 export { handleAppDomainsApi, removeAppUserDomains } from "./capabilities/domains/app-user-domains";
 export { queueDeleteRetry } from "./platform/delete-retry";
-export { deleteAllRepos, handleRepoHostRoute, listRepos, repoCardActions, revokeAllRepoLinks, revokeTeamRepoLinks } from "./capabilities/git/repos";
+export { deleteAllRepos, handleRepoHostRoute, listRepos, repoCardActions, revokeAllRepoLinks, revokeTeamRepoLinks, transferToEu, checkToEu, outsideState, deleteOldCopies } from "./capabilities/git/repos";
 export { writeMeetNotes } from "./capabilities/meet/meet-notes";
 export { LINK_ONLY_ACTIONS, linkCardDecision, mcpFounderDeps } from "./capabilities/payments/stripe-approval-link";
 export { appRuleCard, askApproval, stripeCardActions } from "./capabilities/payments/stripe-tools";
@@ -88,6 +88,10 @@ export { handleAppPlacesApi, placesDeps } from "./capabilities/hosting/app-place
 export { runPageSpeed } from "./capabilities/hosting/app-pagespeed";
 // A token to call in the browser, for the company's phone app (AppGateway asks for it)
 export { browserToken } from "./capabilities/phone/phone-browser";
+// ... and its calls to Twilio, sent to the region its number is in
+export { phoneApi } from "./capabilities/phone/phone-ireland";
+// An app's own requests to Twilio, without WhatsApp while Meta has no DPA (AppGateway)
+export { twilioWithoutWhatsApp } from "./capabilities/phone/whatsapp-gate";
 // One email for an app's email handler (apps.ts deliverEmail)
 export { deliverEmail } from "./capabilities/hosting/app-email-run";
 // Old app versions judged by the company's history (apps.ts readTrust)
@@ -102,3 +106,6 @@ export { monthlyCardGone, setMainCard, settleCard } from "./capabilities/payment
 export { aiReady } from "./capabilities/phone/phone-ai";
 // An event booked while its company's payments moved (stripe-connect.ts handleConnectWebhook)
 export { movedMeanwhile } from "./capabilities/payments/stripe-move";
+// env.AI (aiLate, entry.ts): the model catalog read when there is none yet, and an EU company's zero data retention
+export { refreshAiCatalog } from "./capabilities/hosting/app-ai-catalog-read";
+export { zdrFor } from "./capabilities/hosting/app-ai-zdr";

@@ -19,6 +19,7 @@ import { generateKeyPairSync, verify as rsaVerify } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { mock } from "node:test";
 // The second part first: its modules load in the order the worker needs
 import "../src/late-part";
 import { ACCOUNT_LIMIT, PULL_PER_TICK, VERIFY_PER_TICK, GIVE_UP_DAYS, followDomainMove, gscConfigured, gscPoolReport, gscTick, pickAccount, registrable, searchForCompany, searchRecordOf } from "../src/capabilities/analytics/gsc";
@@ -55,6 +56,8 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
 const ROOT = process.env.OP_ROOT || process.cwd();
 const DAY = 86_400_000;
 const T0 = Date.parse("2026-12-14T10:00:00Z");
+// getAnalytics counts its 28 days from the clock
+mock.timers.enable({ apis: ["Date"], now: T0 });
 
 function fakeD1(db: DatabaseSync) {
   const exec = (sql: string, args: any[]) => {

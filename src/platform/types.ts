@@ -7,7 +7,7 @@ export interface Env {
    *  Unified Billing (app-ai-gateway.ts), in another Cloudflare account
    *  reached over its REST API: off unless AI_GATEWAY_ID,
    *  AI_GATEWAY_ACCOUNT_ID and the secret AI_GATEWAY_TOKEN are all set. The
-   *  token: Workers AI Read (the catalog, app-ai-catalog.ts, which needs it
+   *  token: Workers AI Read (the catalog, app-ai-catalog-read.ts, which needs it
    *  for Workers AI's models too) and AI Gateway Read (each call's cost). */
   AI_GATEWAY_ID?: string;
   AI_GATEWAY_ACCOUNT_ID?: string;
@@ -21,8 +21,12 @@ export interface Env {
    *  page's speed after promoteApp (app-pagespeed.ts). Unset: both off
    *  ("not available yet"). Never logged or returned. */
   GOOGLE_MAPS_KEY?: string;
-  /** Cloudflare Artifacts: Git repos for company folders (see repos.ts) */
+  /** Cloudflare Artifacts: Git repos for company folders (repos.ts), only
+   *  through repo-store.ts. ARTIFACTS: no region; ARTIFACTS_EU: a namespace
+   *  made in the EU jurisdiction (scripts/artifacts-eu.mjs checks it before
+   *  every deploy) */
   ARTIFACTS?: Artifacts;
+  ARTIFACTS_EU?: Artifacts;
   /** Cloudflare Images: the OpenPolsia images API (see image-transform.ts) */
   IMAGES?: ImagesBinding;
   /** Workers static assets (static/, wrangler.json "assets", the Worker runs
@@ -256,6 +260,10 @@ export interface Env {
    *  resource (twilio.ts accountsCreds): Twilio returns a subaccount's auth
    *  token to it, never to an API key. */
   TWILIO_AUTH_TOKEN?: string;
+  /** Secret: the main account's Auth Token of Twilio's Ireland region (its
+   *  own; console, region IE1). Set: new phones and numbers of EU companies
+   *  go through Ireland (phone-region.ts). Unset: everything through the US. */
+  TWILIO_IE1_AUTH_TOKEN?: string;
   /** Trust Hub: our ISV primary customer profile (BU...), set once in
    *  Twilio's console; companies' secondary profiles are assigned to it.
    *  Unset: the Trust Hub steps answer that it isn't set up yet. */
@@ -353,6 +361,16 @@ export interface Env {
   MSADS_REFRESH_TOKEN?: string;
   MSADS_CUSTOMER_ID?: string;
   MSADS_ACCOUNT_ID?: string;
+  /** TikTok ads (ads-tiktok.ts): our developer app (the secret is one), our
+   *  Business Center, and the industry id its new ad accounts get (TikTok's
+   *  "Industries" appendix). The access token comes from an admin's sign-in
+   *  (ads-admin.ts). TIKTOK_ADS_OPEN "1": open to founders, and its campaigns
+   *  may run; unset, only the admin API makes them, paused. */
+  TIKTOK_ADS_APP_ID?: string;
+  TIKTOK_ADS_APP_SECRET?: string;
+  TIKTOK_ADS_BC_ID?: string;
+  TIKTOK_ADS_INDUSTRY_ID?: string;
+  TIKTOK_ADS_OPEN?: string;
   /** First-party social posting (social.ts): each network's developer app.
    *  Unset: that network answers "Not available yet: <network> app pending
    *  approval" (Bluesky needs no app). The redirect URIs to register:

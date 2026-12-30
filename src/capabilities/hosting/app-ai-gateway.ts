@@ -29,7 +29,7 @@
 // uses only the makers' endpoints with zero data retention
 // (https://developers.cloudflare.com/ai-gateway/features/unified-billing/#zero-data-retention-zdr).
 // EU companies' calls to models that offer it go only there (app-ai.ts
-// gatewayFor), after its settings were read (zdrProblem). A setting of the
+// gatewayFor), after its settings were read (app-ai-zdr.ts zdrProblem). A setting of the
 // gateway, not of the call: Cloudflare says that catalog models, which these
 // are, don't read the per-call header. Each entry in either log says which
 // it was (metadata "zdr": "asked" or "no"). research/ai-zdr.md
@@ -52,100 +52,6 @@ export interface GatewayConfig {
 export function gatewayConfig(env: { AI_GATEWAY_ID?: string; AI_GATEWAY_ACCOUNT_ID?: string; AI_GATEWAY_TOKEN?: string }): GatewayConfig | undefined {
   const [gatewayId, accountId, token] = [env.AI_GATEWAY_ID, env.AI_GATEWAY_ACCOUNT_ID, env.AI_GATEWAY_TOKEN].map((v) => String(v || "").trim());
   return gatewayId && accountId && token ? { gatewayId, accountId, token } : undefined;
-}
-
-/** The gateway with zero data retention, or undefined: not in use. A blank
- *  secret isn't "not in use": somebody meant to set it, so gatewayId is ""
- *  and zdrProblem says so. */
-export function zdrGatewayConfig(env: { AI_GATEWAY_ZDR_ID?: string; AI_GATEWAY_ACCOUNT_ID?: string; AI_GATEWAY_TOKEN?: string }): GatewayConfig | undefined {
-  if (typeof env.AI_GATEWAY_ZDR_ID !== "string") return undefined;
-  const cfg = gatewayConfig({ ...env, AI_GATEWAY_ID: "zdr" });
-  return cfg && { ...cfg, gatewayId: env.AI_GATEWAY_ZDR_ID.trim(), zdr: true };
-}
-
-/** What the ZDR gateway's settings must say, each in so many words: one that
- *  is missing counts as wrong. (multiprovider_enabled: Claude at Google or
- *  AWS is another sub-processor. log_classification: Cloudflare reads logged
- *  prompts.) */
-const WANTED: Record<string, (v: unknown) => boolean> = {
-  zdr: (v) => v === true,
-  authentication: (v) => v === true,
-  cache_ttl: (v) => v === 0 || v === null,
-  logpush: (v) => v === false,
-  log_classification: (v) => v === false,
-  otel: (v) => v === null || (Array.isArray(v) && !v.length),
-  multiprovider_enabled: (v) => v === false
-};
-
-/** Which of a gateway's settings aren't as wanted, or null. */
-export function keptBy(s: Record<string, unknown> | null | undefined): string | null {
-  const wrong = Object.keys(WANTED).filter((k) => !WANTED[k](s?.[k]));
-  return wrong.length ? `not as wanted: ${wrong.map((k) => `${k} ${s?.[k] === undefined ? "not said" : Array.isArray(s[k]) ? "set" : String(s[k])}`).join(", ")}` : null;
-}
-
-/** How long a worker goes by the settings it read; how long when they can't
- *  be read again (a hiccup of Cloudflare's API stops no calls, and only we
- *  change these settings); and how long by a refusal, so that calls that fail
- *  don't each read them, on the token the cost reads use too */
-export const ZDR_SETTINGS_MS = 5 * 60_000;
-export const ZDR_UNREAD_MS = 60 * 60_000;
-export const ZDR_REFUSED_MS = 30_000;
-/** A read gives up after this long */
-const READ_MS = 5000;
-/** Per gateway: why not (null: good), when last read and good (0: never), and
- *  when to read again */
-const settings = new Map<string, { why: string | null; goodAt: number; next: number }>();
-/** Per gateway: the read under way, for the calls that come meanwhile */
-const reading = new Map<string, { since: number; done: Promise<string | null> }>();
-/** Forget them (tests) */
-export const forgetZdrSettings = () => (settings.clear(), reading.clear());
-
-/** Why a call can't go to this gateway (for our logs), or null: its settings,
- *  read from Cloudflare (the token needs AI Gateway Read), are as wanted.
- *  Never read yet and not readable: a reason too. */
-export async function zdrProblem(cfg: GatewayConfig, doFetch: typeof fetch, now = Date.now()): Promise<string | null> {
-  if (!cfg.gatewayId) return "the secret AI_GATEWAY_ZDR_ID is blank";
-  const key = `${cfg.accountId}/${cfg.gatewayId}`;
-  const had = settings.get(key);
-  if (had && had.next > now) return had.why;
-  let r = reading.get(key);
-  if (!r || now - r.since > READ_MS) {
-    r = { since: now, done: readSettings(cfg, key, doFetch, now) };
-    reading.set(key, r);
-    const mine = r;
-    const over = () => void (reading.get(key) === mine && reading.delete(key));
-    r.done.then(over, over);
-  }
-  // Another request's read can stop with that request: never waited for longer
-  // than a read takes, and then as any other read that failed
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<string | null>((ok) => (timer = setTimeout(() => ok(unread(key, "no answer", now)), READ_MS + 500)));
-  return Promise.race([r.done, late]).finally(() => clearTimeout(timer));
-}
-
-const keep = (key: string, why: string | null, goodAt: number, next: number) => (settings.set(key, { why, goodAt, next }), why);
-
-/** The settings couldn't be read: the last good reading counts for an hour */
-function unread(key: string, status: string, now: number): string | null {
-  const goodAt = settings.get(key)?.goodAt ?? 0;
-  if (goodAt && now - goodAt < ZDR_UNREAD_MS) {
-    console.error(JSON.stringify({ ai_zdr_settings_unread: status }));
-    return keep(key, null, goodAt, now + 60_000);
-  }
-  return keep(key, `its settings couldn't be read (${status})`, goodAt, now + ZDR_REFUSED_MS);
-}
-
-async function readSettings(cfg: GatewayConfig, key: string, doFetch: typeof fetch, now: number): Promise<string | null> {
-  let status = "no answer";
-  try {
-    const res = await doFetch(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfg.accountId)}/ai-gateway/gateways/${encodeURIComponent(cfg.gatewayId)}`, { headers: { authorization: `Bearer ${cfg.token}` }, signal: AbortSignal.timeout(READ_MS) });
-    status = String(res.status);
-    if (res.ok || res.status === 404) {
-      const why = res.ok ? keptBy(((await res.json()) as { result?: Record<string, unknown> })?.result) : "it isn't there";
-      return why ? keep(key, why, 0, now + ZDR_REFUSED_MS) : keep(key, null, now, now + ZDR_SETTINGS_MS);
-    }
-  } catch {}
-  return unread(key, status, now);
 }
 
 /** Keep AI Gateway's log to metadata, tokens and cost: no prompts or answers
