@@ -28,12 +28,18 @@
 //   answer (a few a day); an auto-reply is dropped;
 // - a second try of an email the inbox has already (its first answer was
 //   lost): the copy goes out then, once.
+import { argsSummary } from "../src/mcp/mcp";
+import { isAuditedCall } from "../src/mcp/mcp-tool-meta";
+import { FORWARD_RULES_WAIT_OFF, FORWARD_WAITS_OFF, customerDataCard, forwardWaits, rulesSeen } from "../src/platform/customer-data";
+import { restoreCompany } from "../src/platform/company-trash";
+import { FORWARDS_PAUSED, forwardRules, listMailRoutes, setForwardRules } from "../src/capabilities/email/mail-routes";
+import { PROCESSORS } from "../src/platform/subprocessors";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
-import { fromResend, handleInboundMail, type ResendReceivedEmail } from "../src/capabilities/email/inbound-mail";
+import { forwardInbound, fromResend, handleInboundMail, type ResendReceivedEmail } from "../src/capabilities/email/inbound-mail";
 import { handleOutboundEvent } from "../src/capabilities/email/app-mail";
 import { FORWARD_HEADER, OWNER_MAILS_PER_DAY, SAME_SENDER_PER_DAY, SENDER_COMPANIES_PER_DAY, emailCode, followUrl, forwardToOwner, ownerMail, ownerMailRefused, replyAddress, replyTagOf, setOwnerMail, stopUrl } from "../src/capabilities/email/owner-mail";
 import { TOLD_PER_DAY, ownWords, ownerReplyInDo } from "../src/capabilities/email/owner-reply";
@@ -93,6 +99,7 @@ main.exec("PRAGMA foreign_keys = OFF");
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 const run = (sql: string, ...args: any[]) => main.prepare(sql).run(...args);
+const q1 = (sql: string, ...args: any[]) => q(sql, ...args)[0];
 
 const SECRET = "test-better-auth-secret-0123456789abcdef";
 const ORIGIN = "https://openpolsia.com";
@@ -214,7 +221,7 @@ for (const u of ["dan", "fay", "gil", "hal"]) company(`${u}co`, u, `${u} co`);
 run(`INSERT INTO company_member (company_id, user_id, role, invited_by, created_at) VALUES ('acme', 'bob', 'admin', 'ann', ?)`, NOW);
 // Eve's own address is on a domain we receive for (a company's own domain)
 run(`INSERT INTO mail_domain (domain, company_id, local_part, status, receiving, created_at) VALUES ('shop-own.example', 'eveco', 'hello', 'verified', 1, ?)`, NOW);
-// Data Co holds customer data, and Resend has no DPA
+// Data Co holds customer data
 run(`UPDATE "company" SET customer_data_at = ? WHERE id = 'dataco'`, NOW);
 const TO = "acme@openpolsia.app";
 
@@ -374,7 +381,88 @@ await notSent("another company of the owner's", "acme", received("acme2@openpols
 await notSent("the owner got it too (in Cc)", "acme", received("ann@shop.example", TO, { headers: { cc: "ann@owner.example" } }), "they have it");
 await notSent("a copy of someone's own mailbox (the company isn't in To or Cc)", "acme", received("ann@shop.example", TO, { headers: { to: "bob@team.example" } }), "");
 await notSent("a routing rule sends the address elsewhere", "acme", received("ann@shop.example", TO), "", { ruled: true });
-await notSent("a company holding customer data, without a DPA at Resend", "dataco", received("ann@shop.example", "dataco@openpolsia.app"), "no DPA");
+PROCESSORS.resend.dpa = false;
+await notSent("a company holding customer data, while Resend has no DPA", "dataco", received("ann@shop.example", "dataco@openpolsia.app"), "no DPA");
+PROCESSORS.resend.dpa = true;
+const MIGRATION = readFileSync(join(ROOT, "migrations/0220_forward_waits.sql"), "utf8");
+const MARKS = MIGRATION.slice(MIGRATION.indexOf(`UPDATE "company"`));
+await test("a company that had the switch on when Resend's DPA came: no forward, to the owner or by rule to another address, until the owner turns on each; what the page, the card and the AI say is what runs", async () => {
+  run(`UPDATE "company" SET forward_waits_at = NULL, forward_rules_wait_at = NULL`);
+  main.exec(MARKS);
+  assert.equal(q1(`SELECT COUNT(*) AS n FROM "company" WHERE forward_waits_at IS NOT NULL OR forward_rules_wait_at IS NOT NULL`).n, 1, "only a company with the switch on");
+  run(`INSERT INTO mail_route (domain, local_part, company_id, action, forward_to, created_at) VALUES ('dataco.example', 'sales', 'dataco', 'forward', 'colleague@else.example', ?)`, NOW);
+  run(`INSERT INTO mail_forward_dest (company_id, address, status, created_at) VALUES ('dataco', 'colleague@else.example', 'verified', ?)`, NOW);
+  const mail = received("ann@shop.example", "dataco@openpolsia.app");
+  const byRule = () => forwardInbound(env, { id: "dataco", slug: "dataco" }, mail, "colleague@else.example", "rule-" + crypto.randomUUID());
+  const waits = { forwarded: false, why: "waits for the owner's yes" };
+  const who = { kind: "user", userId: "ann", via: "page", signedIn: "website" } as const;
+  const rules = [{ address: "sales@dataco.example", to: "colleague@else.example", confirmed: true }];
+  const card = async () => (await customerDataCard(env, "dataco"))!.off.filter((l) => /^Forwarding/.test(l));
+  reset();
+  assert.equal((await arrive("dataco", mail)).length, 0);
+  assert.equal(stored.length, 1, "in the inbox");
+  assert.equal(await forwardToOwner(env, "dataco", mail, stored[0].id), waits.why);
+  assert.deepEqual(await byRule(), waits);
+  assert.deepEqual(await ownerMail(DB, "dataco"), { on: false, to: "ann@owner.example", waits: true });
+  assert.deepEqual(await forwardRules(DB, "dataco"), { on: false, rules });
+  assert.equal((await listMailRoutes(DB, "dataco")).forwardingPaused, FORWARDS_PAUSED);
+  assert.deepEqual(await card(), [FORWARD_WAITS_OFF, FORWARD_RULES_WAIT_OFF]);
+  // To the owner: on, then off. The rules never started
+  await setOwnerMail(DB, "dataco", true, who);
+  assert.deepEqual(await ownerMail(DB, "dataco"), { on: true, to: "ann@owner.example" });
+  assert.deepEqual([await byRule(), await card()], [waits, [FORWARD_RULES_WAIT_OFF]]);
+  assert.equal(q1(`SELECT detail FROM company_audit WHERE company_id = 'dataco' AND action = 'company.forwardMail' ORDER BY id DESC LIMIT 1`).detail, "on");
+  await setOwnerMail(DB, "dataco", false, who);
+  // Only the rules, the owner's own forwarding stays off
+  const seen = rulesSeen(rules);
+  // A yes to the list they saw: changed meanwhile, nothing starts and they get the new one
+  run(`UPDATE mail_route SET forward_to = 'stranger@else.example' WHERE company_id = 'dataco'`);
+  assert.deepEqual(((await setForwardRules(DB, "dataco", true, seen, who)) as any).rules, [{ address: "sales@dataco.example", to: "stranger@else.example", confirmed: false }]);
+  assert.ok("error" in (await setForwardRules(DB, "dataco", true, undefined, who)), "without a list");
+  assert.deepEqual(await byRule(), waits);
+  run(`UPDATE mail_route SET forward_to = 'colleague@else.example' WHERE company_id = 'dataco'`);
+  assert.deepEqual(await setForwardRules(DB, "dataco", true, seen, who), { on: true });
+  assert.equal((await byRule()).forwarded, true);
+  assert.deepEqual([(await ownerMail(DB, "dataco"))!.on, await forwardRules(DB, "dataco"), await card()], [false, { on: true, rules }, []]);
+  assert.equal((await listMailRoutes(DB, "dataco")).forwardingPaused, undefined);
+  // ... and off again
+  await setForwardRules(DB, "dataco", false, null, who);
+  assert.deepEqual([await byRule(), await card()], [waits, [FORWARD_RULES_WAIT_OFF]]);
+  assert.deepEqual(q(`SELECT detail FROM company_audit WHERE company_id = 'dataco' AND action = 'company.forwardRules' ORDER BY id`).map((r) => r.detail), ["on: sales@dataco.example to colleague@else.example", "off"]);
+  await setForwardRules(DB, "dataco", true, seen, who);
+  await setOwnerMail(DB, "dataco", true, who);
+  // A later change of a rule doesn't wait again; the company's activity shows it (mcp.ts), with the address
+  const change = { domain: "dataco.example", address: "sales", action: "forward", forwardTo: "new@else.example" };
+  assert.ok(isAuditedCall("setMailRoute", change) && isAuditedCall("removeMailRoute", {}));
+  assert.equal(argsSummary(change, "setMailRoute"), JSON.stringify(change));
+  // Elsewhere the rules always run: no switch
+  assert.equal(await forwardRules(DB, "acme"), null);
+  assert.ok("error" in (await setForwardRules(DB, "acme", false, null, who)));
+});
+
+await test("... also one in the trash with the switch on, restored after the release", async () => {
+  const row = { ...q1(`SELECT * FROM "company" WHERE id = 'dataco'`), id: "gone", slug: "gone", customer_data_at: NOW };
+  // In the trash as before the migration: without its columns
+  delete row.forward_waits_at;
+  delete row.forward_rules_wait_at;
+  const later = new Date(Date.now() + 86400_000).toISOString();
+  const bin = (id: string, company: any) => run(`INSERT INTO company_trash (company_id, user_id, name, company, again, deleted_at, purge_at) VALUES (?, 'ann', ?, ?, '[]', ?, ?)`, id, id, JSON.stringify(company), NOW, later);
+  bin("gone", row);
+  bin("plain", { ...row, id: "plain", slug: "plain", customer_data_at: null });
+  main.exec(MARKS);
+  const E = { ...env, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ trashOff: async () => {} }) } };
+  for (const id of ["gone", "plain"]) assert.ok(!("error" in (await restoreCompany(E, id, "ann", { via: "test", signedIn: "system" }))), id);
+  assert.deepEqual(await forwardWaits(DB, "gone"), { on: true, owner: true, rules: true });
+  assert.deepEqual(await forwardWaits(DB, "plain"), { on: false, owner: false, rules: false });
+  assert.equal(q1(`SELECT forward_waits_at AS w FROM "company" WHERE id = 'plain'`).w, null);
+  run(`DELETE FROM "company" WHERE id IN ('gone', 'plain')`);
+  run(`UPDATE "company" SET forward_waits_at = NULL, forward_rules_wait_at = NULL`);
+});
+
+await test("a company holding customer data: sent on, now that Resend has a DPA", async () => {
+  reset();
+  assert.equal((await arrive("dataco", received("ann@shop.example", "dataco@openpolsia.app"))).length, 1);
+});
 await notSent("an owner whose address isn't confirmed", "cyco", received("ann@shop.example", "cyco@openpolsia.app"), "no verified address");
 await notSent("an owner on our own mail domain (it would come back)", "deeco", received("ann@shop.example", "deeco@openpolsia.app"), "comes back here");
 await notSent("an owner on a domain we receive for (it would come back)", "eveco", received("ann@shop.example", "eveco@openpolsia.app"), "comes back here");

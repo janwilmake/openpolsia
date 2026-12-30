@@ -133,7 +133,14 @@ import { build, type Metafile } from "esbuild";
 // (27 Dec 2026, stripe-sharing.ts): each event and each live answer there
 // looks up whose it is now, in the open webhook and proxy, about 2.5 KB; the
 // move's own part (stripe-move.ts) isn't in it
-const MAX_FIRST_KB = 1393;
+// 1394: which apps have AI, calls and own keys, asked of the company's object
+// before its owner blocks AI and phone outside the EU (28 Dec 2026, apps.ts
+// appsWithModels, company-do.ts; reading the names is outside-eu-switch.ts,
+// not in this part); measured, 1 KB
+// 1395: that block kept on a background move (outside-eu.ts blockLeft, also used by
+// app-move-job.ts) and an older pause kept on a phone (phone.ts
+// pausedByOldRule), 28 Dec 2026; measured, 1 KB
+const MAX_FIRST_KB = 1395;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed

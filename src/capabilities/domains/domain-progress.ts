@@ -38,7 +38,7 @@ import { mxHosts } from "./domain-dns";
 import { NEW_DOMAIN_QUIET_MS } from "./domain-setup";
 import { endingOf } from "./openprovider";
 import { UNAVAILABLE, mailDomainCap, resendDomainUse } from "../email/mail-domain";
-import { requireDpa } from "../../platform/subprocessors";
+import { requireResend } from "../../platform/dpa-waits";
 
 export type ProgressPath = "bought" | "moved" | "dns" | "subdomain" | "preview" | "platform";
 export type StepState = "done" | "waiting" | "problem";
@@ -547,7 +547,7 @@ export async function mailStartOf(
     .first<{ n: number }>()
     .catch(() => null);
   if ((n?.n ?? 0) >= mailDomainCap(env)) return { kind: "unavailable", why: `This company has ${n!.n} email domains, the most it can have` };
-  const noDpa = await requireDpa(env.DB, o.companyId, "resend").catch(() => null);
+  const noDpa = await requireResend(env.DB, o.companyId).catch(() => null);
   if (noDpa) return { kind: "unavailable", why: noDpa };
   return { kind: "ready" };
 }

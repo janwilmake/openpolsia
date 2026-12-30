@@ -68,6 +68,7 @@
 // (mail-move.ts seedInboundSeen).
 
 import { requireDpaStrict } from "../../platform/subprocessors";
+import { forwardWaits } from "../../platform/customer-data";
 import { withMembers } from "../../platform/members";
 import type { Env, Company } from "../../platform/types";
 import { timingSafeEqual } from "../../platform/encode";
@@ -423,13 +424,16 @@ const mayGoOn = (mail: InboundMail): boolean => {
 export async function forwardable(
   env: Pick<Env, "DB"> & Partial<Pick<Env, "APP_MAIL_OFF">>,
   company: Pick<Company, "id" | "slug">,
-  mail: InboundMail
+  mail: InboundMail,
+  to: "owner" | "rules"
 ): Promise<{ sender: string } | { why: string }> {
   const sender = addressIn(mail.from) || mail.envelopeFrom || "";
   if (!sender) return { why: "no sender" };
   // A company that holds customer data: not out again through Resend without a DPA (subprocessors.ts); it stays in the inbox
   // (a switch that can't be read throws: the inbound mail is tried again, not put in the inbox on a guess)
   if (await requireDpaStrict(env.DB, company.id, "resend")) return { why: "no DPA" };
+  // ... nor before its owner turned forwarding on again (customer-data.ts forwardWaits)
+  if ((await forwardWaits(env.DB, company.id))[to]) return { why: "waits for the owner's yes" };
   if (isAutomatedEmail(mail.headers, mail.envelopeFrom ?? sender, await ownAddresses(env.DB, company), mail.subject)) return { why: "automated" };
   const senderDomain = sender.slice(sender.lastIndexOf("@") + 1);
   const domains = await listMailDomains(env.DB, company.id).catch(() => []);
@@ -473,7 +477,7 @@ export async function forwardInbound(
   dest: string,
   resendEmailId: string
 ): Promise<{ forwarded: true; id: string } | { forwarded: false; why: string }> {
-  const ok = await forwardable(env, company, mail);
+  const ok = await forwardable(env, company, mail, "rules");
   if ("why" in ok) return { forwarded: false, why: ok.why };
   const { sender } = ok;
   if (!(await reserveDailyLimit(env.DB, `mail_forward:${company.id}`, FORWARDS_PER_DAY))) return { forwarded: false, why: "daily limit" };

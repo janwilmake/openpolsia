@@ -134,6 +134,11 @@ async function main() {
     return checkRelease(now, qs, { objects: true, ...(waitMs && { waitMs }) });
   }
   const old = runningVersion(status());
+  try {
+    execFileSync(process.execPath, [join(root, "scripts/deploy-guard.mjs")], { cwd: root, stdio: "inherit" });
+  } catch {
+    throw new Broken("this version may not go live now (scripts/deploy-guard.mjs)");
+  }
   execFileSync(process.execPath, [join(root, "scripts/build-two-files.mjs")], { cwd: root, stdio: ["ignore", "inherit", "inherit"] });
   const uploaded = wrangler("versions", "upload", "--config", "dist/wrangler.json", "--env", "prod", "--message", "check before a deploy");
   const id = /Version ID:\s*([0-9a-f-]{36})/.exec(uploaded)?.[1];

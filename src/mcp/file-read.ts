@@ -119,7 +119,7 @@ async function converted(ctx: ToolContext, key: string, name: string, kind: "con
     keep(key, had.text, had.cut);
     return had;
   }
-  // An image is described by a model: in an EU company, only after the founder's yes (outside-eu.ts)
+  // An image is described by a model: not in an EU company whose owner blocks that (outside-eu.ts)
   const outside = kind === "image" ? await outsideEuRefusal(ctx.db, ctx.companyId, "ai") : null;
   if (outside) return { error: `${outside} Or look at it yourself: ${LINK}.` };
   let file: Blob;

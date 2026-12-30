@@ -31,8 +31,8 @@
 //   (Twilio releases its numbers). A company that left the plan: the same
 //   as an empty wallet; a deleted company: closed at once.
 import { requireDpa, subprocessor } from "../../platform/subprocessors";
-import { outsideEuRefusal, outsideEuState } from "../../platform/outside-eu";
-import type { Env } from "../../platform/types";
+import { noBlockColumn, outsideEuRefusal, outsideEuState } from "../../platform/outside-eu";
+import { escapeHtml, type Env } from "../../platform/types";
 import { getPlan, passesGate } from "../../platform/plan";
 import { CARD_GATE, GATE_GRACE_DAYS } from "../../platform/pricing";
 import { seal, open } from "../../platform/secrets";
@@ -43,13 +43,16 @@ import type { EmailLink } from "../../platform/email-layout";
 import { chargeWallet, companyCap, walletNumbers, MICROS, money } from "../payments/wallet";
 import { rechargeNow, walletCheck } from "../payments/wallet-stripe";
 import { reservePurchase, sendReceipt, settleAgentPurchase } from "../payments/agent-spend";
-import { accountsCreds, mainCreds, twilio, twilioList, TwilioError, TWILIO_HOSTS, type TwilioCreds } from "./twilio";
+import { accountsCreds, mainCreds, noNumbers, twilio, twilioList, TwilioError, TWILIO_HOSTS, type TwilioCreds } from "./twilio";
 import { dropBrowserKey } from "./phone-browser-key";
 import { PHONE_AUTH_NAME, PHONE_KEY_NAME, phoneHookBase, phoneOrigin } from "./phone-keys";
 import type { PhoneAppSettings } from "./phone-settings";
 import { forgetSocialAccountData } from "../social/social-retention";
 import { companyDo } from "../../platform/company-region";
+import { alertOwner } from "../../platform/owner-alert";
 import { textingLine } from "./texting-line";
+import { BUSY, accountPlaces, irelandCreds, wantsIreland, withNumber } from "./phone-region";
+import { NO_US_TEXTS, finishNumberRegions, prepareIreland, setNumberRegion } from "./phone-ireland";
 
 /** Our mark-up on Twilio's prices, in basis points: 1000 = 10% (Jan, 7 Dec
  *  2026: every third-party service resold through the platform carries a
@@ -157,7 +160,7 @@ export const withMarkup = (usd: number): number => (usd * (10_000 + PHONE_MARKUP
 
 export type PhoneEnv = Pick<
   Env,
-  "DB" | "COMPANY_DO" | "BETTER_AUTH_SECRET" | "BETTER_AUTH_URL" | "LOCAL_DEV" | "RESEND_API_KEY" | "ADMIN_EMAILS" | "TWILIO_ACCOUNT_SID" | "TWILIO_API_KEY_SID" | "TWILIO_API_KEY_SECRET" | "TWILIO_AUTH_TOKEN" | "TWILIO_PRIMARY_PROFILE_SID"
+  "DB" | "COMPANY_DO" | "BETTER_AUTH_SECRET" | "BETTER_AUTH_URL" | "LOCAL_DEV" | "RESEND_API_KEY" | "ADMIN_EMAILS" | "TWILIO_ACCOUNT_SID" | "TWILIO_API_KEY_SID" | "TWILIO_API_KEY_SECRET" | "TWILIO_AUTH_TOKEN" | "TWILIO_IE1_AUTH_TOKEN" | "TWILIO_PRIMARY_PROFILE_SID"
 > &
   Partial<Env>;
 
@@ -173,6 +176,8 @@ export interface PhoneAccountRow {
   status: "setup" | "active" | "suspended" | "closed";
   suspend_reason: string | null;
   suspended_at: string | null;
+  /** Paused by the rule before the block, while another reason is in suspend_reason (migration 0218): pausedByOldRule */
+  eu_paused_at?: string | null;
   daily_cap_cents: number;
   warned_at: string | null;
   checked_at: string | null;
@@ -193,6 +198,13 @@ export interface PhoneNumberRow {
   paid_until: string;
   release_after: string | null;
   released_at: string | null;
+  /** Where its calls and texts are handled: null (the US) or Ireland, since
+   *  region_at; region_due: a move not finished (phone-ireland.ts) */
+  voice_region?: "ie1" | null;
+  text_region?: "ie1" | null;
+  region_at?: string | null;
+  region_due?: "ie1" | "us1" | null;
+  text_choice?: "ie1" | "us1" | null;
   created_at: string;
   updated_at: string;
 }
@@ -222,7 +234,9 @@ export async function liveNumbers(db: D1Database, companyId: string): Promise<Ph
   return results ?? [];
 }
 
-/** The subaccount's own credentials (its SID and auth token), or null. */
+/** The subaccount's own credentials (its SID and auth token), or null. The US
+ *  ones: for the account, its numbers, usage and registrations, which all
+ *  regions share, and for WhatsApp. Calls and texts: phone-region.ts too. */
 export async function subCreds(env: PhoneEnv, row: PhoneAccountRow): Promise<TwilioCreds | null> {
   if (!row.account_sid || !row.auth_token_sealed) return null;
   const token = await open(env.BETTER_AUTH_SECRET, row.company_id, PHONE_AUTH_NAME, row.auth_token_sealed);
@@ -283,6 +297,11 @@ async function updateAccount(db: D1Database, row: PhoneAccountRow, sets: Record<
   return r?.company_id ?? null;
 }
 
+/** Paused by the rule before 28 Dec 2026 ("eu", never set anymore), also
+ *  while its wallet or card is what stops it now: only turning phone on again
+ *  starts it (enablePhone), never a top-up, a card or a release. */
+export const pausedByOldRule = (row: PhoneAccountRow | null | undefined): boolean => row?.status === "suspended" && row.suspend_reason !== "admin" && (row.suspend_reason === "eu" || !!row.eu_paused_at);
+
 /** An account's live numbers, wherever it is now */
 const NUMBERS_OF = `company_id = (SELECT company_id FROM phone_account WHERE account_sid = ?) AND released_at IS NULL`;
 
@@ -300,13 +319,16 @@ export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.n
   // A company that holds customer data: Twilio only with a DPA (subprocessors.ts)
   const noDpa = await requireDpa(env.DB, companyId, "twilio");
   if (noDpa) return { ok: false, error: noDpa };
-  // An EU company: Twilio only after the founder's yes (outside-eu.ts)
+  // An EU company whose owner blocks phone (outside-eu.ts)
   const outside = await outsideEuRefusal(env.DB, companyId, "phone");
   if (outside) return { ok: false, error: outside };
   const el = await eligible(env, companyId);
   if (!el.ok) return el;
   let row = await phoneAccount(env.DB, companyId);
-  if (!row || row.status === "setup" || row.status === "closed") {
+  // Paused by the rule before the block: on again by this call only. A short
+  // wallet is said and changes nothing (no countdown to the numbers' release starts)
+  const paused = pausedByOldRule(row);
+  if (!row || paused || row.status === "setup" || row.status === "closed") {
     const have = await availableUsd(env.DB, el.company.user_id);
     if (have < PHONE.minWalletUsd) return { ok: false, error: walletShort(have, PHONE.minWalletUsd) };
   }
@@ -384,6 +406,9 @@ export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.n
       await setDialingPermissions(creds);
       await update(env.DB, companyId, { dialing_set: 1 }, now);
     }
+    // ... and an EU company's account in Ireland, with the same ones (a paused
+    // one's own token is refused: its next number does it, prepareIreland)
+    if (row.status !== "suspended" && (await wantsIreland(env, companyId))) await prepareIreland(env, creds);
     // 3. The apps' restricted key
     if (!row.key_sid) {
       const key = await createAppKey(creds, companyId);
@@ -399,6 +424,12 @@ export async function enablePhone(env: PhoneEnv, companyId: string, now = Date.n
   } catch (e) {
     console.error("phone: setup stopped", companyId, String((e as Error)?.message || e).slice(0, 300));
     return { ok: false, error: `Setting up phone stopped: ${String((e as Error)?.message || e).slice(0, 300)} Try again; it continues where it stopped.` };
+  }
+  if (paused) {
+    // Asked for now: from here as a phone whose block was just lifted
+    await updateAccount(env.DB, row, { suspend_reason: "block", ...(row.eu_paused_at ? { eu_paused_at: null } : {}) }, now);
+    // Another limit (the day's, the month's) is on the row and in the view then
+    if (!(await resumeForEu(env, companyId, now)) && (await phoneAccount(env.DB, companyId))?.suspend_reason === "block") return { ok: false, error: "Phone didn't start yet: Twilio didn't answer. It's tried again within 15 minutes." };
   }
   return { ok: true, row: (await phoneAccount(env.DB, companyId))! };
 }
@@ -525,15 +556,16 @@ export async function rotateAppKey(env: PhoneEnv, companyId: string, now = Date.
     await notifyPhoneChanged(env, at);
     await twilio(creds, "DELETE", `${TWILIO_HOSTS.iam}/Keys/${row.key_sid}`).catch((e) => console.error("phone: old key not deleted", String(e).slice(0, 200)));
     // Calls in the browser: their tokens end too
-    if (!(await dropBrowserKey(env, creds))) return { ok: false, error: "The apps have a new phone key, but the key for calls in the browser couldn't be ended: pages that are open on /call may still call. Rotate again in a minute." };
+    const ie = await irelandCreds(env, creds.user).catch(() => undefined);
+    if (![await dropBrowserKey(env, creds), ie === null || (!!ie && (await dropBrowserKey(env, ie)))].every(Boolean)) return { ok: false, error: "The apps have a new phone key, but the key for calls in the browser couldn't be ended: pages that are open on /call may still call. Rotate again in a minute." };
   } catch (e) {
     return { ok: false, error: String((e as Error)?.message || e).slice(0, 300) };
   }
   return { ok: true };
 }
 
-/** The switch "This company holds customer data" was turned on
- *  (customer-data.ts) and Twilio has no DPA with us yet: the apps' key is
+/** The switch "Only use providers with a data processing agreement" was turned on
+ *  (customer-data.ts) while Twilio has no DPA with us: the apps' key is
  *  replaced at Twilio, so one an app kept (a warm sandbox, its own storage)
  *  stops working; the new one reaches no app while the switch is on
  *  (apps.ts phoneKey). No phone, or no key: nothing to do. */
@@ -623,46 +655,76 @@ export async function emailOwner(env: PhoneEnv, row: Pick<PhoneAccountRow, "user
 /** Suspend the subaccount (calls and texts stop at once; calls in
  *  progress are ended), and tell the founder. A stop for the wallet or the
  *  plan starts the grace period: the numbers are released after it. */
-export async function suspendPhone(env: PhoneEnv, companyId: string, reason: "cap" | "month" | "eu" | "wallet" | "plan" | "admin", now = Date.now()): Promise<boolean> {
+export async function suspendPhone(env: PhoneEnv, companyId: string, reason: "cap" | "month" | "block" | "wallet" | "plan" | "admin", now = Date.now()): Promise<boolean> {
   const main = mainCreds(env);
   const row = await phoneAccount(env.DB, companyId);
   if (!main || !row?.account_sid || row.status === "closed") return false;
   // A setup not finished (enablePhone): not stopped for the EU switch, so
-  // the yes can't make it active without the rest of the setup
-  if (reason === "eu" && row.status === "setup") return false;
-  // A stronger reason replaces a weaker one (cap < month < eu < wallet < plan < admin).
-  // eu: an EU company without the founder's yes to services outside the EU
-  // (outside-eu.ts): back once they allow it (checkAccount, resumeForEu).
-  // Any other reason replaces eu, as a first stop (its grace from now):
+  // lifting it can't make it active without the rest of the setup
+  if (reason === "block" && row.status === "setup") return false;
+  // A stronger reason replaces a weaker one (cap < month < block < wallet < plan < admin).
+  // block: an EU company whose owner blocks AI and phone outside the EU
+  // (outside-eu.ts): back once they lift the block (checkAccount, resumeForEu).
+  // eu: paused by the rule before 28 Dec 2026, never set anymore: only turning
+  // phone on again ends it (enablePhone), so that release starts no phone by
+  // itself. Another reason keeps it next to it (eu_paused_at, pausedByOldRule).
+  // Any other reason replaces these two, as a first stop (its grace from now):
   // every way back checks the switch again before it resumes
-  const rank = { cap: 1, month: 2, eu: 3, wallet: 4, plan: 5, admin: 6 } as Record<string, number>;
-  const wasEu = row.status === "suspended" && row.suspend_reason === "eu";
+  const rank = { cap: 1, month: 2, eu: 3, block: 3, wallet: 4, plan: 5, admin: 6 } as Record<string, number>;
+  const wasEu = row.status === "suspended" && (row.suspend_reason === "eu" || row.suspend_reason === "block");
   if (row.status === "suspended" && !wasEu && (rank[row.suspend_reason || ""] || 0) >= rank[reason]) return false;
-  if (wasEu && reason === "eu") return false;
-  // Calls still running go on after a suspension: end them first (and
-  // once more after, for any that started in between)
-  const creds = await subCreds(env, row);
-  if (creds) await endCalls(creds, row.account_sid, undefined, accountsCreds(env) || main);
-  try {
-    await twilio(accountsCreds(env) || main, "POST", `${acct(row.account_sid)}.json`, { Status: "suspended" });
-  } catch (e) {
-    console.error("phone: suspend failed", companyId, String(e).slice(0, 200));
-    return false;
-  }
-  if (creds) await endCalls(creds, row.account_sid, undefined, accountsCreds(env) || main);
+  if (wasEu && reason === "block") return false;
   const firstStop = row.status !== "suspended" || wasEu;
-  const at = (await updateAccount(env.DB, row, { status: "suspended", suspend_reason: reason, suspended_at: firstStop ? nowIso(now) : row.suspended_at }, now)) ?? companyId;
-  if (reason === "wallet" || reason === "plan") {
-    await env.DB.prepare(`UPDATE phone_number SET release_after = COALESCE(release_after, ?), updated_at = ? WHERE ${NUMBERS_OF}`)
-      .bind(nowIso(now + PHONE.graceDays * DAY_MS), nowIso(now), row.account_sid)
-      .run();
+  const old = pausedByOldRule(row) && reason !== "admin";
+  const record = async (): Promise<string> => {
+    // (Its own write: before migration 0218 the stop itself still counts)
+    if (old && !row.eu_paused_at) {
+      await updateAccount(env.DB, row, { eu_paused_at: nowIso(now) }, now).catch((e) => {
+        if (!noBlockColumn(e)) throw e;
+      });
+    }
+    const at = (await updateAccount(env.DB, row, { status: "suspended", suspend_reason: reason, suspended_at: firstStop ? nowIso(now) : row.suspended_at }, now)) ?? companyId;
+    if (reason === "wallet" || reason === "plan") {
+      await env.DB.prepare(`UPDATE phone_number SET release_after = COALESCE(release_after, ?), updated_at = ? WHERE ${NUMBERS_OF}`)
+        .bind(nowIso(now + PHONE.graceDays * DAY_MS), nowIso(now), row.account_sid)
+        .run();
+    }
+    return at;
+  };
+  let at: string;
+  if (await inIreland(env, row.account_sid)) {
+    // Our record first: from then on its apps' requests are refused
+    // (phoneApi) and its calls hung up (phone-hook.ts), so nothing new begins
+    // while its calls are ended, and none needs ending once Twilio refuses its
+    // own token. What Twilio doesn't do now, the next check does (settlePhones)
+    at = await record();
+    await settleStatus(env, row, now).catch((e) => console.error("phone: suspend failed", companyId, noNumbers(e)));
+    if (row.status === "suspended") await endCalls(env, row); // paused already: one that came through before
+  } else {
+    // Calls still running go on after a suspension: end them first (and
+    // once more after, for any that started in between)
+    const creds = await subCreds(env, row);
+    if (creds) await endCalls(env, row);
+    try {
+      await twilio(accountsCreds(env) || main, "POST", `${acct(row.account_sid)}.json`, { Status: "suspended" });
+    } catch (e) {
+      console.error("phone: suspend failed", companyId, String(e).slice(0, 200));
+      return false;
+    }
+    if (creds) await endCalls(env, row);
+    at = await record();
   }
   const releaseDay = dayOf(now + PHONE.graceDays * DAY_MS);
   const lines =
-    reason === "eu"
+    old && (reason === "wallet" || reason === "plan")
       ? [
-          "Calls and texts of your company's phone stopped: the company keeps its data in the EU, and phone goes through Twilio, in the US. Services outside the EU are off for it.",
-          "They start again within 15 minutes once you allow services outside the EU on the company's page (Services outside the EU: Allow). The numbers stay, and their monthly fees go on."
+          `Your company's phone is off already, since an earlier setting. Its numbers still cost a monthly fee, and ${reason === "wallet" ? "your usage wallet is empty" : "there is no saved card with a monthly top-up or auto-recharge anymore"}.`,
+          `${reason === "wallet" ? "Add credit (ask your AI for a top-up link, or turn on auto-recharge)" : "Add one on the billing page"} to keep the numbers: else they are released on ${releaseDay} and can't be got back. This doesn't start the phone: for that, ask your AI to turn it on (setupPhone on).`
+        ]
+    : reason === "block"
+      ? [
+          "Calls, texts and WhatsApp of your company's phone stopped: AI and phone services outside the EU are blocked for it.",
+          "They start again within 15 minutes once you turn the block off on the company's page (Stricter privacy). The numbers stay, and their monthly fees go on."
         ]
       : reason === "cap"
       ? [`Calls and texts of your company's phone stopped for today: it reached its daily spend cap (${money(row.daily_cap_cents / 100)}). They start again tomorrow (UTC) by themselves.`, "To change the cap, ask your AI (setupPhone cap)."]
@@ -684,37 +746,164 @@ export async function suspendPhone(env: PhoneEnv, companyId: string, reason: "ca
   return true;
 }
 
-/** The calls of an account that are ringing or running (every page). */
+/** Ireland hanging must not hold up the other accounts' limits (20 seconds a request) */
+const IE_TIMEOUT_MS = 8_000;
+const patience = (c: TwilioCreds) => (c.region ? { timeoutMs: IE_TIMEOUT_MS } : {});
+
+/** The calls of an account that are ringing or running (every page), in the
+ *  region of the credentials. */
 async function runningCalls(creds: TwilioCreds, accountSid: string): Promise<any[]> {
   const out: any[] = [];
   for (const status of ["in-progress", "ringing", "queued"]) {
-    out.push(...(await twilioList(creds, `${acct(accountSid)}/Calls.json`, "calls", { Status: status, PageSize: 1000 }, 5000)));
+    out.push(...(await twilioList(creds, `${acct(accountSid)}/Calls.json`, "calls", { Status: status, PageSize: 1000 }, 5000, patience(creds))));
   }
   return out;
 }
 
-/** End every call of an account that is ringing or running (or those
- *  `only` picks). A suspended subaccount may refuse its own credentials:
- *  then our main key. */
-async function endCalls(creds: TwilioCreds, accountSid: string, only?: (c: any) => boolean, main?: TwilioCreds | null): Promise<number> {
-  for (const who of main ? [creds, main] : [creds]) {
-    let calls: any[];
+// ---------- Paused or active: our record and Twilio's (accounts in Ireland) ----------
+
+/** Can the account have calls in Ireland. Not known: yes */
+export const inIreland = (env: PhoneEnv, accountSid: string | null): Promise<boolean> => irelandCreds(env, accountSid).then((c) => !!c, () => true);
+
+/** Noted before Twilio's status is changed: until it is known to be what our
+ *  record says, the 15-minute check looks at it (settlePhones) */
+export const noteStatus = (env: PhoneEnv, accountSid: string, now: number) =>
+  env.DB.prepare(`UPDATE phone_region SET status_at = ? WHERE account_sid = ?`).bind(nowIso(now), accountSid).run();
+
+/** Twilio's status made what our record says, both read again until they
+ *  agree: so a lost answer, or a pause and a resume at once, end well. Before
+ *  a pause its calls are ended until none is found, and once more after it.
+ *  Throws when they still differ. */
+export async function settleStatus(env: PhoneEnv, row: PhoneAccountRow, now = Date.now()): Promise<void> {
+  const [creds, url] = [(accountsCreds(env) || mainCreds(env))!, `${acct(row.account_sid!)}.json`];
+  let done: string | null = null; // what Twilio took last
+  let why: unknown = null;
+  for (let i = 0; i < 3; i++) {
+    const ours = (await phoneAccountBySid(env.DB, row.account_sid!))?.status;
+    if (ours !== "active" && ours !== "suspended") return;
+    const is = await twilio(creds, "GET", url, {}, { timeoutMs: IE_TIMEOUT_MS }).then((a) => a?.status, () => done);
+    if (is === ours || is === "closed") return;
+    await noteStatus(env, row.account_sid!, now).catch(() => {}); // (a pause doesn't wait for it)
+    if (ours === "suspended") for (let j = 0; j < 3 && (await endCalls(env, row)); j++);
     try {
-      calls = await runningCalls(who, accountSid);
-    } catch {
-      continue;
+      await twilio(creds, "POST", url, { Status: ours });
+      done = ours;
+    } catch (e) {
+      why = e;
+      done = null;
     }
-    let n = 0;
-    for (const c of calls) {
-      if (!c?.sid || (only && !only(c))) continue;
-      const end = (k: TwilioCreds) => twilio(k, "POST", `${acct(accountSid)}/Calls/${c.sid}.json`, { Status: "completed" });
-      await end(who)
-        .catch((e) => (main && who !== main ? end(main) : Promise.reject(e)))
-        .then(() => n++, () => {});
-    }
-    return n;
+    if (ours === "suspended") await endCalls(env, row);
   }
-  return 0;
+  const last = (await phoneAccountBySid(env.DB, row.account_sid!))?.status;
+  if (done !== last) throw why ?? new Error("Twilio's status isn't what our record says");
+}
+
+const WOKEN = "|woken";
+/** An account that is active here and that we were changing: paused at Twilio,
+ *  it is made active, once. Noted before it is asked, so never twice */
+async function wakeOnce(env: PhoneEnv, row: PhoneAccountRow & { status_at: string | null }, now: number): Promise<void> {
+  const [creds, url] = [(accountsCreds(env) || mainCreds(env))!, `${acct(row.account_sid!)}.json`];
+  if ((await twilio(creds, "GET", url, {}, { timeoutMs: IE_TIMEOUT_MS }))?.status !== "suspended") return;
+  if (row.status_at!.endsWith(WOKEN)) {
+    await alertOwner(env, `phone_left_paused:${row.account_sid}`, "Phone: paused at Twilio, active here", `<p>Company ${escapeHtml(row.company_id)}: its phone is active in our record and paused at Twilio, also after we made it active once. We leave it paused. If it should run, make it active in Twilio's console; if not, nothing is needed.</p>`, 0);
+    return;
+  }
+  // (paused here, or changed, since the list was read: not now)
+  const mine = await env.DB.prepare(`UPDATE phone_region SET status_at = ?1 WHERE account_sid = ?2 AND status_at = ?3 AND EXISTS (SELECT 1 FROM phone_account a WHERE a.account_sid = ?2 AND a.status = 'active')`)
+    .bind(nowIso(now) + WOKEN, row.account_sid, row.status_at)
+    .run();
+  if (!mine.meta.changes) return;
+  // No answer: the next check sees what it did, and doesn't ask again
+  await twilio(creds, "POST", url, { Status: "active" }).catch((e) => console.error("phone: not made active", row.company_id, noNumbers(e)));
+  // Paused here meanwhile: paused there too
+  if ((await phoneAccountBySid(env.DB, row.account_sid!))?.status === "suspended") await settleStatus(env, row, now);
+}
+
+/** Every 15 minutes: the paused accounts, and those whose status we were
+ *  changing. Not one changed in the last 3 minutes: a move of a paused
+ *  phone's number may be at work. An active account that Twilio has paused is
+ *  made active once at most, and only after a change of ours: it can also be
+ *  someone in Twilio's console. Paused again: it stays so, and we hear it. */
+async function settlePhones(env: PhoneEnv, now: number): Promise<void> {
+  const { results } = await env.DB.prepare(
+    `SELECT ${ACCOUNT_COLS}, r.status_at FROM phone_account a JOIN phone_region r ON r.account_sid = a.account_sid
+      WHERE (a.status = 'suspended' OR (a.status = 'active' AND r.status_at IS NOT NULL)) AND (r.status_at IS NULL OR r.status_at <= ?) ORDER BY r.status_at IS NULL, r.status_at LIMIT ?`
+  )
+    .bind(nowIso(now - 3 * 60_000), PHONE.checksPerTick)
+    .all<PhoneAccountRow & { status_at: string | null }>()
+    .catch((e) => {
+      // Before migration 0219
+      if (/no such (table|column)/i.test(String((e as Error)?.message ?? e))) return { results: [] };
+      throw e;
+    });
+  const list = results ?? [];
+  for (let i = 0; i < list.length; i += 10) {
+    await Promise.all(
+      list.slice(i, i + 10).map(async (row) => {
+        try {
+          await (row.status === "active" ? wakeOnce(env, row, now) : settleStatus(env, row, now));
+          // (one changed just now is looked at once more, the next time)
+          await env.DB.prepare(`UPDATE phone_region SET status_at = NULL WHERE account_sid = ? AND status_at < ?`).bind(row.account_sid, nowIso(now)).run();
+        } catch (e) {
+          console.error("phone: status not settled", row.company_id, noNumbers(e));
+          const want = row.status === "suspended" ? "paused" : "active";
+          await alertOwner(env, `phone_status:${row.account_sid}`, `Phone: an account isn't ${want} at Twilio`, `<p>Company ${escapeHtml(row.company_id)}: its phone is ${want} in our record, and Twilio doesn't follow (${escapeHtml(noNumbers(e))}). Tried again every 15 minutes; if this goes on, set it in Twilio's console.</p>`);
+        }
+      })
+    );
+  }
+}
+
+/** ... in every region it can have calls in, each with who may end it there.
+ *  A region that shows none to anyone is said, in Ireland also to us: calls
+ *  that aren't seen can't be stopped by the limits. */
+async function allRunningCalls(env: PhoneEnv, row: PhoneAccountRow): Promise<{ calls: { call: any; region: string; who: TwilioCreds[] }[]; unseen: boolean }> {
+  let unseen = false;
+  const places = await accountPlaces(env, row, await subCreds(env, row), accountsCreds(env));
+  const seen = await Promise.all(
+    places.map(async ({ region, who }) => {
+      let why = "no credentials";
+      for (const [i, c] of who.entries()) {
+        try {
+          return (await runningCalls(c, row.account_sid!)).map((call) => ({ call, region, who: who.slice(i) }));
+        } catch (e) {
+          why = noNumbers(e);
+          // It hangs: it would for the next credentials too
+          if (region === "ie1" && e instanceof TwilioError && e.status === 0) break;
+        }
+      }
+      console.error("phone: running calls not seen", row.company_id, region, why);
+      if (region === "ie1") unseen = true;
+      if (region === "ie1") await alertOwner(env, `phone_calls_unseen:${row.company_id}`, "Phone: running calls in Ireland can't be read", `<p>Company ${escapeHtml(row.company_id)}: Twilio didn't list its running calls in Ireland (${escapeHtml(why)}). Until it does, a long or dear call there isn't ended by us; its cost still counts once it ends.</p>`);
+      return [];
+    })
+  );
+  return { calls: seen.flat(), unseen };
+}
+
+/** End every call of an account that is ringing or running (or those
+ *  `only` picks), in every region. How many there were; null: Ireland's
+ *  couldn't be seen, or one there didn't end (we are told of both). */
+export async function endCalls(env: PhoneEnv, row: PhoneAccountRow, only?: (c: any) => boolean): Promise<number | null> {
+  const { calls, unseen } = await allRunningCalls(env, row);
+  let n = 0;
+  let stuck = "";
+  for (const { call, region, who } of calls) {
+    if (!call?.sid || (only && !only(call))) continue;
+    n++;
+    let why = "";
+    for (const c of who) {
+      // (gone or over meanwhile is ended too: 404, 21220)
+      why = await twilio(c, "POST", `${acct(row.account_sid!)}/Calls/${call.sid}.json`, { Status: "completed" }, patience(c)).then(
+        () => "",
+        (e) => (e instanceof TwilioError && (e.status === 404 || e.code === 21220) ? "" : noNumbers(e))
+      );
+      if (!why) break;
+    }
+    if (why && region === "ie1") stuck = why;
+  }
+  if (stuck) await alertOwner(env, `phone_calls_stuck:${row.company_id}`, "Phone: a running call in Ireland doesn't end", `<p>Company ${escapeHtml(row.company_id)}: Twilio doesn't end a call that a limit or a stop ends (${escapeHtml(stuck)}). End it in Twilio's console (region Ireland).</p>`);
+  return unseen || stuck ? null : n;
 }
 
 /** The subaccount active again; numbers no longer up for release. */
@@ -728,7 +917,7 @@ export async function resumePhone(env: PhoneEnv, companyId: string, now = Date.n
     console.error("phone: resume failed", companyId, String(e).slice(0, 200));
     return false;
   }
-  await updateAccount(env.DB, row, { status: "active", suspend_reason: null, suspended_at: null }, now);
+  await updateAccount(env.DB, row, { status: "active", suspend_reason: null, suspended_at: null, ...(row.eu_paused_at ? { eu_paused_at: null } : {}) }, now);
   await env.DB.prepare(`UPDATE phone_number SET release_after = NULL, updated_at = ? WHERE ${NUMBERS_OF}`).bind(nowIso(now), row.account_sid).run();
   return true;
 }
@@ -772,6 +961,7 @@ export async function closePhone(env: PhoneEnv, companyId: string, why: string, 
     // seconds first. Usage Twilio records after the close is not charged
     // (at most part of a day, within the daily cap)
     if (row.status === "suspended") {
+      if (await inIreland(env, row.account_sid)) await noteStatus(env, row.account_sid, now).catch(() => {});
       await twilio(accountsCreds(env) || main, "POST", `${acct(row.account_sid)}.json`, { Status: "active" }).catch((e) =>
         console.error("phone: not made active to close", companyId, String((e as Error)?.message || e).slice(0, 200))
       );
@@ -780,7 +970,7 @@ export async function closePhone(env: PhoneEnv, companyId: string, why: string, 
     if (creds) {
       // Its WhatsApp sender off at Twilio and Meta first (the number goes)
       await dropWhatsAppSender(env, row.company_id, creds);
-      await endCalls(creds, row.account_sid, undefined, accountsCreds(env) || main);
+      await endCalls(env, row);
       try {
         for (let i = PHONE.meterDays; i >= 0; i--) await chargeDay(env, row, creds, dayOf(now - i * DAY_MS), now);
         await chargeLate(env, row, creds, now);
@@ -789,6 +979,8 @@ export async function closePhone(env: PhoneEnv, companyId: string, why: string, 
       }
     }
     if (creds) await dropBrowserKey(env, creds);
+    const ie = await irelandCreds(env, row.account_sid).catch(() => null);
+    if (ie) await dropBrowserKey(env, ie);
     try {
       await twilio(accountsCreds(env) || main, "POST", `${acct(row.account_sid)}.json`, { Status: "closed" });
     } catch (e) {
@@ -808,7 +1000,9 @@ export async function closePhone(env: PhoneEnv, companyId: string, why: string, 
     env.DB.prepare(`DELETE FROM whatsapp_window WHERE company_id = ?`).bind(at)
   ]).catch(() => {});
   // What signed for calls in the browser went with the account (phone-browser-key.ts)
-  if (row.account_sid) await env.DB.prepare(`DELETE FROM phone_browser WHERE account_sid = ?`).bind(row.account_sid).run().catch(() => {});
+  if (row.account_sid) await env.DB.prepare(`DELETE FROM phone_browser WHERE account_sid IN (?1, ?1 || ':ie1')`).bind(row.account_sid).run().catch(() => {});
+  // ... and its token in Ireland (phone-region.ts)
+  if (row.account_sid) await env.DB.prepare(`DELETE FROM phone_region WHERE account_sid = ?`).bind(row.account_sid).run().catch(() => {});
   // Its registration for US texting went with the account, and the founder's facts with it (texting.ts)
   await env.DB.prepare(`DELETE FROM phone_texting WHERE company_id = ?`).bind(at).run().catch(() => {});
   // ... and its WhatsApp messages leave the social inbox within 24 hours (social-retention.ts)
@@ -842,7 +1036,7 @@ export async function activeAccount(env: PhoneEnv, companyId: string): Promise<{
   const row = await phoneAccount(env.DB, companyId);
   if (!row || row.status === "setup") return { error: 'Phone isn\'t on for this company yet: setupPhone on turns it on.' };
   if (row.status === "closed") return { error: "Phone was closed for this company." };
-  if (row.status === "suspended") return { error: `Phone is paused (${row.suspend_reason === "cap" ? "today's spend cap reached" : row.suspend_reason === "wallet" ? "the wallet is empty" : row.suspend_reason === "plan" ? "the owner has no saved card with a monthly top-up or auto-recharge" : row.suspend_reason === "eu" ? "an EU company: services outside the EU are off until the founder allows them" : "by support"}).` };
+  if (row.status === "suspended") return { error: `Phone is paused (${pausedByOldRule(row) ? "by an earlier setting; setupPhone on starts it again" : row.suspend_reason === "cap" ? "today's spend cap reached" : row.suspend_reason === "wallet" ? "the wallet is empty" : row.suspend_reason === "plan" ? "the owner has no saved card with a monthly top-up or auto-recharge" : row.suspend_reason === "block" ? "the owner of this EU company blocks phone services outside the EU; only they turn that off, on the company's page" : "by support"}).` };
   const creds = await subCreds(env, row);
   if (!creds) return { error: "Phone's credentials couldn't be read: turn it on again (it continues the setup)." };
   return { row, creds };
@@ -941,7 +1135,7 @@ export async function buyNumber(
 ): Promise<{ ok: true; number: PhoneNumberRow } | { ok: false; error: string }> {
   const noDpa = await requireDpa(env.DB, companyId, "twilio");
   if (noDpa) return { ok: false, error: noDpa };
-  // An EU company: Twilio only after the founder's yes (outside-eu.ts)
+  // An EU company whose owner blocks phone (outside-eu.ts)
   const outside = await outsideEuRefusal(env.DB, companyId, "phone");
   if (outside) return { ok: false, error: outside };
   const a = await activeAccount(env, companyId);
@@ -953,6 +1147,12 @@ export async function buyNumber(
   const bundleSid = o.bundleSid ? String(o.bundleSid) : undefined;
   if (addressSid && !/^AD[0-9a-f]{32}$/.test(addressSid)) return { ok: false, error: "addressSid: AD..." };
   if (bundleSid && !/^BU[0-9a-f]{32}$/.test(bundleSid)) return { ok: false, error: "bundleSid: BU..." };
+  // Asked before anything is paid: an EU company's number belongs in Ireland
+  // (and that its columns are there: the purchase notes it in one)
+  const ireland = await wantsIreland(env, companyId)
+    .then(async (yes) => yes && (await env.DB.prepare(`SELECT COUNT(region_due) AS n FROM phone_number WHERE company_id = ?`).bind(companyId).first(), true))
+    .catch(() => null);
+  if (ireland === null) return { ok: false, error: "This company's settings couldn't be read just now. Nothing was bought. Try again in a minute." };
   const have = await liveNumbers(env.DB, companyId);
   if (have.length >= PHONE.maxNumbers) return { ok: false, error: `A company has at most ${PHONE.maxNumbers} numbers. Release one first.` };
   if (have.some((n) => n.number === number)) return { ok: false, error: `${number} is already the company's.` };
@@ -1040,8 +1240,8 @@ export async function buyNumber(
   // Where its account is now: that may have moved to another company
   // meanwhile (phone-move.ts), or be closed (the number went with it)
   const saved = await env.DB.prepare(
-    `INSERT INTO phone_number (sid, company_id, number, country, type, app, monthly_micros, paid_until, created_at, updated_at, released_at)
-     SELECT ?1, a.company_id, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, CASE a.status WHEN 'closed' THEN ?9 END FROM phone_account a WHERE a.account_sid = ?2 RETURNING *`
+    `INSERT INTO phone_number (sid, company_id, number, country, type, app, monthly_micros, paid_until, created_at, updated_at, released_at${ireland ? ", region_due" : ""})
+     SELECT ?1, a.company_id, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, CASE a.status WHEN 'closed' THEN ?9 END${ireland ? ", 'ie1'" : ""} FROM phone_account a WHERE a.account_sid = ?2 RETURNING *`
   )
     .bind(bought.sid, a.creds.user, number, country, type, o.app || null, price, nowIso(paidUntil), nowIso(now))
     .first<PhoneNumberRow>();
@@ -1051,6 +1251,11 @@ export async function buyNumber(
     // Its addresses say the old company (they work: phone-hook.ts finds the account by its SID)
     const set = await assignNumber(env, saved.company_id, { number, app: o.app || null, routes: o.routes || null }, now);
     if (!set.ok) console.error("phone: a bought number's addresses not set after a move", set.error.slice(0, 200));
+  }
+  if (ireland) {
+    // (noted with it: what doesn't work now is tried again every 15 minutes)
+    const r = await setNumberRegion(env, saved.company_id, number, "ie1", { now });
+    if (!r.ok) console.error("phone: a new number isn't in Ireland yet", saved.company_id, noNumbers(r.error));
   }
   return { ok: true, number: saved };
 }
@@ -1088,7 +1293,15 @@ export async function assignNumber(env: PhoneEnv, companyId: string, o: { number
   if (!row) return { ok: false as const, error: "Not one of the company's numbers (phoneStatus lists them)." };
   if (o.app && !o.routes) return { ok: false as const, error: `The live version of ${o.app} doesn't ask for "phone" (openpolsia.json).` };
   try {
-    await twilio(a.creds, "POST", `${acct(a.creds.user)}/IncomingPhoneNumbers/${row.sid}.json`, { FriendlyName: o.app ? `app ${o.app}` : "unassigned", ...(await numberUrls(env, companyId, o.app || null, o.routes || null)) });
+    // In Ireland a number has addresses of its own: those first when it is
+    // there, and the US ones too, so the way back is always ready
+    const done = await withNumber(env, row.sid, async (n) => {
+      const ie = n?.voice_region || n?.text_region || n?.region_due ? await irelandCreds(env, a.creds.user) : null;
+      const to = { FriendlyName: o.app ? `app ${o.app}` : "unassigned", ...(await numberUrls(env, companyId, o.app || null, o.routes || null)) };
+      for (const c of ie ? [ie, a.creds] : [a.creds]) await twilio(c, "POST", `${acct(c.user)}/IncomingPhoneNumbers/${row.sid}.json`, to);
+      return true;
+    });
+    if (!done) return { ok: false as const, error: BUSY };
   } catch (e) {
     return { ok: false as const, error: String((e as Error).message).slice(0, 300) };
   }
@@ -1315,6 +1528,10 @@ export async function phoneTick(env: PhoneEnv, now = Date.now()): Promise<void> 
       )
     );
   }
+  // 3. In Ireland: paused at Twilio what is paused here
+  await settlePhones(env, now).catch((e) => console.error("phone: statuses not settled", noNumbers(e)));
+  // 4. Numbers on their way to another region: last, so nothing here holds up a limit
+  await finishNumberRegions(env, now).catch((e) => console.error("phone: unfinished moves not done", noNumbers(e)));
 }
 
 /** A number's month is up: charge the next (prepaid), or stop the account. */
@@ -1357,7 +1574,7 @@ async function checkAccount(env: PhoneEnv, row: PhoneAccountRow, now: number): P
   }
   const el = await eligible(env, row.company_id);
   if (!el.ok) {
-    if (row.status === "active" || row.suspend_reason === "cap" || row.suspend_reason === "eu") await suspendPhone(env, row.company_id, "plan", now);
+    if (row.status === "active" || row.suspend_reason === "cap" || row.suspend_reason === "eu" || row.suspend_reason === "block") await suspendPhone(env, row.company_id, "plan", now);
     return;
   }
   // The owner who pays, kept here too (a deleted company's last charge)
@@ -1365,14 +1582,14 @@ async function checkAccount(env: PhoneEnv, row: PhoneAccountRow, now: number): P
   const available = await availableUsd(env.DB, row.user_id);
   const creds = await subCreds(env, row);
   const monthCap = await companyCap(env.DB, row.company_id);
-  // An EU company (outside-eu.ts): phone only after the founder's yes. null:
-  // not read now (nothing is changed on a guess)
+  // An EU company whose owner blocks phone (outside-eu.ts). null: not read
+  // now (nothing is changed on a guess)
   const eu = await outsideEuState(env.DB, row.company_id).catch(() => null);
-  const euOff = !!eu && !eu.on;
+  const euOff = !!eu?.blocked;
   if (row.status === "active") {
-    // On from before (phone turned on before this check, a move, or the yes taken back): stopped
+    // Still on (suspending it failed when the block was turned on, or it moved here): stopped
     if (euOff) {
-      await suspendPhone(env, row.company_id, "eu", now);
+      await suspendPhone(env, row.company_id, "block", now);
       return;
     }
     if (!creds) return;
@@ -1382,7 +1599,7 @@ async function checkAccount(env: PhoneEnv, row: PhoneAccountRow, now: number): P
     // legs past the concurrent limit, and the newest legs whose estimate
     // would pass today's cap. Estimates never stop the line (a stranger
     // calling in can't); only rated spend does
-    const running = await runningCalls(creds, row.account_sid!).catch(() => [] as any[]);
+    const running = (await allRunningCalls(env, row)).calls.map((c) => c.call);
     const minutes = (c: any) => {
       const t = Date.parse(String(c?.start_time || c?.date_created || ""));
       return Number.isFinite(t) ? Math.max(0, (now - t) / 60_000) : 0;
@@ -1403,7 +1620,7 @@ async function checkAccount(env: PhoneEnv, row: PhoneAccountRow, now: number): P
         inFlight += cost;
       }
     }
-    if (end.size) await endCalls(creds, row.account_sid!, (c) => end.has(c.sid), accountsCreds(env));
+    if (end.size) await endCalls(env, row, (c) => end.has(c.sid));
     const spent = today.usd + inFlight;
     if (rated * 100 >= row.daily_cap_cents) {
       await suspendPhone(env, row.company_id, "cap", now);
@@ -1420,12 +1637,15 @@ async function checkAccount(env: PhoneEnv, row: PhoneAccountRow, now: number): P
   }
   // Suspended: back when the reason is gone
   if (row.suspend_reason === "admin") return;
-  // An EU company without the founder's yes (outside-eu.ts), or not read:
-  // stays; with it: back after the same checks as the yes itself
-  if (row.suspend_reason === "eu") {
-    if (eu?.on) await resumeForEu(env, row.company_id, now);
+  // An EU company that blocks phone (outside-eu.ts), or not read: stays; the
+  // block lifted: back after the same checks as lifting it does
+  if (row.suspend_reason === "block") {
+    if (eu && !eu.blocked) await resumeForEu(env, row.company_id, now);
     return;
   }
+  // Paused by the rule from before: until someone turns phone on (enablePhone)
+  if (row.suspend_reason === "eu") return;
+  const old = pausedByOldRule(row);
   if (available < PHONE.minWalletUsd) return;
   if (row.suspend_reason === "cap" && row.suspended_at && dayOf(Date.parse(row.suspended_at)) === dayOf(now)) return;
   if (row.suspend_reason === "month" && (await monthCharged(env.DB, row.company_id, now)) / MICROS >= monthCap) return;
@@ -1433,36 +1653,39 @@ async function checkAccount(env: PhoneEnv, row: PhoneAccountRow, now: number): P
   const unpaid = (await liveNumbers(env.DB, row.company_id)).filter((n) => Date.parse(n.paid_until) <= now);
   for (const n of unpaid) await renewNumber(env, n, now);
   if ((await liveNumbers(env.DB, row.company_id)).some((n) => Date.parse(n.paid_until) <= now)) return;
-  // Paid again, but an EU company without the yes: suspended for that instead (no grace runs)
-  if (!eu) return;
-  if (euOff) {
-    await updateAccount(env.DB, row, { suspend_reason: "eu" }, now);
+  // Paid again, but paused by the rule from before: back to that, whatever the
+  // block says. Or an EU company that blocks phone: suspended for that instead.
+  // (No grace runs for either)
+  if (!old && !eu) return;
+  if (old || euOff) {
+    await updateAccount(env.DB, row, old ? { suspend_reason: "eu", eu_paused_at: null } : { suspend_reason: "block" }, now);
     await env.DB.prepare(`UPDATE phone_number SET release_after = NULL, updated_at = ? WHERE ${NUMBERS_OF}`).bind(nowIso(now), row.account_sid).run();
     return;
   }
   await resumePhone(env, row.company_id, now);
 }
 
-/** The founder allowed services outside the EU (outside-eu-page.ts): a phone
- *  suspended for it runs again at once (else the next check within 15 minutes). */
+/** The owner lifted the block of phone outside the EU (outside-eu-switch.ts):
+ *  a phone suspended for it runs again at once (else the next check within 15
+ *  minutes); also one paused by the rule before it that is turned on again (enablePhone). */
 export async function resumeForEu(env: PhoneEnv, companyId: string, now = Date.now()): Promise<boolean> {
   const row = await phoneAccount(env.DB, companyId);
   const main = mainCreds(env);
-  if (!main || row?.status !== "suspended" || row.suspend_reason !== "eu" || !row.account_sid) return false;
+  if (!main || row?.status !== "suspended" || row.suspend_reason !== "block" || !row.account_sid) return false;
   // While stopped for the EU the other checks didn't run: each first, as
   // checkAccount does. One that fails stops it for that instead
   if (!(await eligible(env, companyId)).ok) return suspendPhone(env, companyId, "plan", now).then(() => false);
   const unpaid = (await liveNumbers(env.DB, companyId)).filter((n) => Date.parse(n.paid_until) <= now);
   for (const n of unpaid) await renewNumber(env, n, now);
   const after = await phoneAccount(env.DB, companyId);
-  if (after?.status !== "suspended" || after.suspend_reason !== "eu") return false;
+  if (after?.status !== "suspended" || after.suspend_reason !== "block") return false;
   if ((await liveNumbers(env.DB, companyId)).some((n) => Date.parse(n.paid_until) <= now)) return suspendPhone(env, companyId, "wallet", now).then(() => false);
   // Today's spend (the suspended subaccount's usage, read with our key)
   let today: { usd: number; fees: number };
   try {
     today = await todaySpend(accountsCreds(env) || main, row.account_sid);
   } catch (e) {
-    console.error("phone: spend not read for the EU yes", companyId, String(e).slice(0, 200));
+    console.error("phone: spend not read after the EU block", companyId, String(e).slice(0, 200));
     return false; // the 15-minute check tries again
   }
   const spent = today.usd;
@@ -1522,6 +1745,7 @@ export async function phoneView(env: PhoneEnv, companyId: string, now = Date.now
   return {
     on: row.status !== "closed",
     status: row.status === "suspended" ? `paused (${row.suspend_reason})` : row.status,
+    ...(pausedByOldRule(row) ? { how: "paused by an earlier setting; only setupPhone on starts it again" } : {}),
     ...(row.status === "setup" ? { setup: 'not finished: setupPhone on again continues it' } : {}),
     ...(row.status === "closed" ? { how: row.suspend_reason === "admin" ? "closed by OpenPolsia support: ask support to open it again" : 'closed, its numbers released: setupPhone on starts phone afresh (a new account; numbers bought again)' } : {}),
     dailyCap: money(row.daily_cap_cents / 100),
@@ -1533,6 +1757,7 @@ export async function phoneView(env: PhoneEnv, companyId: string, now = Date.now
       app: n.app,
       monthly: money(n.monthly_micros / MICROS),
       paidUntil: n.paid_until.slice(0, 10),
+      ...(n.voice_region ? { handledIn: n.text_region ? `Ireland (calls and texts). ${NO_US_TEXTS}` : "Ireland (calls); texts in the US" } : {}),
       ...(n.release_after ? { releasedOn: n.release_after.slice(0, 10) } : {})
     })),
     textingUs: await textingLine(env.DB, companyId),
