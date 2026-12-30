@@ -4253,11 +4253,54 @@ await test("updateCompany slug firmkit (reserved): only from the owner's own del
     assert.deepEqual(q(`SELECT company_id FROM slug_hold WHERE slug = 'firmkit'`), []);
     assert.equal(q(`SELECT company_id FROM slug_hold WHERE slug = 'acme'`)[0].company_id, "c1");
     assert.equal((await hostFacts(DB, "slug", "firmkit")).company?.id, "c1");
+    // Renamed away: held for c1 itself, so c1 takes it back; another company of the same owner, another user, a team admin: reserved
+    const back = async (what: string) => {
+      const r = await callTool(build.access_token, "updateCompany", { company: "c1", slug: "firmkit" });
+      assert.equal(r.result.isError, false, `${what}: ${text(r)}`);
+      assert.equal(q(`SELECT slug FROM "company" WHERE id = 'c1'`)[0].slug, "firmkit", what);
+      assert.deepEqual(q(`SELECT company_id FROM slug_hold WHERE slug = 'firmkit'`), [], what);
+    };
+    main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('d6', 'u1', 'Side Kit', 'side-kit', 'describe', ?)`).run(now);
+    const others = async (what: string) => {
+      await refused(`${what}: the owner's other company`, build.access_token, { company: "d6", slug: "firmkit" });
+      await refused(`${what}: another user`, u2.access_token, { company: "c2", slug: "firmkit" });
+      main.prepare(`INSERT OR REPLACE INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'admin', ?)`).run(now);
+      await refused(`${what}: a team admin`, u2.access_token, { company: "c1", slug: "firmkit" });
+      main.prepare(`DELETE FROM company_member WHERE company_id = 'c1' AND user_id = 'u2'`).run();
+    };
+    assert.equal((await callTool(build.access_token, "updateCompany", { company: "c1", slug: "kit-away" })).result.isError, false);
+    assert.equal(q(`SELECT company_id FROM slug_hold WHERE slug = 'firmkit'`)[0].company_id, "c1");
+    await others("renamed away");
+    await back("renamed away and back");
+    // The rename throws after the takeover (D1 gone for a moment): the hold is c1's by then, and the same call again works
+    main.exec(`UPDATE "company" SET slug = 'acme' WHERE id = 'c1'`);
+    main.exec(`DELETE FROM slug_hold`);
+    main.exec(`DELETE FROM daily_cap WHERE kind = 'slug_rename:c1'`);
+    hold("firmkit", "d5", "u1");
+    const prepare = DB.prepare;
+    let threw = 0;
+    (DB as any).prepare = function (sql: string) {
+      if (!threw && /^UPDATE "company" SET slug = \?/.test(sql)) {
+        threw++;
+        throw new Error("D1_ERROR: network connection lost");
+      }
+      return prepare.call(DB, sql);
+    };
+    try {
+      await callTool(build.access_token, "updateCompany", { company: "c1", slug: "firmkit" }).catch(() => null);
+    } finally {
+      (DB as any).prepare = prepare;
+    }
+    assert.equal(threw, 1);
+    assert.equal(q(`SELECT slug FROM "company" WHERE id = 'c1'`)[0].slug, "acme");
+    assert.equal(q(`SELECT company_id FROM slug_hold WHERE slug = 'firmkit'`)[0].company_id, "c1", "taken over already");
+    await others("a rename that failed");
+    await back("a rename that failed, again");
     // Taken: reserved for everyone else, the owner's other companies too
     await callTool(u2.access_token, "updateCompany", { company: "c2", slug: "firmkit" }).then((r: any) => assert.match(text(r), /reserved/));
   } finally {
     main.prepare(`DELETE FROM company_member WHERE company_id = 'c1' AND user_id = 'u2'`).run();
-    main.exec(`DELETE FROM "company" WHERE id = 'd5'`);
+    main.exec(`DELETE FROM "company" WHERE id IN ('d5', 'd6')`);
     main.exec(`DELETE FROM company_trash WHERE company_id = 'd5'`);
     main.exec(`DELETE FROM daily_cap WHERE kind = 'slug_rename:c1'`);
     main.exec(`DELETE FROM slug_hold`);

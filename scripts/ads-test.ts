@@ -928,6 +928,9 @@ await test("the kill switch and ADS_LIVE off pause running campaigns; a new wall
   assert.equal(c.pause_reason, "kill");
   assert.match(((await resumeCampaign(env(d, { ADS_LIVE: "1", ADS_KILL: "1" }), c)) as any).error, /switched off/);
   assert.match(((await launchCampaign(env(d, { ADS_KILL: "1" }), "c1", c.id)) as any).error, /It is paused/);
+  // Its company is no longer one ads are open for (our own company switched to another id): it stays paused, for an admin too
+  for (const by of ["founder", "admin"] as const) assert.match(((await resumeCampaign({ ...e, ADS: "@ours" }, c, Date.now(), by)) as any).error, /Ads aren't open for this company/);
+  assert.equal((await getCampaign(e.DB, "c1", row.id))!.status, "paused");
   assert.ok((await resumeCampaign(e, c)).ok);
   await adsTick(env(d));
   c = (await getCampaign(e.DB, "c1", row.id))!;

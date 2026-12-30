@@ -30,7 +30,7 @@ import { accountView } from "../../capabilities/payments/billing-cycle";
 import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "../../platform/slugs";
 import { reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
-import { NOT_HELD_BY_OTHER_SQL, SLUG_RENAMES_PER_DAY, dropOwnHold, giveBackHold, holdCurrentSlug, ownDeletedHold, slugHeldByOther, slugSuggestions, takeOverHold, type DeletedHold } from "../../platform/slug-hold";
+import { NOT_HELD_BY_OTHER_SQL, SLUG_RENAMES_PER_DAY, dropOwnHold, giveBackHold, holdCurrentSlug, ownDeletedHold, slugHeldByOther, slugHeldFor, slugSuggestions, takeOverHold, type DeletedHold } from "../../platform/slug-hold";
 import { validAnalyticsApp } from "../../capabilities/analytics/analytics";
 import { analyticsSummary, recentTotals } from "../../capabilities/analytics/analytics-summary";
 import { wrapUntrusted } from "../../platform/cards";
@@ -613,9 +613,15 @@ export function companyInfoTools(ctx: ToolContext) {
         }
         if (slug) {
           // Our own company's (OUR_COMPANY_SLUG) goes from our deleted one to
-          // its owner's new one, as below; every other reserved word to nobody
-          if (slug === OUR_COMPANY_SLUG && owner) handover = await ownDeletedHold(ctx.db, slug, ctx.companyId, owner);
-          if (isReservedSlug(slug) && !handover) {
+          // its owner's new one, as below, and back to the company it is held
+          // for itself (renamed away; a rename that failed after
+          // takeOverHold); every other reserved word to nobody
+          let ownHold = false;
+          if (slug === OUR_COMPANY_SLUG && owner) {
+            handover = await ownDeletedHold(ctx.db, slug, ctx.companyId, owner);
+            ownHold = !handover && (await slugHeldFor(ctx.db, slug)) === ctx.companyId;
+          }
+          if (isReservedSlug(slug) && !handover && !ownHold) {
             return { error: `The slug "${slug}" is reserved for OpenPolsia's own addresses. Pick another one.` };
           }
           // Another company's, or one another company stopped using within
