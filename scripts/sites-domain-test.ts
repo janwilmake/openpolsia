@@ -7,6 +7,7 @@
 // migration 0037 that rewrites the old ones, run on Node's SQLite.
 // Firmkit (brand.ts): firmkit.ai (and the former firmkit.cc) a platform domain and firmkit.cloud an
 // apps domain like openpolsia.app; brandText's rewrite and what it leaves.
+import { CHATGPT_LISTING } from "../src/platform/pages/site-kit";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -583,7 +584,9 @@ await test("the guides (/agents, /claude, ..., /alternatives/polsia) on both bra
   }
   for (const g of CLIENT_GUIDES) {
     const html = await (await get(env, `https://firmkit.ai${g.path}`)).text();
-    assert.ok(html.includes(`https://firmkit.ai/mcp?ref=${g.ref}`) || html.includes(`https%3A%2F%2Ffirmkit.ai%2Fmcp%3Fref%3D${g.ref}`), g.path);
+    // (Dots: our listing in ChatGPT, no address of its own)
+    if (g.ref === "dots") assert.ok(html.includes(CHATGPT_LISTING.url), g.path);
+    else assert.ok(html.includes(`https://firmkit.ai/mcp?ref=${g.ref}`) || html.includes(`https%3A%2F%2Ffirmkit.ai%2Fmcp%3Fref%3D${g.ref}`), g.path);
     // Canonical, og:url and JSON-LD on openpolsia.com (SEO_HOME), the name Firmkit's
     assert.ok(html.includes(`<link rel="canonical" href="https://openpolsia.com${g.path}" />`), g.path);
     assert.ok(html.includes(`<meta property="og:url" content="https://openpolsia.com${g.path}" />`), g.path);
