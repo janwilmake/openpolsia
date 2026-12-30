@@ -17,6 +17,7 @@ import { reserveDailyLimit } from "../platform/caps";
 import { WELCOME_REPLY_TO } from "../platform/connect-welcome";
 import type { Look } from "../platform/email-layout";
 import { notEvalUser } from "../platform/evals";
+import { unlinked } from "../platform/ideas/email";
 import { DEFAULT_LANG, fill, isLang, langTag, type Lang } from "../platform/strings";
 import type { Env } from "../platform/types";
 
@@ -116,8 +117,8 @@ const WORDS: Record<Lang, Words> = {
 /** left: they left or were removed again; we still have their address, so they are told all the same */
 export function joinedEmail(companyName: string, brand: Brand, lang: Lang, left = false): { subject: string; text: string; look: Look } {
   const w = WORDS[lang];
-  // (a name can't bring a link or a line of its own)
-  const say = (s: string) => fill(s, { company: plainLine(companyName.replace(/https?:\/\//gi, ""), 60) || "Your company", brand: brand.name });
+  // (a name can't bring a link or a line of its own: no mail app makes one of "evil.example" either)
+  const say = (s: string) => fill(s, { company: unlinked(plainLine(companyName, 60)) || "Your company", brand: brand.name });
   const site = `https://${brand.siteDomain}`;
   return {
     subject: say(left ? w.leftSubject : w.subject),

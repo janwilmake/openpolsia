@@ -762,12 +762,38 @@ await test("the founder's own companies: on at once, but not one they turned off
   const check = () => (db.prepare(own("owner-yes-check")).all() as any[]).map((r) => [r.owner, r.eu, r.eu_yes, r.eu_blocked, r.eu_waits, r.eu_missed, r.dpa_waits, r.dpa_missed]);
   assert.deepEqual(check(), [["other", 1, 0, 0, 1, 0, 1, 0], ["own", 4, 3, 1, 0, 0, 0, 0]]);
   assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM company_audit WHERE detail = 'allowed'`).get() as any).n, 2, "once each");
-  // Made by the version before, after the migration
+  // Made by the version before, after the migration; and the switch turned on in it, one in the trash by now
   withOld(db, "gap", "u4");
   db.prepare(`UPDATE "company" SET customer_data_at = ? WHERE id = 'gap'`).run(at);
-  assert.deepEqual(check()[0], ["other", 2, 0, 0, 1, 1, 1, 1]);
-  db.exec(own("owner-yes-missed"));
-  assert.deepEqual(check()[0], ["other", 2, 0, 0, 2, 0, 2, 0]);
+  withOld(db, "gapbin", "u4", { trash: true });
+  db.exec(`UPDATE company_trash SET company = json_set(company, '$.customer_data_at', '${at}') WHERE company_id = 'gapbin'`);
+  withOld(db, "noswitch", "u4", { region: null });
+  assert.deepEqual(check()[0], ["other", 3, 0, 0, 1, 2, 1, 2]);
+  const forward = () => (db.prepare(own("owner-yes-check")).all() as any[])[0].forward_missed;
+  const columns = (id: string) => {
+    const r = (db.prepare(`SELECT * FROM "company" WHERE id = ?`).get(id) ?? JSON.parse((db.prepare(`SELECT company FROM company_trash WHERE company_id = ?`).get(id) as any).company)) as any;
+    return [r.outside_eu_waits_at, r.dpa_waits_at, r.forward_waits_at, r.forward_rules_wait_at].map((v) => !!v);
+  };
+  assert.equal(forward(), 3, "theirs too: its switch went on after 0220");
+  // Before the deploy (the time: now), and again after it: forwarding waits too, for the owner and by rule
+  const log = (action: string, detail: string, when: string) => db.prepare(`INSERT INTO company_audit (company_id, at, actor_kind, actor_id, via, action, detail) VALUES ('gap', ?, 'user', 'u4', 'page', ?, ?)`).run(when, action, detail);
+  log("company.forwardMail", "on", at); // in the version before: not the yes it waits for
+  const missed = (released: string) => db.exec(read("scripts/owner-yes-missed.sql").replaceAll(":own_user_id", "'u1'").replaceAll(":released_at", `'${released}'`));
+  missed("2098-01-01T00:00:00.000Z");
+  assert.deepEqual(check()[0], ["other", 3, 0, 0, 3, 0, 3, 0]);
+  assert.equal(forward(), 0);
+  for (const id of ["gap", "gapbin"]) assert.deepEqual(columns(id), [true, true, true, true], id);
+  assert.deepEqual(columns("noswitch"), [false, false, false, false]);
+  assert.ok(columns("minebin").every((v) => !v), "the founder's own, in the trash, stays as it is");
+  // A yes after the release stays one when it runs again; the other one still waits
+  db.exec(`UPDATE "company" SET forward_waits_at = NULL WHERE id = 'gap'`);
+  log("company.forwardMail", "on", "2098-01-01T00:05:00.000Z");
+  missed("2098-01-01T00:00:00.000Z");
+  assert.deepEqual(columns("gap"), [true, true, false, true]);
+  db.exec(`UPDATE "company" SET forward_rules_wait_at = NULL WHERE id = 'gap'`);
+  log("company.forwardRules", "on: a@x.example to b@y.example", "2098-01-01T00:06:00.000Z");
+  missed("2098-01-01T00:00:00.000Z");
+  assert.deepEqual(columns("gap"), [true, true, false, false]);
 });
 
 await test("no copy of the old rule is left (allowed only after a yes), nor of its page and code", () => {

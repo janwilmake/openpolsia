@@ -2320,6 +2320,11 @@ await test("who joined through Claude is told once by email: whose address, from
   for (const lang of LANG_CODES) for (const left of [false, true]) {
     const t = joinedEmail("Acme\nhttps://evil.example", brandOf(null), lang, left);
     assert.ok(!/\{\w+\}/.test(t.subject + t.text) && !t.text.includes("https://evil") && !t.subject.includes("\n"), lang);
+    // A name is never a link: not one in pieces, not a bare domain, not an address (it still reads the same)
+    for (const name of ["hthttps://tps://evil.example", "evil.example", "www.evil.example/pay", "pay@evil.example"]) {
+      const m = joinedEmail(name, brandOf(null), lang, left);
+      for (const part of [m.subject, m.text]) assert.ok(!/https?:\/\/(?!openpolsia\.com\/)|evil\.example|www\.evil|pay@evil/.test(part) && part.replaceAll("\u2060", "").includes(name), `${lang}: ${name}`);
+    }
     assert.ok(/#auto-connect/.test(t.text) && /Wilmake B\.V\./.test(t.text) && t.text.includes("Autoriteit Persoonsgegevens"), lang);
   }
 });

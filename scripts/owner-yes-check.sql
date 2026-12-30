@@ -10,6 +10,9 @@
 --     yes and no wait: scripts/owner-yes-missed.sql, right before the deploy
 --     and again right after it
 --   dpa_waits: companies whose email and sign-in wait; dpa_missed 0, the same
+--   forward_missed 0, the same: with that switch on, but forwarding (0220)
+--     doesn't wait, to the owner or by rule. All three _missed count a yes
+--     given after the release too, and the trash
 --   told_before: who joined through Claude before 0223 and gets no mail by
 --     itself; told_due: gets it at the next cron, by
 --     scripts/auto-connect-tell-earlier.sql; not_told: joined since, gets it
@@ -19,9 +22,9 @@
 --     joined through Claude. Not shown or added to any more; deleting them is
 --     Jan's decision
 WITH c AS (
-  SELECT user_id, region, outside_eu_at AS yes, outside_eu_waits_at AS waits, outside_eu_blocked_at AS blocked, customer_data_at AS dpa, dpa_waits_at AS dpa_waits FROM "company"
+  SELECT user_id, region, outside_eu_at AS yes, outside_eu_waits_at AS waits, outside_eu_blocked_at AS blocked, customer_data_at AS dpa, dpa_waits_at AS dpa_waits, forward_waits_at AS fwd, forward_rules_wait_at AS fwd_rules FROM "company"
   UNION ALL
-  SELECT user_id, json_extract(company, '$.region'), json_extract(company, '$.outside_eu_at'), json_extract(company, '$.outside_eu_waits_at'), json_extract(company, '$.outside_eu_blocked_at'), json_extract(company, '$.customer_data_at'), json_extract(company, '$.dpa_waits_at') FROM company_trash
+  SELECT user_id, json_extract(company, '$.region'), json_extract(company, '$.outside_eu_at'), json_extract(company, '$.outside_eu_waits_at'), json_extract(company, '$.outside_eu_blocked_at'), json_extract(company, '$.customer_data_at'), json_extract(company, '$.dpa_waits_at'), json_extract(company, '$.forward_waits_at'), json_extract(company, '$.forward_rules_wait_at') FROM company_trash
 )
 SELECT CASE WHEN user_id = :own_user_id THEN 'own' ELSE 'other' END AS owner,
   SUM(COALESCE(region, '') = 'eu') AS eu,
@@ -31,6 +34,7 @@ SELECT CASE WHEN user_id = :own_user_id THEN 'own' ELSE 'other' END AS owner,
   SUM(COALESCE(region, '') = 'eu' AND waits IS NULL AND yes IS NULL AND blocked IS NULL) AS eu_missed,
   SUM(dpa IS NOT NULL AND dpa_waits IS NOT NULL) AS dpa_waits,
   SUM(dpa IS NOT NULL AND dpa_waits IS NULL) AS dpa_missed,
+  SUM(dpa IS NOT NULL AND (fwd IS NULL OR fwd_rules IS NULL)) AS forward_missed,
   (SELECT COUNT(DISTINCT p.user_id || ' ' || p.company_id) FROM claude_org_person p WHERE p.joined = 1 AND p.told_at = 'before') AS told_before,
   (SELECT COUNT(DISTINCT p.user_id || ' ' || p.company_id) FROM claude_org_person p WHERE p.joined = 1 AND p.told_at = 'due') AS told_due,
   (SELECT COUNT(DISTINCT p.user_id || ' ' || p.company_id) FROM claude_org_person p WHERE p.joined = 1 AND p.told_at IS NULL
