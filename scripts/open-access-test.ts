@@ -39,6 +39,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { mock } from "node:test";
 import { edgeControlOf, fakeCompany, fakeLoader, fakeStorage } from "./app-fakes";
 import { AppEdge } from "../src/capabilities/hosting/app-edge";
 import { useAppTool } from "../src/capabilities/hosting/app-call";
@@ -2207,6 +2208,8 @@ await test("(6) agents: the company's payer pays: after a handover the new owner
   }
 });
 
+// In the middle of a month: the payment of two days ago counts toward this month's cap
+mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-14T12:00:00Z") });
 await test("(7) agents: the webhook marks the row succeeded and credits only with a row; a refused payment that reached Stripe counts toward the cap", async () => {
   const t = agentWorld();
   try {
@@ -2227,6 +2230,7 @@ await test("(7) agents: the webhook marks the row succeeded and credits only wit
     t.done();
   }
 });
+mock.timers.reset();
 
 // ---------- (8) Alias chains ----------
 
