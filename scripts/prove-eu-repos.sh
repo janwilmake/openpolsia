@@ -5,12 +5,13 @@
 # jurisdiction, and what Artifacts really answers.
 #
 #   scripts/prove-eu-repos.sh fill  <work-dir> <company id> <links> before the release
-#   scripts/prove-eu-repos.sh move  <work-dir> <company id>         after it
+#   scripts/prove-eu-repos.sh move  <work-dir> <company id> <links> after it
 #   scripts/prove-eu-repos.sh after <work-dir> <company id> <links>
 #
 # <work-dir>: a new folder; everything stays there. <links>: a file (mode
 # 600) with "<repo> <link>" per line, made by the founder's AI: for fill,
-# repoPushLink of each repo; for after, a private clone link of small, parts
+# repoPushLink of each repo; for move, a private clone link of small made just
+# before (it must stop); for after, a new private clone link of small, parts
 # and large, and repoPushLink of empty and gone (a repo without commits has no
 # clone link). Links are never printed.
 #
@@ -25,11 +26,15 @@
 #   Two hours later every push link has ended (an hour, and 15 minutes): move.
 # move: what Artifacts says of the namespace, of a repo and of one that isn't
 #   there; `opadmin.sh repos-eu check` of that company; then its transfer,
-#   with a delete and a purge by hand during it. Changes only that company.
+#   with a delete by hand during it (a-delete); b-purge moves in the trash (a
+#   purge during a copy: only scripts/repo-import-test.ts). Changes only that
+#   company.
+#   The clone link from before works until then, and not after it.
 #   And what the calls took of their CPU time: large is near the limits in
 #   repos.ts (WHOLE_LIMITS), of the content that takes the most.
 # after: clones again and compares with the mirrors: every ref, HEAD, the
-#   number of objects, git fsck; the deleted ones are in neither namespace.
+#   number of objects, git fsck; the deleted ones are in neither namespace
+#   (first restoreFromTrash b-purge, and delete it for good on its page).
 # By hand after that, in the same company: createRepo, commitFolder, a push
 #   by repoPushLink, importRepo, a public clone, deleteRepo and
 #   restoreFromTrash. Then delete the company: `repos-eu` lists nothing of it.
@@ -40,6 +45,7 @@ WORKER=openpolsia-prod
 HERE=$(cd "$(dirname "$0")" && pwd)
 usage() { sed -n '7,9p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 fail() { echo "NOT PROVEN: $*" >&2; exit 1; }
+reads() { GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote "$(link "$1")"; }
 link() { awk -v r="$1" '$1 == r { print $2 }' "$LINKS"; }
 g() { git -c user.name=Proof -c user.email=proof@example.com -c commit.gpgsign=false "$@"; }
 # "not found", not "ENOTFOUND" (a name that didn't resolve)
@@ -113,6 +119,9 @@ move() {
   echo "Namespace: in the EU"
   echo "What Artifacts says of a repo (look for the last push and the default branch):"
   artifacts repos get "$COMPANY--small" --namespace "$OLD"
+  own_link small
+  case "$(link small)" in */"$OLD"/*) ;; *) fail "the link of small isn't of the old namespace" ;; esac
+  reads small >/dev/null 2>&1 || fail "the clone link of small doesn't work before the transfer, so it proves nothing"
   echo "... and of one that isn't there (an error with a code or \"not found\"; the transfer takes it as gone):"
   if out=$(artifacts repos get "$COMPANY--none" --namespace "$EU"); then fail "a repo that isn't there has an answer: $out"; fi
   echo "$out"
@@ -126,13 +135,18 @@ move() {
   command grep -q "$COMPANY--parts: .*pushes: [2-9]" "$WORK/check" || fail "parts should go in more than one push"
   command grep -q "$COMPANY--large: .* objects" "$WORK/check" || fail "large can't be read in one call"
   ! command grep -q "MOVE\|WAITS\|NOT CHECKED" "$WORK/check" || fail "not everything can go now"
-  echo "Open the page of a-delete at Delete repository with its name typed, and the trash at b-purge."
-  echo "Press Delete repository a second or two after you press Enter here, and Delete now of b-purge a second or two after the line \"moved a-delete\"."
+  echo "Open the page of a-delete at Settings, Delete repository, with its name typed."
+  echo "Press Enter here, count to five, then press Delete this repository. b-purge moves in the trash; nothing to press."
   read -r _
   "$HERE/opadmin.sh" repos-eu transfer "$COMPANY" | tee "$WORK/transfer"
-  command grep -q "moved a-delete" "$WORK/transfer" && command grep -q "moved b-purge" "$WORK/transfer" || echo "The delete or the purge came before the copy, not during it: that one isn't proven."
+  command grep -q "moved a-delete" "$WORK/transfer" && command grep -q "moved b-purge" "$WORK/transfer" || echo "The delete came before the copy, not during it: that isn't proven."
   ! command grep "to move: $COMPANY " "$WORK/transfer" || fail "not everything has moved"
   ! command grep "IN THE EU, NO COMPANY HAS IT: eu:$COMPANY--" "$WORK/transfer" || fail "something was left in the EU"
+  ! command grep "OLD CLONE LINKS" "$WORK/transfer" || fail "old clone links may still work"
+  # Refused, not only unreachable
+  if out=$(reads small 2>&1); then fail "the old clone link of small still reads the old copy"; fi
+  echo "$out" | command grep -qiE "40[134]|authentication|not found|denied|terminal prompts" || fail "no clear refusal of the old clone link"
+  echo "The old clone link of small: refused"
   sleep 15
   echo "CPU of each call (ms; a call gets 30,000):"
   cat "$WORK/cpu"
@@ -166,7 +180,7 @@ after() {
 STEP="${1:-}" WORK="${2:-}"
 case "$STEP" in
   fill) [ $# = 4 ] || usage; COMPANY="$3" LINKS="$4"; fill ;;
-  move) [ $# = 3 ] || usage; COMPANY="$3"; throwaway; move ;;
+  move) [ $# = 4 ] || usage; COMPANY="$3" LINKS="$4"; throwaway; move ;;
   after) [ $# = 4 ] || usage; COMPANY="$3" LINKS="$4"; after ;;
   *) usage ;;
 esac

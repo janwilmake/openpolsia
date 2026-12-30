@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { PRUNED_ELSEWHERE, RETENTION, pruneRetention, retentionSql } from "../src/platform/retention-list";
 import { findToken, issueToken, oneTimeHash, peekToken, releaseToken, takeToken } from "../src/platform/one-time";
-import { handleAdsOAuthCallback } from "../src/capabilities/ads/ads-admin";
+import { handleAdsAdmin, handleAdsOAuthCallback } from "../src/capabilities/ads/ads-admin";
 
 let passed = 0;
 let failed = 0;
@@ -223,6 +223,42 @@ await test("the ads sign-in state: only the signed-in admin who started it uses 
   }
   assert.equal(used(), 2);
   assert.equal((await open("jan", callback, state2))!.status, 400, "once");
+  // TikTok: its own registered origin (firmkit.ai) only, and its code comes as auth_code
+  const tiktok = "https://firmkit.ai/api/ads/tiktok/callback";
+  const sent: any[] = [];
+  globalThis.fetch = (async (u: any, init: any) => {
+    sent.push([String(u), JSON.parse(init.body)]);
+    return Response.json({ code: 0, message: "OK", data: { access_token: "tt-access", advertiser_ids: [] } });
+  }) as typeof fetch;
+  try {
+    const tenv = { ...env, BETTER_AUTH_SECRET: "s", TIKTOK_ADS_APP_ID: "tt-app", TIKTOK_ADS_APP_SECRET: "tt-secret" } as any;
+    const actor = { userId: "u_jan", label: "token:jan" };
+    const connectUrl = new URL("https://openpolsia.com/admin/api/ads/tiktok/connect");
+    assert.equal((await handleAdsAdmin(new Request(connectUrl), env, connectUrl, actor))!.status, 400, "no keys, no sign-in");
+    const start = (await (await handleAdsAdmin(new Request(connectUrl), tenv, connectUrl, actor))!.json()) as any;
+    const to = new URL(start.url);
+    assert.equal(to.origin + to.pathname, "https://business-api.tiktok.com/portal/auth");
+    assert.equal(to.searchParams.get("app_id"), "tt-app");
+    assert.equal(to.searchParams.get("redirect_uri"), tiktok, "the registered address, wherever the admin started");
+    assert.match(start.note, /signed in to https:\/\/firmkit\.ai/);
+    const s = to.searchParams.get("state")!;
+    const back = (who: string, at: string, q: string) => {
+      const url = new URL(`${at}?state=${s}&${q}`);
+      return handleAdsOAuthCallback(new Request(url), tenv, url, authAs(who));
+    };
+    assert.equal((await back("jan", "https://openpolsia.com/api/ads/tiktok/callback", "auth_code=c"))!.status, 404, "another origin");
+    assert.equal((await back("ann", tiktok, "auth_code=c"))!.status, 400, "another admin");
+    assert.equal(sent.length, 0);
+    const done = (await back("jan", tiktok, "auth_code=tt-code&code=other"))!;
+    assert.equal(done.status, 200);
+    assert.doesNotMatch(await done.text(), /tt-access/);
+    assert.deepEqual(sent, [["https://business-api.tiktok.com/open_api/v1.3/oauth2/access_token/", { app_id: "tt-app", secret: "tt-secret", auth_code: "tt-code" }]]);
+    const stored = db.prepare(`SELECT sealed FROM ad_network_token WHERE network = 'tiktok'`).get() as any;
+    assert.ok(stored.sealed && !String(stored.sealed).includes("tt-access"), "sealed");
+    assert.equal((await back("jan", tiktok, "auth_code=tt-code"))!.status, 400, "once");
+  } finally {
+    globalThis.fetch = was;
+  }
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

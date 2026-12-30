@@ -16,7 +16,7 @@ import { join } from "node:path";
 // First, as the worker loads them: cards.ts and the social modules import each other
 import "../src/capabilities/hosting/apps";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
-import { bytesLabel, filesNotInRepo, importRepo, createRepo, repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, pushLink, commitFolder, repoHistory, restoreFromRepo, trashRepo, revokeCloneLinks, revokeTeamRepoLinks, hostRepoPage, hostBlobPage, hostRawFile, listRepos, refreshRepos, handleRepoHostRoute, repoTools, READ_LIMIT, type RepoCtx } from "../src/capabilities/git/repos";
+import { revokeAllRepoLinks, bytesLabel, filesNotInRepo, importRepo, createRepo, repoMoveSource, copyRepoFrom, repoMoveDone, dropRepoCopy, repoRefs, pushLink, commitFolder, repoHistory, restoreFromRepo, trashRepo, revokeCloneLinks, revokeTeamRepoLinks, hostRepoPage, hostBlobPage, hostRawFile, listRepos, refreshRepos, handleRepoHostRoute, repoTools, READ_LIMIT, type RepoCtx } from "../src/capabilities/git/repos";
 import { REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL } from "../src/capabilities/git/repo-tables";
 import { checkedPack, sourceUrl, wantedRef, pickDefaultBranch, bundleSource, IMPORT_LIMITS, ImportError } from "../src/capabilities/git/git-import";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
@@ -1988,6 +1988,64 @@ await test("empty is what its refs say: history the row and Artifacts don't tell
     git(c.old.dir, ["update-ref", "refs/tags/file", out(c.old.dir, ["rev-parse", "main:README.md"])]);
   });
   await same("HEAD at no branch", (c) => git(c.old.dir, ["symbolic-ref", "HEAD", "refs/heads/none"]));
+});
+
+await test("old clone links that couldn't be stopped after the switch (cut off there, or Artifacts fails): said until when, not ready; the next transfer, a team removal, Revoke links and the company's delete stop them", async () => {
+  const get = ART.artifacts.get;
+  // What Artifacts' list of a transferred repo's old links does
+  let list: "fails" | "not all" | null = "fails";
+  const stops: Record<string, (c: Awaited<ReturnType<typeof euCompanyFromBefore>>) => Promise<unknown>> = {
+    transfer: async (c) => assert.deepEqual(await transferToEu(c.ctx), { done: [], left: 0 }),
+    "a team removal": (c) => revokeTeamRepoLinks(c.sql, c.ctx.artifacts),
+    "Revoke links": async (c) => {
+      const r = await revokeCloneLinks(c.ctx, { repo: "shop" });
+      if (isErr(r)) throw new Error(r.error);
+      assert.equal(r.revoked, 1);
+    },
+    "the company's delete": (c) => revokeAllRepoLinks(c.sql, c.ctx.artifacts)
+  };
+  for (const [how, stop] of Object.entries(stops)) {
+    const c = await euCompanyFromBefore();
+    (ART.artifacts as any).get = async (name: string) => {
+      const h: any = await get(name);
+      if (name !== c.id || !rowOf(c.sql, "shop").artifact_name.startsWith("eu:")) return h;
+      return { ...h, listTokens: async () => (assert.ok(list !== "fails", "Artifacts is down"), { ...(await h.listTokens()), ...(list ? { total: 300 } : {}) }) };
+    };
+    try {
+      assert.ok(!isErr(await cloneLink(c.before, { repo: "shop", expiresInDays: 30 })));
+      const active = () => c.old.tokens.filter((t) => t.state === "active").length;
+      const until = () => outsideState(c.ctx).old[0].links_until;
+      const report = () => euReposReport({ ARTIFACTS: { list: async () => ({ repos: [{ name: c.id }], total: 1 }) }, ARTIFACTS_EU: { list: async () => ({ repos: [], total: 0 }) }, DB: { prepare: () => ({ all: async () => ({ results: [{ id: c.companyId, region: "eu" }] }) }) } } as any, async () => outsideState(c.ctx));
+      list = "fails";
+      const r = await toEu(c.ctx);
+      assert.ok(r && "moved" in r && r.linksUntil && Math.abs(Date.parse(r.linksUntil) - Date.now() - 30 * 86400_000) < 60_000, JSON.stringify(r));
+      assert.equal(active(), 1);
+      const now = await report();
+      assert.deepEqual([now.ready, now.old[0].linksUntil], [false, r.linksUntil]);
+      // Still down: it says so (a transfer goes on, and the state says it)
+      if (how === "transfer") await stop(c);
+      else await assert.rejects(stop(c), /Artifacts is down/, how);
+      assert.ok(until());
+      // Stopped, but Artifacts lists only some: another may still work
+      list = "not all";
+      await stop(c);
+      assert.equal(active(), 0, how);
+      assert.ok(until(), how);
+      list = null;
+      await transferToEu(c.ctx);
+      assert.equal(until(), null);
+      assert.equal((await report()).ready, true);
+    } finally {
+      (ART.artifacts as any).get = get;
+    }
+  }
+  // The longest link has ended by itself
+  const c = await euCompanyFromBefore();
+  assert.ok("moved" in (await toEu(c.ctx))!);
+  c.sql.exec("UPDATE repo_old_copy SET links_off = 0, moved_at = ?", new Date(Date.now() - 29 * 86400_000).toISOString());
+  assert.ok(outsideState(c.ctx).old[0].links_until);
+  c.sql.exec("UPDATE repo_old_copy SET moved_at = ?", new Date(Date.now() - 30 * 86400_000).toISOString());
+  assert.equal(outsideState(c.ctx).old[0].links_until, null);
 });
 
 await test("links Artifacts doesn't list all: it waits a day, or until the last one made meanwhile has ended, and nobody can skip that", async () => {

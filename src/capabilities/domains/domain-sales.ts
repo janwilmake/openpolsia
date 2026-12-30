@@ -2989,10 +2989,10 @@ export async function remindAutoRenewOff(env: Env, now = Date.now()): Promise<nu
 
 /** ICANN: a registrant Cloudflare emails a link after a new registration
  *  confirms their address within 15 days, or the domain is suspended. It
- *  "may" send one: contact details verified before need no new check */
-export const REGISTRANT_CONFIRM_DAYS = 15;
-/** Reminders on these days after the registration */
-const CONFIRM_REMIND_DAYS = [7, 12] as const;
+ *  "may" send one: contact details verified before need no new check. We
+ *  send no reminder of it (its emails are Cloudflare's); a suspension is told
+ *  (toldSuspended) */
+const REGISTRANT_CONFIRM_DAYS = 15;
 
 /** Where Cloudflare's own link goes, if it sends one: the client's address, else the registrant contact's. */
 function registrantAddress(row: Pick<RegRow, "registrant_email" | "contact">): string | null {
@@ -3003,60 +3003,6 @@ function registrantAddress(row: Pick<RegRow, "registrant_email" | "contact">): s
   } catch {
     return null;
   }
-}
-
-/**
- * Daily: a domain bought here at Cloudflare (an ICANN ending) 7 and 12 days
- * after its registration: the company's owner is reminded to click the
- * registrar's own link, if they got one, once per day of the two (the later one only, when
- * the first was missed). The registrar's API doesn't say whether a link
- * was sent or clicked, only that a domain is suspended: the email says so. Not for country endings (Openprovider: each registry's own rule, on the
- * purchase page), a domain moved in, or one Cloudflare already suspended
- * (refreshRegistrations tells of that). Charges nothing.
- */
-export async function remindRegistrantConfirm(env: Env, now = Date.now()): Promise<number> {
-  const { results } = await env.DB.prepare(
-    `SELECT r.*, c.user_id AS company_owner FROM domain_registration r JOIN "company" c ON c.id = r.company_id
-     WHERE r.state = 'registered' AND r.sandbox = 0 AND r.imported_at IS NULL AND r.registered_at IS NOT NULL
-       AND r.registered_at > ?1 AND r.registered_at <= ?2 AND COALESCE(r.cf_status, '') != 'suspended'
-     ORDER BY r.registered_at LIMIT 100`
-  )
-    .bind(new Date(now - REGISTRANT_CONFIRM_DAYS * DAY).toISOString(), new Date(now - CONFIRM_REMIND_DAYS[0] * DAY).toISOString())
-    .all<RegRow & { company_owner: string }>();
-  let sent = 0;
-  for (const row of results || []) {
-    if (atOpenprovider(row.domain)) continue;
-    const age = (now - Date.parse(row.registered_at!)) / DAY;
-    const remind = [...CONFIRM_REMIND_DAYS].reverse().find((d) => age >= d);
-    if (!remind) continue;
-    const kind = "domain_registrant_confirm";
-    // One per domain and day: the later one also stands for a missed earlier one
-    const claimed = await env.DB.prepare(`INSERT OR IGNORE INTO billing_notice (user_id, kind, period, sent_at) VALUES (?, ?, ?, ?)`)
-      .bind(row.company_owner, kind, `${row.id}:${remind}`, new Date(now).toISOString())
-      .run()
-      .catch(() => null);
-    if (!claimed?.meta?.changes) continue;
-    const by = new Date(Date.parse(row.registered_at!) + REGISTRANT_CONFIRM_DAYS * DAY).toISOString();
-    const to = registrantAddress(row);
-    const ok = await emailFounder(
-      env,
-      { ...row, user_id: row.company_owner },
-      `${row.domain}: if Cloudflare emailed a link, click it by ${day(by)}`,
-      [
-        `When ${row.domain} was registered, Cloudflare (the registrar) may have emailed ${to ? to : "the registrant's address"} a link to confirm that address. If it did and the link isn't clicked by ${day(by)} (15 days, an ICANN rule), Cloudflare suspends the domain, and the website and email on it stop until it is.`,
-        `Please look once for an email from Cloudflare about verifying the registrant's contact details${to && row.registrant_email ? " (your client gets it)" : ""}, also in spam, and click the link if it is there.`,
-        "No email, also not in spam? Then usually nothing is needed. Already clicked it? Then you're done. We can't see whether Cloudflare sent a link or whether it was clicked, so we remind you anyway. Got the email but lost it? Write to support@firmkit.ai and we have it sent again."
-      ],
-      `domain-registrant-confirm-${row.id}-${remind}`
-    ).catch(() => false);
-    // Not sent (the day's email cap, no address): tomorrow's run tries again
-    if (!ok) {
-      await env.DB.prepare(`DELETE FROM billing_notice WHERE user_id = ? AND kind = ? AND period = ?`).bind(row.company_owner, kind, `${row.id}:${remind}`).run().catch(() => null);
-      continue;
-    }
-    sent++;
-  }
-  return sent;
 }
 
 /** A domain the registrar reports suspended: the company's owner is told

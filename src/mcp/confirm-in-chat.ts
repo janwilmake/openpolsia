@@ -45,6 +45,7 @@ import { MONTHLY } from "../platform/pricing";
 import { secretValueError } from "../platform/secrets";
 import { atOpenprovider } from "../capabilities/domains/openprovider";
 import { DOMAIN_SALES, DRA_URL, REGISTRANT_RIGHTS_URL, agentBuyDomain, cleanBuyName, savedCard, whichCard } from "../capabilities/domains/domain-sales";
+import { registrarMayEmail } from "../capabilities/domains/registrant-email";
 import { ORDER_BODY_CHARS } from "../capabilities/hosting/app-call";
 import { aboutEur, orderBounds, sellerMoney } from "../capabilities/hosting/app-open-pages";
 import { agentPayer } from "../capabilities/payments/agent-payer";
@@ -294,7 +295,7 @@ async function look(x: X, a: Act): Promise<Look | null> {
           `Buy ${a.domain} for ${flat(c.name)}, ${a.years} year${a.years > 1 ? "s" : ""}: ${usdText(a.cents)}, charged to ${flat(whichCard(card, c.name))} now. That is above the limit of ${usdText(limits.purchaseCents)} for one purchase.`,
           `In the name of ${[id.name, id.organization].map(flat).filter(Boolean).join(", ")}. Not refundable once registered.`,
           `It renews every year, charged ${DOMAIN_SALES.renewDays} days before it ends, until auto-renew is turned off.`,
-          `Cloudflare may then email ${flat(id.email)} a link to confirm that address: if it comes, click it within 15 days, or the domain is suspended. No email? Then usually nothing is needed.`,
+          registrarMayEmail(flat(id.email)),
           `They confirm: I agree to Cloudflare's Domain Registration Agreement (${DRA_URL}) and have read the registrants' benefits and responsibilities (${REGISTRANT_RIGHTS_URL}).`
         ].join("\n")
       };

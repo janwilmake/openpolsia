@@ -19,6 +19,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { mock } from "node:test";
 import { fakeCompany } from "./app-fakes";
 import { parseAppSettings } from "../src/capabilities/hosting/apps";
 import { STRIPE_API_HOST } from "../src/capabilities/payments/stripe-connect";
@@ -53,6 +54,8 @@ function files(f: string): Record<string, string> {
   }
   return out;
 }
+// proposal.md's example is valid until 2027-01-31
+mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-14T12:00:00Z") });
 const LIB = files("lib.md");
 const CMS = files("cms.md");
 const REVIEW = files("review.md");

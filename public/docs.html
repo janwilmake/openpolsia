@@ -60,7 +60,7 @@
     <p id="signups">New sign-ups on your site are in your <a href="#daily-ideas">daily ideas</a>, and your AI sees them all.</p>
 
     <h3 id="company-skills">Your company's own skills</h3>
-    <p>Write down how your team works once, as a skill in the company's files: <code>skills/&lt;name&gt;/SKILL.md</code>, starting with <code>name</code> and <code>description</code> in a frontmatter block, with more files in the same folder if it needs them. Every AI your team connects gets them: Claude Code lists them as <code>&lt;company&gt;--&lt;name&gt;</code>, and the other AIs are told which skills the company has the first time they work on it. Only people in the company see them. At most 20 skills, 100 KB a file.</p>
+    <p>Write down how your team works once, as a skill in the company's files: <code>skills/&lt;name&gt;/SKILL.md</code>, starting with <code>name</code> and <code>description</code> in a frontmatter block, with more files in the same folder if it needs them. Every AI your team connects gets them: Claude Code lists them as <code>&lt;company&gt;-&lt;name&gt;</code>, and the other AIs are told which skills the company has the first time they work on it. Only people in the company see them. At most 20 skills, 100 KB a file.</p>
 
     <h3 id="app-provenance">Show the code that runs</h3>
     <p>Put <code>"source": "public"</code> in an app's <code>openpolsia.json</code>. Each live version's files go to the app's public repo, and OpenPolsia signs which code runs at its addresses (<a href="https://github.com/janwilmake/app-provenance">App Provenance</a>). Secrets, data and settings files stay private.</p>

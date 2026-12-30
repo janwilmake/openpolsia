@@ -37,7 +37,7 @@ const ROWS: [string, string, string, string][] = [
   ["What you get", "A website or a small app with a database", "Anything your host can run", "A website and small apps with a database"],
   ["Your own domain", "Yes, one you already own. You set the records where you bought it", "Yes: you connect it at your host", "Yes: free for your website; SSL included"],
   ["Payments", "Yes, through a payment company such as Stripe. You connect it and look after it", "Yes: with your own Stripe account", "Yes, with a saved card and auto-recharge or a monthly top-up: a Stripe account in your name, set up from the chat. Refunds and price changes: from Claude or in Stripe, not from ChatGPT"],
-  ["Email on your domain", "Not mentioned on OpenAI's page about Sites", "A separate service", "Yes, with a saved card; your AI drafts the replies"],
+  ["Email on your domain", "Not mentioned on OpenAI's page about Sites", "A separate service", "Yes, with a saved card and auto-recharge or a monthly top-up; your AI drafts the replies"],
   ["Use another AI later", "ChatGPT can export the code. Sites has no built-in backup of your data and files together", "Yes: it's your code, at your host", "Yes: Claude, ChatGPT, Grok and others work on the same company"],
   ["Cost next to your AI plan", "Hosting is free through 31 January 2027. After that, use above your plan's monthly allowance costs extra", "The host, the domain and Stripe's fees", "Free to start; usage above {{FREE_ALLOWANCE_USD}} a month at cost + 10%. On sales: {{FEE_SALES}}"],
   ["Pick it if", "You pay for ChatGPT and want a site today", "You like to choose each service, or you sell a lot", "You want site, email and payments in one place, or don't want to depend on one AI"]

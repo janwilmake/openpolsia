@@ -19,11 +19,11 @@ import { claudeAddUrl, configFor, copyBox, esc, urlFor } from "./site-kit";
  *  every client page; each client brings its own prompt) */
 export const USES = {
   landing: { cap: "site", title: "Launch a landing page", does: "Writes the page, deploys a preview, tests it, and puts it live when you say yes.", tools: ["deployApp", "testApp", "promoteApp"] },
-  signup: { cap: "site", title: "Collect sign-ups", does: "A form on your website that saves each sign-up, always free; an email to each sign-up with a saved card.", tools: ["deployApp", "testAppWrite", "queryAppDb"] },
+  signup: { cap: "site", title: "Collect sign-ups", does: "A form on your website that saves each sign-up, always free; an email to each sign-up needs a saved card with auto-recharge or a monthly top-up.", tools: ["deployApp", "testAppWrite", "queryAppDb"] },
   checkout: { cap: "pay", title: "Take payments with Stripe", does: "A Stripe account in your name and a checkout on your site. Test mode first; every live write waits for your click.", tools: ["setupPayments", "stripeWrite", "stripeStatus"] },
   download: { cap: "files", title: "Sell a digital download", does: "Uploads your file, copies it into the live app and sells it through Stripe Checkout.", tools: ["uploadLink", "copyFile", "stripeWrite"] },
   domain: { cap: "domain", title: "Use your own domain", does: "Checks the domain, connects it with Cloudflare or a few DNS records, free SSL.", tools: ["domainStatus", "setupDomain"] },
-  mail: { cap: "mail", title: "Email on your domain", does: "hello@yourdomain.com for sending and receiving, set up and verified for you (with a saved card).", tools: ["setupEmail", "emailSetupStatus", "sendMail"] },
+  mail: { cap: "mail", title: "Email on your domain", does: "hello@yourdomain.com for sending and receiving, set up and verified for you (with a saved card and auto-recharge or a monthly top-up).", tools: ["setupEmail", "emailSetupStatus", "sendMail"] },
   inbox: { cap: "mail", title: "Answer customer email", does: "Reads what's waiting, drafts each reply in your voice. A draft goes out when you approve it.", tools: ["listMail", "draftReply"] },
   newsletter: { cap: "send", title: "Send a newsletter", does: "To people who signed up and confirmed by email. A test goes to you; it goes out when you approve, 10% first.", tools: ["sendNewsletter", "listSubscribers"] },
   social: { cap: "social", title: "Post to LinkedIn, X and more", does: "Drafts the post as a card. It goes out from your own account when you approve it, or by your AI on the networks you let it post on.", tools: ["connectSocial", "requestApproval", "listApprovals"] },
@@ -42,6 +42,8 @@ export interface ClientGuide {
   name: string;
   /** Who makes it (the trademark line, the /agents table) */
   maker: string;
+  /** The maker's old name, when people still know it by that (named once in the trademark line) */
+  formerly?: string;
   logo: LogoSpec;
   /** Can OpenPolsia be added on a phone ("iphone": there is no Android app)?
    *  Not clear from its maker's pages: false. The start flow greys those out
@@ -297,7 +299,8 @@ export const CLIENTS: ClientGuide[] = [
     ref: "grok",
     phone: true,
     name: "Grok",
-    maker: "xAI",
+    maker: "SpaceXSI",
+    formerly: "xAI",
     logo: { si: "grok" },
     colors: ["#b4bcc8", "#3a3f48", "#08080a"],
     ui: UI.grok,
@@ -352,7 +355,8 @@ export const CLIENTS: ClientGuide[] = [
     ref: "grok-bot",
     phone: true,
     name: "Grok Bot",
-    maker: "xAI",
+    maker: "SpaceXSI",
+    formerly: "xAI",
     logo: { si: "grok-bot" },
     colors: ["#c9ced6", "#4a515c", "#0b0c0e"],
     ui: UI.grokBot,
@@ -553,39 +557,47 @@ export const CLIENTS: ClientGuide[] = [
     logo: { si: "codex" },
     colors: ["#8aa8ff", "#3346c4", "#0b1238"],
     ui: UI.codex,
-    title: "OpenPolsia for Codex: MCP server setup",
-    description: "Add OpenPolsia to Codex with two commands; the CLI, the IDE extension and the ChatGPT desktop app share it. Hosting, domain, email and Stripe.",
-    h1: "Turn what Codex builds into a running company",
-    bullets: ["Two commands; CLI, IDE and desktop app share it", "Deploys from your folder and tests the app", "Hosting, domain, email and Stripe"],
+    title: "Codex MCP: add a server with codex mcp add | OpenPolsia",
+    description: "Add an MCP server to Codex: codex mcp add in the CLI, Add server in the IDE extension and desktop app, or config.toml. Step by step, with OpenPolsia.",
+    h1: "Add OpenPolsia to Codex as an MCP server",
+    bullets: ["One command; CLI, IDE and desktop app share it", "Deploys from your folder and tests the app", "Hosting, a database, your own domain and email"],
     hint: "Free to start. One config for the CLI, the IDE extension and the ChatGPT desktop app.",
     hero: { ask: "Put this folder live as my company's website.", slug: "quietdesk", domain: "quietdesk.co" },
-    line: "Two commands; the CLI, the IDE extension and the ChatGPT desktop app share it.",
+    line: "One command; the CLI, the IDE extension and the ChatGPT desktop app share it.",
     connects: "codex mcp add, or config.toml",
-    auth: "OAuth (codex mcp login)",
+    auth: "OAuth sign-in",
     apps: "no",
-    connect: { text: "Run both in your terminal; the second opens the sign-in.", label: "Terminal", box: `codex mcp add OpenPolsia --url "${urlFor("codex")}"\ncodex mcp login OpenPolsia` },
+    connect: { text: "Run this in your terminal. Codex opens the sign-in in your browser.", label: "Terminal", box: `codex mcp add OpenPolsia --url "${urlFor("codex")}"` },
     ask: { prompt: "Put this folder live as my company's website and give me the preview link.", reply: "Preview is up at quietdesk.openpolsia.app. Two pages had a broken link; fixed and redeployed. Ready to go live.", tools: ["deployApp", "testApp", "promoteApp"] },
     steps: `<ol>
-        <li>Run <code>codex mcp add</code> from step 1.</li>
-        <li>Run <code>codex mcp login OpenPolsia</code>. ${signIn}</li>
+        <li>Run <code>codex mcp add</code> from step 1. Codex sees that the server has a sign-in and opens it in your browser. ${signIn}</li>
+        <li>No browser window? Press Ctrl+C and run <code>codex mcp login OpenPolsia</code>. On a machine without a browser, add <code>--no-browser</code>: open the link it prints, sign in, and paste the full address you end up on into the terminal, even if that page doesn't load.</li>
+        <li>Check it: <code>codex mcp list</code> shows every server, and <code>/mcp</code> inside Codex shows the active ones.</li>
       </ol>`,
-    more: `<p>Or in <code>~/.codex/config.toml</code>. The Codex CLI, the IDE extension and the ChatGPT desktop app share this file; in the extension and the app, choose <strong>Authenticate</strong>.</p>
-      ${copyBox("~/.codex/config.toml", "[mcp_servers.OpenPolsia]\nurl = \"" + urlFor("codex") + "\"")}`,
+    more: `<p><strong>In the IDE extension</strong>: the gear menu → <strong>MCP servers → Add server</strong>. A name, <strong>Streamable HTTP</strong>, the URL from step 1. Save, <strong>Restart extension</strong>, then <strong>Authenticate</strong>.</p>
+      <p><strong>In the ChatGPT desktop app</strong>: <strong>Settings → MCP servers → Add server</strong>, the same fields. Save, <strong>Restart</strong>, then <strong>Authenticate</strong>.</p>
+      <p><strong>Or in the file</strong> that all three share:</p>
+      ${copyBox("~/.codex/config.toml", "[mcp_servers.OpenPolsia]\nurl = \"" + urlFor("codex") + "\"")}
+      <p class="note">ChatGPT on the web doesn't use this list: see the <a href="/chatgpt">ChatGPT guide</a>.</p>`,
     works: [
-      ["Tools", "Every tool. Codex deploys from your folder, reads the logs and tests the app", "yes"],
+      ["Tools", "Websites and apps, files, Git repos, email, your own domain, analytics, approvals. Codex deploys from your folder, reads the logs and tests the app", "yes"],
+      ["Payments, keys, buying", "Codex tells us it is an app from chatgpt.com, so it can get the same limits as ChatGPT: no stripeRead, stripeWrite, wallet or walletSettings, no adding API keys, no buying a domain, a phone number or ads. Use Claude or another AI for those", "part"],
       ["Where", "The CLI, the IDE extension and the ChatGPT desktop app, from one config file", "yes"],
       ["Views (MCP Apps)", "The overview and approvals also come as text, so they work without views", "no"]
     ],
     uses: [
       { id: "landing", prompt: "Put this folder live as my company's website and give me the preview link." },
       { id: "repo", prompt: "Commit the site to the company repo, then deploy." },
-      { id: "download", prompt: "Sell ebook.pdf for €19 from the site." },
+      { id: "analytics", prompt: "How many visitors did the site get this week, and from where?" },
       { id: "mail", prompt: "Set up hello@quietdesk.co and send me a test email." }
     ],
-    usesSub: "Codex works in your repo; ask it to ship, sell and set up email from the same session.",
+    usesSub: "Codex works in your repo; ask it to ship, set up email and read the numbers from the same session.",
     faq: [
-      ["Do the CLI and the IDE extension need separate setup?", "No. They share <code>~/.codex/config.toml</code> with the ChatGPT desktop app; sign in once per app with <strong>Authenticate</strong>."],
-      ["How do I sign in from the CLI?", "<code>codex mcp login OpenPolsia</code> opens the browser. Sign in with Google and allow the connection."],
+      ["How do I add any other MCP server to Codex?", 'A remote server: <code>codex mcp add my-server --url https://example.com/mcp</code>. A local one: the command that starts it, after two dashes, such as <code>codex mcp add context7 -- npx -y @upstash/context7-mcp</code>. Does the server want a key? Remote: put it in an environment variable and add <code>--bearer-token-env-var MY_KEY</code>. Local: add <code>--env MY_KEY=...</code> before the dashes; Codex saves that key in <code>config.toml</code>, so keep the file private. All options: <a href="https://learn.chatgpt.com/docs/extend/mcp?surface=cli" target="_blank" rel="noopener">OpenAI\'s own guide</a>.'],
+      ["Where does Codex keep its MCP servers?", "In <code>~/.codex/config.toml</code>, one <code>[mcp_servers.name]</code> table per server. The CLI, the IDE extension and the ChatGPT desktop app share that file, so you add a server once. For one project only: <code>.codex/config.toml</code> in that project, which Codex reads when you trust the project."],
+      ["The server doesn't show up or won't connect. What now?", "Run <code>codex mcp list</code>: is it there, and enabled? Not signed in: <code>codex mcp login</code> and its name. In the extension or the desktop app, restart after adding it, then <strong>Authenticate</strong>. A local server that starts slowly gets 10 seconds; set <code>startup_timeout_sec</code> higher in its table."],
+      ["How do I remove a server, or turn it off?", "<code>codex mcp remove</code> and its name. To keep it but turn it off, set <code>enabled = false</code> in its table in <code>config.toml</code>."],
+      ["Does Codex get every OpenPolsia tool?", 'Maybe not. Codex tells us it is an app from chatgpt.com, so it can get the limits we keep for ChatGPT: no reading or changing things in Stripe, no wallet, no adding API keys, no buying. Setting up payments works. Do the rest from <a href="/claude">Claude</a> or <a href="/agents">another AI</a>; your company is the same there. The full list is in the <a href="/chatgpt">ChatGPT guide</a>.'],
       ["Are the views there?", "No views in Codex: the overview and approvals come as text with the same content."]
     ]
   },
@@ -1086,6 +1098,9 @@ export const CLIENTS: ClientGuide[] = [
     ]
   },
   // ------------------------------------------------------------- Perplexity
+  // perplexity.ai/help-center/en/articles, read 29 Dec 2026: 13915507 (custom
+  // remote connectors: the form, sign-in, admins, the CLI), 11502712 (local
+  // and remote; the Mac app), 2026091802 (troubleshooting; the plans)
   {
     path: "/perplexity",
     ref: "perplexity",
@@ -1095,9 +1110,9 @@ export const CLIENTS: ClientGuide[] = [
     logo: { si: "perplexity" },
     colors: ["#7ae8f3", "#128494", "#04252a"],
     ui: UI.perplexity,
-    title: "OpenPolsia for Perplexity: add a custom remote connector",
-    description: "Add OpenPolsia to Perplexity as a custom remote MCP connector (Plugins → Add custom): research a market, then launch the site, email and Stripe from the same chat.",
-    h1: "From research to a live company in Perplexity",
+    title: "Perplexity: add a custom remote MCP connector | OpenPolsia",
+    description: "Add a custom remote MCP connector in Perplexity, step by step: web, Mac or terminal, and what to do when it won't connect. Example: OpenPolsia.",
+    h1: "Add OpenPolsia to Perplexity as a custom remote MCP connector",
     bullets: ["A custom remote connector, signed in with OAuth", "Research, then launch from the same chat", "Website, email, domain and Stripe"],
     hint: "Free to start. Custom connectors are on Perplexity's Pro, Max and Enterprise plans.",
     hero: { ask: "Research meal-prep services in Berlin, then put a landing page live for mine.", slug: "prepbox", domain: "prepbox.de" },
@@ -1109,11 +1124,14 @@ export const CLIENTS: ClientGuide[] = [
     ask: { prompt: "Research meal-prep services in Berlin, then put a landing page live for mine.", reply: "Summed up the competitors and their prices. Your page leads with what sets you apart. Preview is up; put it live?", tools: ["createCompany", "deployApp", "testApp"] },
     steps: `<ol>
         <li>Open <a href="https://www.perplexity.ai/computer/plugins" target="_blank" rel="noopener">perplexity.ai/computer/plugins</a>, then <strong>Add custom → Add MCP connector</strong>. Choose <strong>Remote</strong>.</li>
-        <li>Name: OpenPolsia. MCP server URL: the one in step 1.</li>
+        <li>Name: OpenPolsia. MCP server URL: the one in step 1. Under <strong>Advanced</strong>, set Authentication to <strong>OAuth</strong>.</li>
         <li>Tick the notice, <strong>Add as plugin</strong>, then <strong>Connect</strong>. ${signIn}</li>
         <li>In a chat: <strong>+ → Use a plugin</strong>, or @-mention it.</li>
       </ol>`,
-    more: `<p>No client ID or secret: Perplexity registers itself. Connected once, it's connected for your account everywhere, also in Computer (type <strong>/</strong> and pick it).</p>
+    more: `<p><strong>In the Mac app</strong>: <strong>Plugins → Add custom → Connector → Add MCP connector</strong>, the same name, URL and OAuth. Tick the notice, then <strong>Add</strong>. If it shows <strong>Connect</strong>, click it and sign in.</p>
+      <p><strong>In the Perplexity CLI</strong> (commands from Perplexity's guide); the second line signs you in:</p>
+      ${copyBox("Terminal", `perplexity computer connectors create OpenPolsia --url "${urlFor("perplexity")}"\nperplexity computer connectors connect OpenPolsia`)}
+      <p>No client ID or secret: Perplexity registers itself. Connected once, it's connected for your account everywhere, also in Computer (type <strong>/</strong> and pick it).</p>
       <p class="note">Enterprise: an admin turns on "Allow members to add custom connectors" (off by default), or adds it under Organization settings → Connectors.</p>`,
     works: [
       ["Plans", "Custom connectors: Pro, Max or Enterprise", "part"],
@@ -1128,6 +1146,10 @@ export const CLIENTS: ClientGuide[] = [
     ],
     usesSub: "Perplexity finds the facts; OpenPolsia acts on them in your company.",
     faq: [
+      ["How do I add any other custom remote MCP connector?", 'The same way: <strong>Plugins → Add custom → Add MCP connector → Remote</strong>, a name, and the server\'s own https:// URL. Under Advanced you choose how it signs in (OAuth, API key or none), and Streamable HTTP or SSE. The server\'s maker says which. Tick the notice, <strong>Add as plugin</strong>, then <strong>Connect</strong> if it asks. All fields: <a href="https://www.perplexity.ai/help-center/en/articles/13915507-adding-custom-remote-connectors" target="_blank" rel="noopener">Perplexity\'s own guide</a>.'],
+      ["It won't connect. What now?", 'The sign-in needs pop-ups and third-party cookies: allow both for perplexity.ai, or try a private window without extensions. Then <strong>Plugins → Installed → Disconnect</strong>, and <strong>Connect</strong> again. More in <a href="https://www.perplexity.ai/help-center/en/articles/2026091802-troubleshooting-connectors" target="_blank" rel="noopener">Perplexity\'s troubleshooting guide</a>.'],
+      ["It's connected, but Perplexity doesn't use it", "Pick it for that chat: <strong>+ → Use a plugin</strong>, or @-mention it. In Computer, type <strong>/</strong>. Are tools missing after an update? Disconnect it and connect it again."],
+      ["Can I add a local MCP server?", 'Not in the Mac app: it doesn\'t support adding your own for now. Perplexity\'s <a href="https://www.perplexity.ai/help-center/en/articles/2026091802-troubleshooting-connectors" target="_blank" rel="noopener">Portable Computer does</a>. See <a href="https://www.perplexity.ai/help-center/en/articles/11502712-local-and-remote-mcps-for-perplexity" target="_blank" rel="noopener">Perplexity\'s guide to local and remote servers</a>. OpenPolsia is a remote one, so there is nothing to install.'],
       ["Where did Connectors go?", "Perplexity renamed them Plugins. Custom ones are under <strong>Plugins → Add custom</strong>."],
       ["Which plan do I need?", "Custom MCP connectors are on Pro, Max or Enterprise. In an organization, an admin allows members to add them."],
       ["Do I need a client ID?", "No. Perplexity uses dynamic client registration when the server supports it, and OpenPolsia does."]

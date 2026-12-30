@@ -49,12 +49,12 @@ import { balanceCleared, balanceOf, adProfile, payCampaign, releaseToBalance, re
 import { ADS, ADS_FEE_BPS, ADS_PAYOR, ADS_SELLER, AD_NETWORKS, AD_NETWORK_LABEL, AD_OVERSPEND_X, AD_STRIKES, AD_STRIKE_DAYS, type AdNetworkId } from "./ads-const";
 import { banPerson, bannedReason, founderStanding, holdOf, linkedUsers, placeHold, recordKey, recordStrike, standingView, strikesSince } from "./ads-risk";
 import { alertOwner } from "../../platform/owner-alert";
-import type { AdAccountRow, AdExt, AdImage, AdImageRef, AdNetwork, AdSpec, AdStats, AdsEnv, AdVideo, AdVideoRef } from "./ad-network";
-import { AdNotReady, AdRefused, imageShape, imageSize, metaVariations, sharedAccountFor } from "./ad-network";
+import type { AdAccountRow, AdCampaignInput, AdExt, AdImage, AdImageRef, AdNetwork, AdSpec, AdStats, AdsEnv, AdVideo, AdVideoRef } from "./ad-network";
+import { AdNotReady, AdRefused, adsKilled, adsLive, imageShape, imageSize, metaVariations, sharedAccountFor } from "./ad-network";
 import { googleAds } from "./ads-google";
 import { metaAds } from "./ads-meta";
 import { snapAds } from "./ads-snap";
-import { tiktokAds } from "./ads-stubs";
+import { cutOffTransfers, tiktokAds, TIKTOK_AGE_MINS, TIKTOK_MIN } from "./ads-tiktok";
 import { approvalFor, sendApprovalEmail, GOOGLE_THIRD_PARTY_GUIDE } from "./ads-approval";
 import { campaignsForKeys, NOTICE, noticeHostOf, noticeHostsOf, noticeKeys, siteKeyOfUrl, tellNotice, type NoticeRow, type SiteKeyCache } from "./ads-notice";
 import { checkLanding, landingOf, landingsDue } from "./ads-landing";
@@ -82,10 +82,6 @@ export function adsOpenFor(env: AdsEnv, company: { id: string; slug?: string | n
   const list = new Set(v.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
   return list.has(company.id.toLowerCase()) || (!!company.slug && list.has(company.slug.toLowerCase()));
 }
-/** Real ads run (campaigns are switched on at the networks) */
-export const adsLive = (env: AdsEnv) => env.ADS_LIVE === "1" || env.ADS_LIVE === "true";
-/** The kill switch: nothing is launched or switched on, and the cron switches every campaign off */
-export const adsKilled = (env: AdsEnv) => env.ADS_KILL === "1" || env.ADS_KILL === "true";
 
 export type CampaignStatus = "draft" | "proposed" | "approved" | "launching" | "active" | "paused" | "stopped" | "closed";
 export interface CampaignRow {
@@ -161,6 +157,8 @@ const specOf = (row: CampaignRow): AdSpec => {
 /** Google Performance Max, Meta Advantage+ (or Search, manual audience) */
 export const formatOf = (network: AdNetworkId, s: Pick<AdSpec, "automated">) =>
   network === "google" ? (s.automated ? "Performance Max" : "Search") : network === "meta" ? (s.automated ? "Advantage+ audience" : "manual audience") : null;
+/** Off is what must be true at the network (approved: a launch that failed while it was switched on) */
+const WANTS_OFF = new Set<string>(["approved", "paused", "stopped"]);
 const extOf = (row: CampaignRow) => parse<AdExt>(row.ext, {});
 
 /** The fee on a network cost (micros). */
@@ -207,6 +205,7 @@ export function campaignView(row: CampaignRow) {
       : {}),
     ...(extOf(row).account ? { networkAccountId: extOf(row).account } : {}),
     ...(row.synced_at ? { numbersAt: row.synced_at.slice(0, 16).replace("T", " ") + " UTC" } : {}),
+    ...(WANTS_OFF.has(row.status) && extOf(row).refused ? { stillOn: `${AD_NETWORK_LABEL[row.network]} hasn't switched it off yet: it may still run and spend, never past its cap for you. We try again every 15 minutes.` } : {}),
     ...(row.last_error ? { lastError: row.last_error } : {})
   };
 }
@@ -214,6 +213,7 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 const PAUSE_TEXT: Record<string, string> = {
   founder: "paused by the founder",
   waiting: "made at the network and paused: ads go live once we enable them; then resume it",
+  finishing: "its ad is being made at the network",
   cap: "its total cap was reached",
   wallet: "what was set aside for the company's ads went below zero: write to support",
   frozen: "the company's ads are frozen while a check runs",
@@ -241,6 +241,10 @@ const PAUSE_TEXT: Record<string, string> = {
 };
 /** Paused for these, only support resumes it (resumeCampaign by "admin") */
 const ADMIN_ONLY_RESUME = new Set(["rejected", "overspend", "banned", "notice"]);
+/** Our own reasons: a later pause (the founder's, an admin's) of a campaign paused for one keeps it */
+const OUR_PAUSE = [...ADMIN_ONLY_RESUME, "landing", "dispute", "fraud", "suspended", "strikes", "review", "frozen", "kill", "ended"];
+/** What the founder reads about spend when we pause their ads (a network may take a while, or refuse at first) */
+const STOPPING_TEXT = "We told the network to switch them off; what they spend until they are off still counts.";
 /** The networks' review of a running ad is read this often */
 const REVIEW_EVERY_MS = 3600_000;
 
@@ -321,7 +325,7 @@ const TEXT_RULES: Record<AdNetworkId, { headlines: Rule; descriptions: Rule; key
   meta: { headlines: [1, 3, 40], descriptions: [1, 3, 500], keywords: null, images: [1, 3], videos: [1, 3] },
   snapchat: { headlines: [1, 1, 34], descriptions: [0, 1, 200], keywords: null, images: [1, 1], videos: [1, 1] },
   microsoft: { headlines: [3, 15, 30], descriptions: [2, 4, 90], keywords: [1, 50, 80], images: [0, 0], videos: [0, 0] },
-  tiktok: { headlines: [1, 1, 100], descriptions: [0, 1, 100], keywords: null, images: [1, 1], videos: [0, 0] }
+  tiktok: { headlines: [1, 1, 100], descriptions: [0, 0, 100], keywords: null, images: [0, 0], videos: [1, 1] }
 };
 /** Google Performance Max: keywords are optional search themes; images landscape and square, a logo, long headlines */
 const PMAX = { headlines: [3, 15, 30] as Rule, descriptions: [2, 5, 90] as Rule, keywords: [0, 25, 80] as Rule, images: [2, 10] as [number, number], longHeadlines: [1, 5, 90] as Rule, shortDescription: 60, businessName: 25 };
@@ -389,10 +393,13 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
   if (total < withFee(daily, ADS_FEE_BPS)) return { ok: false, error: "totalCapUsd must cover at least one day: the daily budget plus our fee." };
   // Snapchat's lifetime spend cap is at least $20 at the network (our fee on top)
   if (network === "snapchat" && total < withFee(2000, ADS_FEE_BPS)) return { ok: false, error: `totalCapUsd: at least ${money(withFee(2000, ADS_FEE_BPS) / 100)} on Snapchat ($20 at the network, the least Snapchat takes, plus our fee).` };
+  if (network === "tiktok" && (daily < TIKTOK_MIN.daily * 100 || total < withFee(TIKTOK_MIN.total * 100, ADS_FEE_BPS)))
+    return { ok: false, error: `dailyBudgetUsd: at least ${TIKTOK_MIN.daily} on TikTok, and totalCapUsd at least ${money(withFee(TIKTOK_MIN.total, ADS_FEE_BPS))} ($${TIKTOK_MIN.total} at the network, the least TikTok takes, plus our fee).` };
   // A job, housing or credit ad reaches all adults: 18+, no other age limit (Firmkit company files: research/ads-legal.md)
   const cat = String(pick(input.category, prev?.category) || "");
   const category = ["job", "housing", "credit"].includes(cat) ? (cat as "job" | "housing" | "credit") : undefined;
   const ageMin = category ? 18 : Math.max(18, Math.min(65, Math.floor(Number(pick(input.ageMin, prev?.ageMin ?? 18)) || 18)));
+  if (network === "tiktok" && !TIKTOK_AGE_MINS.includes(ageMin)) return { ok: false, error: `ageMin: ${TIKTOK_AGE_MINS.join(", ")} on TikTok (its age groups), not ${ageMin}.` };
   // The network's AI picks the audience (Google Performance Max, Meta Advantage+): the default for small budgets
   let automated: boolean | undefined;
   if (network === "google" || network === "meta") {
@@ -401,10 +408,10 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
     if (automated && network === "meta" && ageMin > ADVANTAGE_MAX_AGE_MIN) return { ok: false, error: `ageMin: Meta's Advantage+ audience keeps a youngest age of ${ADVANTAGE_MAX_AGE_MIN} at most; for an older audience, automated: false.` };
   }
   const pmax = network === "google" && automated === true;
-  // Videos, instead of images: Meta and Snapchat. Images given drop the videos drafted before, and the other way round
+  // Videos, instead of images: Meta, Snapchat and TikTok. Images given drop the videos drafted before, and the other way round
   const imagesGiven = input.image !== undefined || input.images !== undefined;
   const videoPaths = [...new Set(input.videos !== undefined ? lines(input.videos, 10, 300) : imagesGiven ? [] : (prev?.videos || []).map((v) => v.path))];
-  if (videoPaths.length && !TEXT_RULES[network].videos[1]) return { ok: false, error: `videos: Meta and Snapchat only; ${AD_NETWORK_LABEL[network]} takes ${network === "google" ? "images (Performance Max) or keywords (Search)" : network === "microsoft" ? "keywords" : "no video from here yet"}.` };
+  if (videoPaths.length && !TEXT_RULES[network].videos[1]) return { ok: false, error: `videos: ${NETWORKS.tiktok.unavailable(env) ? "Meta and Snapchat" : "Meta, Snapchat and TikTok"} only; ${AD_NETWORK_LABEL[network]} takes ${network === "google" ? "images (Performance Max) or keywords (Search)" : network === "microsoft" ? "keywords" : "no video from here yet"}.` };
   if (pmax && !input.image && !(Array.isArray(input.images) && input.images.length) && !prev?.images?.length) {
     return { ok: false, error: `Google Performance Max (the default up to $${ADS.automatedMaxDailyUsd} a day: Google's AI picks who sees it) needs images: a landscape (1.91:1, 1200x628) and a square (1:1, 1200x1200), a square logo, and 1 to 5 long headlines (90 characters). Or automated: false for a Search campaign on keywords, no images.` };
   }
@@ -439,6 +446,7 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
         : `none for ${AD_NETWORK_LABEL[network]}`;
   if (paths.length < minImages || paths.length > maxImages) return { ok: false, error: `images: ${what}. JPEG or PNG in the company's files (listFiles; uploadLink to add one).` };
   const [, maxVideos] = TEXT_RULES[network].videos;
+  if (network === "tiktok" && !videoPaths.length) return { ok: false, error: `videos: one for TikTok: ${videoSpecText(network)}, in the company's files (listFiles; uploadLink to add one).` };
   if (videoPaths.length > maxVideos) return { ok: false, error: `videos: ${maxVideos === 1 ? "one" : `1 to ${maxVideos}`} for ${AD_NETWORK_LABEL[network]}${maxVideos > 1 ? ", one ad each" : ""}.` };
   const videos: AdVideoRef[] = [];
   for (const p of videoPaths) {
@@ -753,28 +761,19 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
     const spec = specOf(row);
     const identity = await getIdentity(db, companyId);
     const account = await ensureAccount(env, net, company, spec.advertiser, String(identity?.country || spec.countries[0]), now);
-    let ext: AdExt = { ...extOf(row), account: account.external_id };
+    // As saved by now: another launch may have gone further between the first read and this one's claim
+    const claimed = (await getCampaign(db, companyId, id)) || row;
+    let ext: AdExt = { ...extOf(claimed), account: account.external_id };
     const save = async (next: AdExt) => {
       ext = { ...next, account: account.external_id };
       await setRow(db, id, { ext: JSON.stringify(ext) }, ["launching"]);
     };
-    const feeMul = 1 + row.fee_bps / 10_000;
     // In the account's currency (ads-fx.ts: the ECB's rate of the day)
     const rate = await usdPerUnit(account.currency);
     const made = await net.create(
       env,
       account,
-      {
-        id,
-        name: row.name,
-        companySlug: company.slug,
-        spec,
-        dailyBudgetMicros: Math.floor((row.daily_budget_cents * CENT_MICROS) / rate),
-        // The network's own lifetime cap where it has one: what the reservation pays for, less our fee
-        totalBudgetMicros: Math.floor(total / feeMul / rate),
-        startDate: row.start_date,
-        endDate: row.end_date
-      },
+      campaignInput(row, company.slug, rate),
       ext,
       save,
       (ref?: AdImageRef) => approvedImage(env, companyId, ref || spec.images?.[0]),
@@ -785,18 +784,26 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
     await save(done);
     const notes = made.notes.join(" ");
     // 3. On, when ads are live
-    const mayRun = adsLive(env) && !adsKilled(env) && (await cleared(db, (await getCampaign(db, companyId, id))!, now));
+    const mayRun = adsLive(env) && !adsKilled(env) && !net.pausedOnly?.(env) && (await cleared(db, (await getCampaign(db, companyId, id))!, now));
     // A start date ahead: the cron switches it on that day
     const later = !!row.start_date && row.start_date > dayOf(now);
     // Only with its ad made (Meta without our Page, Snapchat without our Public Profile: not yet)
     const goLive = mayRun && !later && !!ext.ad;
+    let asked: string | null = null;
     if (goLive) {
       // Known before it is asked: an answer that gets lost leaves a campaign that may run (maybeOn)
       // (a launch that took over 15 minutes may be back at approved by now, its money free to go back)
-      if (!(await setRow(db, id, { live: 1 }, ["launching"], now))) throw new Error("The launch took too long and was set back: launch it again.");
+      asked = await askOn(db, id, "launching", now);
+      if (!asked) throw new Error("The launch took too long and was set back: launch it again.");
       await net.setStatus(env, account, ext, true);
     }
-    await setRow(db, id, { status: goLive ? "active" : "paused", pause_reason: goLive ? null : mayRun && later && ext.ad ? "start" : "waiting", live: goLive || row.live ? 1 : 0, launched_at: nowIso(now), last_error: notes || null }, ["launching"], now);
+    const saved = await setRow(db, id, { status: goLive ? "active" : "paused", pause_reason: goLive ? null : mayRun && later && ext.ad ? "start" : "waiting", live: goLive || claimed.live ? 1 : 0, launched_at: nowIso(now), last_error: notes || null }, ["launching"], now);
+    if (asked) await answeredOn(db, id, asked);
+    // It took so long that the tick set it back: what the network switched on just now goes off again
+    if (asked && !saved && (await getCampaign(db, companyId, id))?.status !== "active") {
+      await settleOff(env, row, now);
+      return { ok: false, error: "The launch took too long and was set back: launch it again." };
+    }
     return { ok: true, row: (await getCampaign(db, companyId, id))! };
   } catch (e) {
     if (e instanceof AdNotReady) {
@@ -829,13 +836,9 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
  *  The network doesn't take that: it counts as running, so its spend is read and every stop works (false). */
 async function maybeOn(env: AdsEnv, row: CampaignRow, why: string, now: number): Promise<boolean> {
   const account = await accountOf(env.DB, row);
-  try {
-    if (account) await NETWORKS[row.network].setStatus(env, account, extOf(row), false);
-    return await setRow(env.DB, row.id, { status: "approved", last_error: why.slice(0, 500) }, ["launching"], now);
-  } catch {
-    await setRow(env.DB, row.id, { status: "active", pause_reason: null, launched_at: nowIso(now), last_error: why.slice(0, 500) }, ["launching"], now);
-    return false;
-  }
+  if (!account || !(await switchOff(env, row, account, now))) return setRow(env.DB, row.id, { status: "approved", last_error: why.slice(0, 500) }, ["launching"], now);
+  await setRow(env.DB, row.id, { status: "active", pause_reason: null, launched_at: nowIso(now), last_error: why.slice(0, 500) }, ["launching"], now);
+  return false;
 }
 
 /** A campaign whose video the network refused or never finished: stopped (the reservation back, once, through the
@@ -855,6 +858,80 @@ async function endForVideo(env: AdsEnv, row: CampaignRow, why: string, now: numb
   ]).catch(() => {});
 }
 
+const FINISH_MS = 15 * 60_000;
+/** A TikTok campaign made without its ad (no TikTok account was linked to its ad account yet: that takes the ad
+ *  account, which its launch makes): the ad made now, as approved, switched off; the campaign stays paused and is
+ *  resumed as any other. Admin finish-ad. Its pause_reason "finishing" is the claim: one at a time. */
+export async function finishAd(env: AdsEnv, companyId: string, id: string, now = Date.now()): Promise<{ ok: true; row: CampaignRow } | { ok: false; error: string; waiting?: true }> {
+  const db = env.DB;
+  const row = await getCampaign(db, companyId, id);
+  if (!row) return { ok: false, error: "No such campaign of this company." };
+  const net = NETWORKS[row.network];
+  if (row.network !== "tiktok") return { ok: false, error: "Only for a TikTok campaign." };
+  if (row.status !== "paused" || !["waiting", "founder", "admin", "finishing"].includes(row.pause_reason || "")) return { ok: false, error: `It is ${row.status}${row.pause_reason ? ` (${row.pause_reason})` : ""}: only a paused campaign that waits for its ad is finished.` };
+  if (extOf(row).ad || !extOf(row).campaign) return { ok: false, error: extOf(row).ad ? "Its ad is made already." : "It isn't made at the network." };
+  if (adsKilled(env)) return { ok: false, error: "Ads are switched off platform-wide for now." };
+  const why = (await adsDpa(env, companyId, row.network)) || net.unavailable(env);
+  if (why) return { ok: false, error: why };
+  const company = await db.prepare(`SELECT slug, user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ slug: string; user_id: string }>();
+  if (!company || company.user_id !== row.user_id) return { ok: false, error: "The company changed owner since it was approved: stop it." };
+  const prof = await adProfile(db, companyId);
+  if (prof?.ended_at || prof?.frozen_at) return { ok: false, error: "The ads service of this company has ended or is frozen." };
+  const st = await founderStanding(env, company.user_id, now);
+  if (st.tier === 0) return { ok: false, error: st.why || "Ads aren't possible for this account now." };
+  if (row.end_date && row.end_date < dayOf(now)) return { ok: false, error: "Its end date passed; stop it." };
+  // The approval is for this very version (a paused campaign can't be edited; its video's bytes are checked again below)
+  if (!(await db.prepare(`SELECT 1 AS x FROM ad_approval WHERE campaign_id = ? AND spec_hash = ? AND company_id = ? AND user_id = ?`).bind(id, row.spec_hash, companyId, company.user_id).first())) return { ok: false, error: "No approval of the owner for this version of it." };
+  const account = await accountOf(db, row);
+  if (!account) return { ok: false, error: "No account at the network for this company." };
+  // Why it was paused, kept on the row (ext.was) while its ad is made: one cut off goes back to that (not known: the
+  // founder's, which nothing resumes by itself)
+  let back = row.pause_reason === "finishing" ? extOf(row).was || "founder" : row.pause_reason;
+  const claim = await db.prepare(`UPDATE ad_campaign SET ext = json_set(ext, '$.was', ?5), pause_reason = 'finishing', updated_at = ?2 WHERE id = ?1 AND status = 'paused' AND pause_reason = ?3 AND (?3 != 'finishing' OR updated_at < ?4)`).bind(id, nowIso(now), row.pause_reason, nowIso(now - FINISH_MS), back).run();
+  if (!claim.meta?.changes) return { ok: false, error: "Its ad is being made already, or it changed just now: read it again." };
+  const mine = (sets: string, ...values: unknown[]) => db.prepare(`UPDATE ad_campaign SET ${sets}, updated_at = ?2 WHERE id = ?1 AND status = 'paused' AND pause_reason = 'finishing'`).bind(id, nowIso(), ...values).run();
+  try {
+    // As saved now: another finish may have ended between the read and the claim
+    const fresh = (await getCampaign(db, companyId, id))!;
+    if (extOf(fresh).ad) return { ok: false, error: "Its ad is made already." };
+    const save = async (ext: AdExt) => {
+      if (!(await mine("ext = ?3", JSON.stringify({ ...ext, account: account.external_id }))).meta?.changes) throw new Error("It was stopped or changed meanwhile: read it again.");
+    };
+    const made = await net.create(
+      env,
+      account,
+      campaignInput(fresh, company.slug, await usdPerUnit(account.currency)),
+      { ...extOf(fresh), account: account.external_id },
+      save,
+      (ref?: AdImageRef) => approvedImage(env, companyId, ref || specOf(fresh).images?.[0]),
+      (ref: AdVideoRef) => approvedVideo(env, companyId, ref)
+    );
+    await mine("last_error = ?3", made.notes.join(" ") || null);
+    if (!made.ext.ad) return { ok: false, error: made.notes.join(" ") || "Its ad isn't made yet." };
+    // Its start date is ahead: the cron switches it on that day, as after a launch with its ad
+    if (back === "waiting" && adsLive(env) && !net.pausedOnly?.(env) && row.start_date && row.start_date > dayOf(now)) back = "start";
+  } catch (e) {
+    if (e instanceof AdNotReady) return { ok: false, waiting: true, error: `${e.message} Run finish-ad again in a few minutes: it goes on where it stopped.` };
+    return { ok: false, error: String((e as Error)?.message || e).slice(0, 500) };
+  } finally {
+    await mine("ext = json_remove(ext, '$.was'), pause_reason = ?3", back);
+  }
+  return { ok: true, row: (await getCampaign(db, companyId, id))! };
+}
+
+/** A campaign as the networks make it: its budgets in the account's currency (rate: dollars per unit), the total what
+ *  the reservation pays for, less our fee (the network's own lifetime cap where it has one). */
+const campaignInput = (row: CampaignRow, companySlug: string, rate: number): AdCampaignInput => ({
+  id: row.id,
+  name: row.name,
+  companySlug,
+  spec: specOf(row),
+  dailyBudgetMicros: Math.floor((row.daily_budget_cents * CENT_MICROS) / rate),
+  totalBudgetMicros: Math.floor((row.total_cap_cents * CENT_MICROS) / (1 + row.fee_bps / 10_000) / rate),
+  startDate: row.start_date,
+  endDate: row.end_date
+});
+
 /** The network checks a campaign as it would be made, spending nothing
  *  (Google's validateOnly, after Performance Max's text assets are made;
  *  admin "validate"): null when it would be
@@ -870,7 +947,7 @@ export async function validateCampaign(env: AdsEnv, row: CampaignRow): Promise<{
   const why = await net.validate(
     env,
     account,
-    { id: row.id, name: row.name, companySlug: company.slug, spec: specOf(row), dailyBudgetMicros: Math.floor((row.daily_budget_cents * CENT_MICROS) / rate), totalBudgetMicros: Math.floor((row.total_cap_cents * CENT_MICROS) / (1 + row.fee_bps / 10_000) / rate), startDate: row.start_date, endDate: row.end_date },
+    campaignInput(row, company.slug, rate),
     (ref) => approvedImage(env, row.company_id, ref || specOf(row).images?.[0])
   );
   return why ? { ok: false, error: why } : { ok: true };
@@ -882,13 +959,130 @@ async function accountOf(db: D1Database, row: CampaignRow): Promise<AdAccountRow
   return db.prepare(`SELECT * FROM ad_account WHERE company_id = ? AND network = ?`).bind(row.company_id, row.network).first<AdAccountRow>();
 }
 
-/** Switch a running campaign off at the network (reason: why). */
-export async function pauseCampaign(env: AdsEnv, row: CampaignRow, reason: string, now = Date.now()): Promise<{ ok: true } | { ok: false; error: string }> {
+// The row says what must be true, and the ticks make it so (research/ads-build.md, "On and off"):
+// - status "active" (or "launching"): it may run. "paused", "stopped", "approved": it must be off. A pause or stop writes that
+//   first and calls the network after; a network that refuses changes nothing in the row.
+// - ext.on: it may be on at the network. Written before a call that switches it on; taken away only by an off the network
+//   confirmed after that call was over. "ask <time>": the call is out, or its answer got lost (over after ASK_MS).
+//   "on <time>": answered.
+// - ext.off: when an off was last confirmed. It ran (live) and has neither: from before these marks, so it may be on.
+// - ext.refused: the network's words when it last refused the off. ext.due: since when an off has no answer (the worker
+//   was cut off while the network hung). ext.told: when an admin heard of either.
+// - ext.crossed: a resume and an earlier off passed each other: "active" here, maybe off there (adminView). Only shown.
+// - ext.tried, ext.read: when a tick last began to ask it off, or to read it (before the call: the ticks take turns by it).
+// - So: must be off, and ext.on is there: every tick switches it off and reads its spend, and it isn't closed.
+const ASK_MS = 15 * 60_000;
+const onMark = (kind: "ask" | "on", now: number) => `${kind} ${nowIso(now)} ${crypto.randomUUID().slice(0, 8)}`;
+
+/** Before a call that switches it on: it may be on from here (its mark; null: it changed meanwhile, ask nothing). From "paused" also the claim (a pause or stop since it was
+ *  read wins: its reason is another one). */
+async function askOn(db: D1Database, id: string, from: "launching" | "paused", now: number, reason: string | null = null, sets: Record<string, unknown> = {}): Promise<string | null> {
+  const keys = Object.keys(sets);
+  const mark = onMark("ask", now);
+  const r = await db
+    .prepare(
+      `UPDATE ad_campaign SET live = 1, ext = json_remove(json_set(ext, '$.on', ?1), '$.refused', '$.told', '$.due', '$.off', '$.crossed'), updated_at = ?2${from === "paused" ? ", status = 'active', pause_reason = NULL" : ""}${keys.map((k, i) => `, ${k} = ?${5 + i}`).join("")}
+        WHERE id = ?3 AND status = '${from}'${from === "paused" ? " AND pause_reason IS ?4" : " AND ?4 IS NULL"}`
+    )
+    .bind(mark, nowIso(now), id, reason, ...keys.map((k) => sets[k] ?? null))
+    .run();
+  return r.meta?.changes ? mark : null;
+}
+/** The network answered that it is on: that call is over (a newer call's mark stays). */
+const answeredOn = (db: D1Database, id: string, mark: string) =>
+  db.prepare(`UPDATE ad_campaign SET ext = json_set(ext, '$.on', ?2) WHERE id = ?1 AND (json_extract(ext, '$.on') IS NULL OR json_extract(ext, '$.on') = ?3)`).bind(id, onMark("on", Date.now()), mark).run();
+
+/** A pause or stop on the row, before the network is asked (one that ran without a mark gets it here). keep: the
+ *  reasons of a pause that stay as they are. */
+async function wantOff(db: D1Database, id: string, sets: Record<string, unknown>, now: number, keep: readonly string[] = []): Promise<boolean> {
+  const keys = Object.keys(sets);
+  const r = await db
+    .prepare(`UPDATE ad_campaign SET ext = CASE WHEN status = 'active' AND json_extract(ext, '$.on') IS NULL THEN json_set(ext, '$.on', ?1) ELSE ext END, updated_at = ?2, ${keys.map((k, i) => (k === "pause_reason" && keep.length ? `${k} = CASE WHEN status = 'paused' AND pause_reason IN (${keep.map((x) => `'${x}'`).join(", ")}) THEN pause_reason ELSE ?${4 + i} END` : `${k} = ?${4 + i}`)).join(", ")} WHERE id = ?3 AND status IN ('active', 'paused')`)
+    .bind(onMark("on", now), nowIso(now), id, ...keys.map((k) => sets[k] ?? null))
+    .run();
+  return !!r.meta?.changes;
+}
+
+/** Must be off and may be on, one campaign or all: since when that is (ext.due), until the network answers. One that ran
+ *  before these marks gets ext.on here. */
+async function markDue(db: D1Database, now: number, id: string | null = null): Promise<void> {
+  const where = `(?2 IS NULL OR id = ?2) AND json_extract(ext, '$.campaign') IS NOT NULL`;
+  await db.prepare(`UPDATE ad_campaign SET ext = json_set(ext, '$.on', ?1) WHERE ${where} AND status IN ('approved', 'paused', 'stopped') AND live = 1 AND json_extract(ext, '$.on') IS NULL AND json_extract(ext, '$.off') IS NULL`).bind(`on ${nowIso(now)} before`, id).run();
+  await db.prepare(`UPDATE ad_campaign SET ext = json_set(ext, '$.due', ?1) WHERE ${where} AND status IN ('approved', 'paused', 'stopped') AND json_extract(ext, '$.on') IS NOT NULL AND json_extract(ext, '$.due') IS NULL`).bind(nowIso(now), id).run();
+}
+
+/** Off at the network: null, or why it isn't (its words, kept on the row for the ticks and the admins' email). Never throws for the network. */
+async function switchOff(env: AdsEnv, row: CampaignRow, account: AdAccountRow, now: number): Promise<string | null> {
+  const seen = extOf((await getCampaign(env.DB, row.company_id, row.id)) || row).on || null;
+  // A launch cut off, too: no answer to this is told by a later tick
+  await env.DB.prepare(`UPDATE ad_campaign SET ext = json_set(ext, '$.due', ?2) WHERE id = ?1 AND status NOT IN ('active', 'closed') AND json_extract(ext, '$.due') IS NULL`).bind(row.id, nowIso(now)).run();
+  // Resumed or launched while this off was out: which of the two the network took last isn't known
+  const crossed = async () => {
+    if (WANTS_OFF.has(row.status)) await env.DB.prepare(`UPDATE ad_campaign SET ext = json_set(ext, '$.crossed', ?2) WHERE id = ?1 AND status IN ('launching', 'active')`).bind(row.id, nowIso(now)).run();
+  };
+  try {
+    await NETWORKS[row.network].setStatus(env, account, extOf(row), false);
+  } catch (e) {
+    const why = String((e as Error)?.message || e).slice(0, 300) || "no answer";
+    await env.DB.prepare(`UPDATE ad_campaign SET ext = CASE WHEN status IN ('approved', 'paused', 'stopped') AND json_extract(ext, '$.on') IS NOT NULL THEN json_remove(json_set(ext, '$.refused', ?2), '$.due') ELSE json_remove(ext, '$.due') END WHERE id = ?1`).bind(row.id, why).run();
+    await crossed();
+    return why;
+  }
+  // An on that is still on its way may land after this off: the mark stays until its call is surely over
+  const over = !seen?.startsWith("ask ") || (Date.parse(seen.split(" ")[1]) || 0) <= now - ASK_MS;
+  await env.DB.prepare(`UPDATE ad_campaign SET ext = CASE WHEN ?3 = 1 AND json_extract(ext, '$.on') IS ?2 THEN json_set(json_remove(ext, '$.on', '$.refused', '$.told', '$.due'), '$.off', ?4) ELSE json_remove(ext, '$.refused', '$.told', '$.due') END WHERE id = ?1`)
+    .bind(row.id, seen, over ? 1 : 0, nowIso(now))
+    .run();
+  await crossed();
+  return null;
+}
+
+/** What must be off and may be on, by the row as it is now: off at the network (null: it is off, or never was on; else why not). */
+async function settleOff(env: AdsEnv, row: CampaignRow, now: number): Promise<string | null> {
+  await markDue(env.DB, now, row.id);
+  const cur = await getCampaign(env.DB, row.company_id, row.id);
+  if (!cur || !WANTS_OFF.has(cur.status) || !extOf(cur).on || !extOf(cur).campaign) return null;
+  const account = await accountOf(env.DB, cur);
+  return account ? switchOff(env, cur, account, now) : null;
+}
+
+const TELL_OFF_MS = 6 * 3600_000;
+/** An off without an answer for this long: its worker was cut off (a call ends within 2 minutes, the ticks are 15 apart) */
+const NO_ANSWER_MS = 10 * 60_000;
+/** Campaigns the network didn't switch off (refused, or no answer): one email per network, when one of them wasn't told in
+ *  the last 6 hours. Before the tick's calls (what the last one left: a hanging network cuts a tick off) and after them. */
+async function tellStillOn(env: AdsEnv, now: number): Promise<void> {
+  const { results } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE status IN ('launching', 'approved', 'paused', 'stopped') AND ((status != 'launching' AND json_extract(ext, '$.refused') IS NOT NULL) OR json_extract(ext, '$.due') <= ?) LIMIT 500`).bind(nowIso(now - NO_ANSWER_MS)).all<CampaignRow>();
+  const by = new Map<AdNetworkId, CampaignRow[]>();
+  for (const r of results ?? []) by.set(r.network, [...(by.get(r.network) || []), r]);
+  for (const [network, rows] of by) {
+    if (!rows.some((r) => (Date.parse(extOf(r).told || "") || 0) <= now - TELL_OFF_MS)) continue;
+    // Claimed first (two ticks at once send one email)
+    const mine: CampaignRow[] = [];
+    for (const r of rows) {
+      const c = await env.DB.prepare(`UPDATE ad_campaign SET ext = json_set(ext, '$.told', ?2) WHERE id = ?1 AND json_extract(ext, '$.told') IS ?3 AND (json_extract(ext, '$.refused') IS NOT NULL OR json_extract(ext, '$.due') IS NOT NULL)`).bind(r.id, nowIso(now), extOf(r).told ?? null).run();
+      if (c.meta?.changes) mine.push(r);
+    }
+    if (!mine.length) continue;
+    const lines = mine.slice(0, 50).map((r) => `<li>${esc(r.id)} (${esc(r.name)}, company ${esc(r.company_id)}, ad account ${esc(extOf(r).account || "?")}): ${r.status}${r.pause_reason ? `, ${esc(r.pause_reason)}` : ""}. ${extOf(r).refused ? `It said: ${esc(extOf(r).refused)}` : `No answer since ${esc(extOf(r).due)}`}</li>`);
+    const label = AD_NETWORK_LABEL[network];
+    const sent = await alertOwner(
+      env,
+      null,
+      `Ads: campaigns ${label} didn't switch off`,
+      `<p>These ${mine.length} campaigns must be off on ${esc(label)}, but it didn't take it. They may still run and spend. We try again every 15 minutes and read their spend; switch them off there by hand if this goes on. A stopped one is closed once it is off (one that is gone or dead there: admin close).</p><ul>${lines.join("")}</ul>${mine.length > 50 ? `<p>And ${mine.length - 50} more.</p>` : ""}`
+    ).catch(() => false);
+    // Not sent: the next tick tells it
+    if (!sent) for (const r of mine) await env.DB.prepare(`UPDATE ad_campaign SET ext = json_remove(ext, '$.told') WHERE id = ?1 AND json_extract(ext, '$.told') = ?2`).bind(r.id, nowIso(now)).run();
+  }
+}
+
+/** Pause a campaign (reason: why; one of ours that it has already stays): on the row at once, then off at the network. stillOn: the network didn't take it yet, the ticks go on trying. */
+export async function pauseCampaign(env: AdsEnv, row: CampaignRow, reason: string, now = Date.now()): Promise<{ ok: true; stillOn?: string } | { ok: false; error: string }> {
   if (row.status !== "active" && row.status !== "paused") return { ok: false, error: `It is ${row.status}: only a running or paused campaign pauses.` };
-  const account = await accountOf(env.DB, row);
-  if (account && extOf(row).campaign) await NETWORKS[row.network].setStatus(env, account, extOf(row), false);
-  await setRow(env.DB, row.id, { status: "paused", pause_reason: reason }, ["active", "paused"], now);
-  return { ok: true };
+  if (!(await wantOff(env.DB, row.id, { status: "paused", pause_reason: reason }, now, ADMIN_ONLY_RESUME.has(reason) ? [...ADMIN_ONLY_RESUME] : OUR_PAUSE))) return { ok: false, error: "It changed just now; read it again." };
+  const stillOn = await settleOff(env, row, now);
+  return { ok: true, ...(stillOn ? { stillOn } : {}) };
 }
 
 /** Switch a paused campaign on again (ads live, no kill switch, the balance not below zero nor frozen). */
@@ -914,6 +1108,8 @@ export async function resumeCampaign(env: AdsEnv, row: CampaignRow, now = Date.n
   }
   if (!adsLive(env)) return { ok: false, error: "Ads aren't live yet: the campaign stays paused at the network until we enable ads." };
   if (adsKilled(env)) return { ok: false, error: "Ads are switched off platform-wide for now." };
+  const pausedOnly = NETWORKS[row.network].pausedOnly?.(env);
+  if (pausedOnly) return { ok: false, error: pausedOnly };
   if (row.end_date && row.end_date < dayOf(now)) return { ok: false, error: "Its end date passed; stop it and draft a new one." };
   const ok = await eligible(env, row.company_id);
   if (!ok.ok) return ok;
@@ -928,28 +1124,31 @@ export async function resumeCampaign(env: AdsEnv, row: CampaignRow, now = Date.n
   const account = await accountOf(env.DB, row);
   if (!account || !extOf(row).campaign) return { ok: false, error: "It isn't made at the network; nothing to resume." };
   if (!extOf(row).ad) return { ok: false, error: `Its ad isn't made yet: ${NETWORKS[row.network].notes(env).slice(1).join(" ") || "the network's setup isn't finished"}` };
-  // Claimed first: a stop meanwhile finds it active and switches it off again
-  if (!(await setRow(env.DB, row.id, { status: "active", pause_reason: null, live: 1, ...(row.pause_reason === "overspend" ? { spend_day: dayOf(now), spend_day_start_micros: row.spent_micros } : {}) }, ["paused"], now))) return { ok: false, error: "It changed just now; read it again." };
+  // Claimed first: a pause or stop from here on says so on the row
+  const asked = await askOn(env.DB, row.id, "paused", now, row.pause_reason, row.pause_reason === "overspend" ? { spend_day: dayOf(now), spend_day_start_micros: row.spent_micros } : {});
+  if (!asked) return { ok: false, error: "It changed just now; read it again." };
   try {
     await NETWORKS[row.network].setStatus(env, account, extOf(row), true);
   } catch (e) {
-    // Its answer may be what got lost: off again before it counts as paused. Not even that: it stays active, its spend read and its cap kept
-    const off = await NETWORKS[row.network].setStatus(env, account, extOf(row), false).then(
-      () => true,
-      () => false
-    );
-    if (off) await setRow(env.DB, row.id, { status: "paused", pause_reason: row.pause_reason }, ["active"]);
+    // Its answer may be what got lost: paused again, and off (refused, or an on that lands late: the ticks go on)
+    await setRow(env.DB, row.id, { status: "paused", pause_reason: row.pause_reason }, ["active"]);
+    await settleOff(env, row, now);
     throw e;
   }
-  return { ok: true };
+  await answeredOn(env.DB, row.id, asked);
+  // Stopped or paused while the network switched it on: their off may have come first, so off again
+  const cur = await getCampaign(env.DB, row.company_id, row.id);
+  if (cur?.status === "active") return { ok: true };
+  const stillOn = await settleOff(env, row, now);
+  return { ok: false, error: `It was stopped or paused meanwhile, so it ${stillOn ? "goes off again: the network hasn't taken that yet, we keep trying" : "stays off"}.` };
 }
 
 /** Where a campaign is stopped: its reservation less a few hours of the daily budget (late reports). */
 const capLine = (row: CampaignRow) => row.reserved_micros - Math.round((gross(row, row.daily_budget_cents * CENT_MICROS) * ADS.capMarginHours) / 24);
 
-/** Stop for good: switched off at the network; closed (the rest of the
- *  reservation back) once its numbers settled, at once when it never ran. */
-export async function stopCampaign(env: AdsEnv, read: CampaignRow, reason: string, now = Date.now()): Promise<{ ok: true; row: CampaignRow } | { ok: false; error: string }> {
+/** Stop for good: on the row at once, then off at the network (stillOn: it didn't take it yet, the ticks go
+ *  on trying); closed (the rest of the reservation back) once its numbers settled, at once when it never ran. */
+export async function stopCampaign(env: AdsEnv, read: CampaignRow, reason: string, now = Date.now()): Promise<{ ok: true; row: CampaignRow; stillOn?: string } | { ok: false; error: string }> {
   const row = await recoverHold(env.DB, read);
   // An approved launch that stopped half-way: its reservation back, what was made removed
   if (row.status === "approved" && row.reserved_micros) {
@@ -963,12 +1162,11 @@ export async function stopCampaign(env: AdsEnv, read: CampaignRow, reason: strin
     return d.ok ? { ok: true, row: (await getCampaign(env.DB, row.company_id, row.id))! } : d;
   }
   if (row.status !== "active" && row.status !== "paused") return { ok: false, error: `It is ${row.status}.` };
-  const account = await accountOf(env.DB, row);
-  if (account && extOf(row).campaign) await NETWORKS[row.network].setStatus(env, account, extOf(row), false);
-  await setRow(env.DB, row.id, { status: "stopped", pause_reason: reason, stopped_at: nowIso(now) }, ["active", "paused"], now);
+  if (!(await wantOff(env.DB, row.id, { status: "stopped", pause_reason: reason, stopped_at: nowIso(now) }, now))) return { ok: false, error: `It is ${(await getCampaign(env.DB, row.company_id, row.id))?.status || "gone"}.` };
+  const stillOn = await settleOff(env, row, now);
   const after = (await getCampaign(env.DB, row.company_id, row.id))!;
   if (!after.live) await closeCampaign(env, after, now);
-  return { ok: true, row: (await getCampaign(env.DB, row.company_id, row.id))! };
+  return { ok: true, row: (await getCampaign(env.DB, row.company_id, row.id))!, ...(stillOn ? { stillOn } : {}) };
 }
 
 /** A stopped campaign's last numbers read, the unused reservation back to
@@ -992,6 +1190,8 @@ export async function closeCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
   if (account && ext.campaign) {
     try {
       await NETWORKS[fresh.network].remove(env, account, ext);
+      // Gone there: nothing left to switch off, also when this close is cut off here
+      await env.DB.prepare(`UPDATE ad_campaign SET ext = json_set(json_remove(ext, '$.on', '$.refused', '$.told', '$.due'), '$.off', ?) WHERE id = ?`).bind(nowIso(now), fresh.id).run();
     } catch (e) {
       err = `Not removed at the network: ${String((e as Error)?.message || e).slice(0, 300)}`;
     }
@@ -1043,6 +1243,8 @@ async function syncNumbers(env: AdsEnv, row: CampaignRow, account: AdAccountRow,
   )
     .bind(Math.max(s.spendMicros, row.spent_micros), charged, overage, s.impressions, s.clicks, s.conversions, nowIso(now), nowIso(now), today, dayStart, nowIso(now), row.id)
     .run();
+  // Beside what was transferred to its ad account, in that account's currency
+  if (NETWORKS[row.network].prepaid) await env.DB.prepare(`UPDATE ad_transfer SET spent_micros = MAX(spent_micros, ?) WHERE campaign_id = ?`).bind(raw.spendMicros, row.id).run();
   if (overage > 0 && row.overage_micros === 0) console.error("ads: network spent past the reservation", row.id, overage);
   return s;
 }
@@ -1053,10 +1255,21 @@ export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
   if (row.status === "stopped" && !row.live) return closeCampaign(env, row, now);
   const account = await accountOf(env.DB, row);
   if (!account || !extOf(row).campaign) return;
+  // Nothing may run (the kill switch, ADS_LIVE off, a network closed again: TIKTOK_ADS_OPEN unset): off before its
+  // numbers are read, since a report that fails must not keep it running. Read all the same: it may have spent, or run on
+  const off = offFor(env, row.network);
+  if (row.status === "active" && off) {
+    await pauseCampaign(env, row, off, now);
+    await syncNumbers(env, row, account, now);
+    return;
+  }
+  // Must be off and may be on (refused, or cut off half-way): off, first of all
+  // (this tick's first pass asked already: its answer, or that there is none yet)
+  const x = extOf(row);
+  const stillOn = x.tried === nowIso(now) ? (x.on && (x.refused || (x.due ? "no answer yet" : ""))) || null : await settleOff(env, row, now);
   if (row.status === "stopped") {
-    if (Date.parse(row.stopped_at || "") <= now - ADS.settleDays * DAY_MS) return closeCampaign(env, row, now);
-    // Off again each time (a resume that raced the stop could have switched it on)
-    await NETWORKS[row.network].setStatus(env, account, extOf(row), false);
+    // Closed (its rest given back) only once it is off there: until then it may spend. A suspended account runs nothing
+    if (Date.parse(row.stopped_at || "") <= now - ADS.settleDays * DAY_MS && (!stillOn || account.status === "suspended")) return closeCampaign(env, row, now);
     await syncNumbers(env, row, account, now);
     return;
   }
@@ -1075,7 +1288,8 @@ export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
   }
   if (r.status === "paused" && r.end_date && r.end_date < dayOf(now)) return void (await stopCampaign(env, r, "end", now));
   // The network rejected the ad (read hourly): paused, a strike; 2 within 7 days stop every campaign of the founder
-  if ((r.status === "active" || r.status === "paused") && r.pause_reason !== "rejected" && extOf(r).ad && NETWORKS[r.network].review && !(r.reviewed_at && Date.parse(r.reviewed_at) > now - REVIEW_EVERY_MS)) {
+  // (not with the kill switch on: nothing runs, and a review that hangs would only take the tick's time)
+  if ((r.status === "active" || r.status === "paused") && !adsKilled(env) && r.pause_reason !== "rejected" && extOf(r).ad && NETWORKS[r.network].review && !(r.reviewed_at && Date.parse(r.reviewed_at) > now - REVIEW_EVERY_MS)) {
     const rev = await NETWORKS[r.network].review!(env, account, extOf(r)).catch((e) => {
       console.error("ads: review status not read", r.id, String((e as Error)?.message || e).slice(0, 200));
       return null;
@@ -1091,8 +1305,6 @@ export async function checkCampaign(env: AdsEnv, row: CampaignRow, now = Date.no
     if (await bannedReason(env.DB, person)) return void (await pauseCampaign(env, r, "banned", now));
     if (await holdOf(env.DB, person)) return void (await pauseCampaign(env, r, "review", now));
   }
-  if (adsKilled(env)) return void (await pauseCampaign(env, r, "kill", now));
-  if (!adsLive(env)) return void (await pauseCampaign(env, r, "waiting", now));
   // Pricing v3 (billing-cycle.ts): a declined card or the monthly spending limit reached stops ads at once
   if (person && (await billingState(env as Parameters<typeof billingState>[0], person, now))?.adsStop) return void (await pauseCampaign(env, r, "billing", now));
   if (gross(r, r.spent_micros) >= capLine(r)) {
@@ -1131,13 +1343,8 @@ export async function recordSuspension(env: AdsEnv, companyId: string, network: 
   const { results } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE company_id = ? AND network = ? AND status IN ('active', 'paused', 'approved')`).bind(companyId, network).all<CampaignRow>();
   let stopped = 0;
   for (const row of results ?? []) {
-    try {
-      if ((await stopCampaign(env, row, "admin", now)).ok) stopped++;
-    } catch (e) {
-      // A suspended account may refuse every call: stopped here, the money settles as usual
-      await setRow(env.DB, row.id, { status: "stopped", pause_reason: "admin", stopped_at: nowIso(now), last_error: String((e as Error)?.message || e).slice(0, 300) }, ["active", "paused"], now);
-      stopped++;
-    }
+    // (a suspended account may refuse every call: stopped here all the same, the money settles as usual)
+    if ((await stopCampaign(env, row, "admin", now)).ok) stopped++;
   }
   // The person behind it: every other campaign paused, Tier 0 until a person reviews it
   await holdAndStop(env, c.user_id, "suspended", `${AD_NETWORK_LABEL[network]} suspended or warned this advertiser: ${reason}`, now);
@@ -1161,9 +1368,7 @@ export async function stopFounderAds(env: AdsEnv, userId: string, reason: string
       else if (!ADMIN_ONLY_RESUME.has(row.pause_reason || "") && row.pause_reason !== "start" && row.pause_reason !== "landing") await setRow(env.DB, row.id, { pause_reason: reason }, ["paused"], now);
       n++;
     } catch (e) {
-      // The network refused the pause: the reason is kept, the tick's stale and kill checks go on, and an admin hears of it
-      await setRow(env.DB, row.id, { last_error: `Not paused at the network: ${String((e as Error)?.message || e).slice(0, 300)}` }, ["active"], now);
-      await alertOwner(env, null, "Ads: a campaign could not be paused", `<p>Campaign ${esc(row.id)} (${esc(row.network)}) of user ${esc(userId)} should be paused (${esc(reason)}) but the network refused: ${esc(String((e as Error)?.message || e).slice(0, 300))}. Pause it at the network by hand.</p>`);
+      console.error("ads: campaign not paused", row.id, String((e as Error)?.message || e).slice(0, 200));
     }
   }
   return n;
@@ -1177,7 +1382,7 @@ export async function holdAndStop(env: AdsEnv, userId: string, reason: "dispute"
   if (isNew) {
     await alertOwner(env, null, `Ads: a founder's ads stopped (${reason})`, `<p>User ${esc(userId)}: ${esc(detail)}. ${n} campaigns paused; they stay at Tier 0 until an admin clears the hold (ads hold-clear).</p>`);
     const any = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE company_id IN (SELECT id FROM "company" WHERE user_id = ?) ORDER BY updated_at DESC LIMIT 1`).bind(userId).first<CampaignRow>();
-    if (any) await tell(env, any, "Your ads are paused for a review", [`Every ad campaign of yours is paused: ${PAUSE_TEXT[reason] || detail}. We look at it and email you; nothing more is spent meanwhile.`]);
+    if (any) await tell(env, any, "Your ads are paused for a review", [`Every ad campaign of yours is paused: ${PAUSE_TEXT[reason] || detail}. We look at it and email you. ${STOPPING_TEXT}`]);
   }
   return n;
 }
@@ -1241,7 +1446,7 @@ export async function endCompanyAds(env: AdsEnv, companyId: string, reason: stri
     try {
       if ((await stopCampaign(env, row, "ended", now)).ok) n++;
     } catch (e) {
-      // The network didn't take the stop: it stays as it is (paused for "ended"), and the tick tries again
+      // Not stopped (a network that refuses is no error: the ticks go on with it): the tick tries again
       await setRow(env.DB, row.id, { pause_reason: "ended", last_error: String((e as Error)?.message || e).slice(0, 300) }, ["active", "paused"], now);
     }
   }
@@ -1271,15 +1476,81 @@ export async function stopForTransfer(env: AdsEnv, companyId: string, now = Date
   return n;
 }
 
-/** Every 15 minutes (worker.ts): the open campaigns, least recently read first. */
+/** Why nothing may run at a network now: the kill switch, ADS_LIVE off, or the network closed again (TIKTOK_ADS_OPEN unset). */
+const offFor = (env: AdsEnv, network: AdNetworkId): "kill" | "waiting" | null => (adsKilled(env) ? "kill" : !adsLive(env) || NETWORKS[network].pausedOnly?.(env) ? "waiting" : null);
+
+// The tick's time and calls. Cloudflare ends a cron's worker after 15 minutes, and gives one 10,000 subrequests and 6
+// connections waiting for an answer, shared with the other jobs of the same cron (worker.ts)
+/** The first pass starts no call at a network after this (a call ends within 2 minutes) */
+const OFF_FOR_MS = 4 * 60_000;
+/** ... nor more than this many campaigns in all (about 9 subrequests each) */
+const OFF_PER_TICK = 600;
+/** The numbers are read until this long after the tick began (and for at least this long): the rest of the tick has its time too */
+const READ_UNTIL_MS = 10 * 60_000;
+const READ_AT_LEAST_MS = 2 * 60_000;
+
+/** Before anything else in the tick: everything that must be off and may be on is asked off, the networks side by side
+ *  (one call at a time each: 5 of the 6 connections at most), so one that hangs or a long queue holds up no other. What
+ *  may not run is paused on its row first, all of it at once. Each attempt is on the row (ext.tried) before its call:
+ *  the longest not tried goes first, also after a tick that was cut off, and of two ticks one asks. What is left over is
+ *  first in the next tick, and told (ext.due). */
+async function switchOffFirst(env: AdsEnv, now: number, began: number): Promise<void> {
+  for (const network of AD_NETWORKS) {
+    const why = offFor(env, network);
+    if (why)
+      await env.DB.prepare(
+        `UPDATE ad_campaign SET status = 'paused', pause_reason = ?1, updated_at = ?2, ext = CASE WHEN json_extract(ext, '$.on') IS NULL THEN json_set(ext, '$.on', ?3) ELSE ext END
+          WHERE network = ?4 AND status = 'active' AND json_extract(ext, '$.campaign') IS NOT NULL`
+      )
+        .bind(why, nowIso(now), onMark("on", now), network)
+        .run();
+  }
+  await markDue(env.DB, now);
+  // (a launch cut off while it was switched on, too: maybeOn)
+  const cutOff = nowIso(now - 15 * 60_000);
+  const { results } = await env.DB.prepare(
+    `SELECT id, company_id, network, json_extract(ext, '$.tried') AS tried FROM ad_campaign
+      WHERE (status IN ('approved', 'paused', 'stopped') AND json_extract(ext, '$.on') IS NOT NULL AND json_extract(ext, '$.campaign') IS NOT NULL) OR (status = 'launching' AND live = 1 AND updated_at < ?1)
+      ORDER BY COALESCE(json_extract(ext, '$.tried'), '')`
+  )
+    .bind(cutOff)
+    .all<{ id: string; company_id: string; network: AdNetworkId; tried: string | null }>();
+  let asked = 0;
+  let left = 0;
+  const lane = async (network: AdNetworkId) => {
+    for (const r of (results ?? []).filter((x) => x.network === network)) {
+      if (asked >= OFF_PER_TICK || Date.now() > began + OFF_FOR_MS) {
+        left++;
+        continue;
+      }
+      asked++;
+      try {
+        const mine = await env.DB.prepare(`UPDATE ad_campaign SET ext = json_set(ext, '$.tried', ?2) WHERE id = ?1 AND json_extract(ext, '$.tried') IS ?3`).bind(r.id, nowIso(now), r.tried).run();
+        if (!mine.meta?.changes) continue;
+        // As it is now: its turn may come minutes after the list was read
+        const row = await getCampaign(env.DB, r.company_id, r.id);
+        if (row?.status === "launching") {
+          if (row.live && row.updated_at < cutOff) await maybeOn(env, row, "The launch was interrupted; launch it again.", now);
+        } else if (row) await settleOff(env, row, now);
+      } catch (e) {
+        console.error("ads: not switched off", r.id, String((e as Error)?.message || e).slice(0, 200));
+      }
+    }
+  };
+  await Promise.all(AD_NETWORKS.map(lane));
+  if (left) console.error("ads: must be off, asked next tick:", left);
+}
+
+/** Every 15 minutes (worker.ts): first what must be off (switchOffFirst), then the open campaigns' numbers and rules. */
 export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked: number; failed: number }> {
+  const began = Date.now();
+  // What the last tick couldn't switch off is told, beside the rest: neither a network nor the mail holds the switch up
+  const told = tellStillOn(env, now).catch((e) => console.error("ads: refused offs not told", String((e as Error)?.message || e).slice(0, 200)));
+  await switchOffFirst(env, now, began);
   // A launch cut off half-way (the worker stopped): approved again, to go on where it stopped
   await env.DB.prepare(`UPDATE ad_campaign SET status = 'approved', last_error = 'The launch was interrupted; launch it again.', updated_at = ?1 WHERE status = 'launching' AND live = 0 AND updated_at < ?2`)
     .bind(nowIso(now), nowIso(now - 15 * 60_000))
     .run();
-  // ... while it was being switched on: off first
-  const { results: cut } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE status = 'launching' AND live = 1 AND updated_at < ? LIMIT 20`).bind(nowIso(now - 15 * 60_000)).all<CampaignRow>();
-  for (const row of cut ?? []) await maybeOn(env, row, "The launch was interrupted; launch it again.", now).catch((e) => console.error("ads: cut off launch not settled", row.id, String((e as Error)?.message || e).slice(0, 200)));
   // Money that left the founder's balance for a launch cut off before its row knew: recorded now (shown, counted, given back)
   const { results: unseen } = await env.DB.prepare(`SELECT a.* FROM ad_campaign a WHERE a.status IN ('draft', 'proposed', 'approved') AND a.reserved_micros = 0 AND EXISTS (SELECT 1 FROM ad_balance_ledger l WHERE l.ref = 'reserve:' || a.id) LIMIT 20`).all<CampaignRow>();
   for (const row of unseen ?? []) await recoverHold(env.DB, row).catch((e) => console.error("ads: reservation not recorded", row.id, String((e as Error)?.message || e).slice(0, 200)));
@@ -1319,11 +1590,24 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
   for (const row of orphaned ?? []) await stopCampaign(env, row, row.why, now).catch((e) => console.error("ads: orphaned reservation not released", row.id, String((e as Error)?.message || e).slice(0, 200)));
   // Reports undecided after 24 hours: their campaigns paused meanwhile (ads-notice.ts); before the campaigns' reads
   await noticeTick(env, now).catch((e) => console.error("ads: notices not handled", String((e as Error)?.message || e).slice(0, 200)));
-  const { results } = await env.DB.prepare(`SELECT * FROM ad_campaign WHERE status IN ('active', 'paused', 'stopped') ORDER BY COALESCE(synced_at, '') LIMIT ?`).bind(ADS.perTick).all<CampaignRow>();
+  // What ran or has to start or close first, then what never ran; in each, the longest not tried first
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM ad_campaign WHERE status IN ('active', 'paused', 'stopped')
+      ORDER BY CASE WHEN status = 'paused' AND live = 0 AND NOT (COALESCE(pause_reason, '') = 'start' AND COALESCE(start_date, '') <= ?1) THEN 1 ELSE 0 END, MAX(COALESCE(synced_at, ''), COALESCE(json_extract(ext, '$.read'), '')) LIMIT ?2`
+  )
+    .bind(dayOf(now), ADS.perTick)
+    .all<CampaignRow>();
   let checked = 0;
   let failed = 0;
+  const readUntil = Math.max(began + READ_UNTIL_MS, Date.now() + READ_AT_LEAST_MS);
   for (const row of results ?? []) {
+    if (Date.now() > readUntil) {
+      console.error("ads: out of time, read next tick:", (results ?? []).length - checked - failed);
+      break;
+    }
     try {
+      // Before its calls: when one hangs and the tick is cut off, the next tick starts with another
+      await env.DB.prepare(`UPDATE ad_campaign SET ext = json_set(ext, '$.read', ?2) WHERE id = ?1`).bind(row.id, nowIso(now)).run();
       await checkCampaign(env, row, now);
       checked++;
     } catch (e) {
@@ -1341,6 +1625,8 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
       }
     }
   }
+  // A transfer to TikTok cut off while it was asked: an admin looks whether it arrived
+  await cutOffTransfers(env, now).catch((e) => console.error("ads: transfers not checked", String((e as Error)?.message || e).slice(0, 200)));
   // After the spend checks: a video the network was still processing, the launch going on where it stopped (up to
   // ADS_VIDEO_WAIT_HOURS; then stopped, its reservation back, the owner told), within a time budget per tick
   const until = Date.now() + ADS_VIDEO_TICK_MS;
@@ -1353,8 +1639,12 @@ export async function adsTick(env: AdsEnv, now = Date.now()): Promise<{ checked:
       if (await setRow(env.DB, row.id, { ext: JSON.stringify(rest) }, ["approved"], now)) await endForVideo(env, (await getCampaign(env.DB, row.company_id, row.id))!, why, now);
       continue;
     }
-    await launchCampaign(launchEnv, row.company_id, row.id, now).catch((e) => console.error("ads: video launch not continued", row.id, String((e as Error)?.message || e).slice(0, 200)));
+    // On a network not open yet only an admin starts a launch (the paused test): it goes on as theirs, and stays paused (pausedOnly)
+    const as: AdsEnv = NETWORKS[row.network].pausedOnly?.(env) ? { ...launchEnv, adsAdmin: true } : launchEnv;
+    await launchCampaign(as, row.company_id, row.id, now).catch((e) => console.error("ads: video launch not continued", row.id, String((e as Error)?.message || e).slice(0, 200)));
   }
+  await told;
+  await tellStillOn(env, now).catch((e) => console.error("ads: refused offs not told", String((e as Error)?.message || e).slice(0, 200)));
   // Landing pages (read hourly; a few per tick, the longest unread first: they render in-process)
   await landingTick(env, now).catch((e) => console.error("ads: landing pages not read", String((e as Error)?.message || e).slice(0, 200)));
   // What no campaign has reserved goes back to the founder's balance (a return cut off, a former owner's)
@@ -1827,12 +2117,17 @@ async function pauseForNotice(env: AdsEnv, notice: NoticeRow, now: number, cache
       failed++;
       continue;
     }
-    if (row.status === "paused" && NOTICE_KEEPS.has(row.pause_reason || "")) continue;
+    if (row.status === "paused" && NOTICE_KEEPS.has(row.pause_reason || "")) {
+      // Paused already, but not off at the network yet (the tick goes on)
+      const why = extOf(row).refused;
+      if (why) refused.push(`${row.id} (${why.slice(0, 200)})`), failed++;
+      continue;
+    }
     if (row.status !== "active" && row.status !== "paused") continue;
     try {
       await env.DB.prepare(`INSERT OR IGNORE INTO dsa_notice_pause (notice_id, campaign_id, prior_reason) VALUES (?, ?, ?)`).bind(notice.id, row.id, row.status === "paused" ? row.pause_reason : null).run();
-      if (row.status === "active") await pauseCampaign(env, row, "notice", now);
-      else await setRow(env.DB, row.id, { pause_reason: "notice" }, ["paused"], now);
+      const out = await pauseCampaign(env, row, "notice", now);
+      if (!out.ok || out.stillOn) throw new Error(out.ok ? out.stillOn : out.error);
       n++;
     } catch (e) {
       failed++;
@@ -1853,7 +2148,7 @@ async function pauseForNotice(env: AdsEnv, notice: NoticeRow, now: number, cache
       env,
       notice,
       matched.map((m) => m.company_id),
-      [`Someone reported the page your ads lead to as illegal (report #${notice.id}). While we look at it, the ads that lead there are paused (EU Digital Services Act, art. 16 and 17).`, "We decide soon and tell you why; nothing is spent meanwhile."],
+      [`Someone reported the page your ads lead to as illegal (report #${notice.id}). While we look at it, the ads that lead there are paused (EU Digital Services Act, art. 16 and 17).`, `We decide soon and tell you why. ${STOPPING_TEXT}`],
       null,
       "paused"
     );
@@ -1868,13 +2163,19 @@ async function stopForNotice(env: AdsEnv, notice: NoticeRow, now: number, cache:
   const failed: string[] = [];
   for (const m of matched) {
     const row = await getCampaign(env.DB, m.company_id, m.id);
-    if (!row || row.status === "stopped" || row.status === "closed") continue;
+    if (!row || row.status === "closed") continue;
+    if (row.status === "stopped") {
+      // Stopped, but not off at the network yet (the tick goes on)
+      if (extOf(row).refused) failed.push(`${row.id} (${extOf(row).refused.slice(0, 200)})`);
+      continue;
+    }
     if (row.status === "launching") {
       failed.push(`${row.id} (launching)`);
       continue;
     }
     const out = await stopCampaign(env, row, "notice", now).catch((e) => ({ ok: false as const, error: String((e as Error)?.message || e) }));
-    if (out.ok) n++;
+    if (out.ok && !out.stillOn) n++;
+    else if (out.ok) failed.push(`${row.id} (${String(out.stillOn).slice(0, 200)})`);
     else failed.push(`${row.id} (${String(out.error).slice(0, 200)})`);
   }
   await env.DB.prepare(`UPDATE dsa_notice SET stop_pending = ? WHERE id = ?`).bind(failed.length ? 1 : 0, notice.id).run();

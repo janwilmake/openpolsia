@@ -357,6 +357,16 @@ export interface Env {
   MSADS_REFRESH_TOKEN?: string;
   MSADS_CUSTOMER_ID?: string;
   MSADS_ACCOUNT_ID?: string;
+  /** TikTok ads (ads-tiktok.ts): our developer app (the secret is one), our
+   *  Business Center, and the industry id its new ad accounts get (TikTok's
+   *  "Industries" appendix). The access token comes from an admin's sign-in
+   *  (ads-admin.ts). TIKTOK_ADS_OPEN "1": open to founders, and its campaigns
+   *  may run; unset, only the admin API makes them, paused. */
+  TIKTOK_ADS_APP_ID?: string;
+  TIKTOK_ADS_APP_SECRET?: string;
+  TIKTOK_ADS_BC_ID?: string;
+  TIKTOK_ADS_INDUSTRY_ID?: string;
+  TIKTOK_ADS_OPEN?: string;
   /** First-party social posting (social.ts): each network's developer app.
    *  Unset: that network answers "Not available yet: <network> app pending
    *  approval" (Bluesky needs no app). The redirect URIs to register:

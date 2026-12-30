@@ -953,7 +953,8 @@ const OLD_COPY_SQL = `CREATE TABLE IF NOT EXISTS repo_old_copy (
   artifact_name TEXT PRIMARY KEY,
   repo TEXT NOT NULL,
   moved_at TEXT NOT NULL,
-  refs TEXT NOT NULL
+  refs TEXT NOT NULL,
+  links_off INTEGER NOT NULL DEFAULT 0
 )`;
 export interface OldCopy {
   artifact_name: string;
@@ -961,12 +962,37 @@ export interface OldCopy {
   moved_at: string;
   /** Its refs at the switch (refsHash): any other now, and it was written to since */
   refs: string;
+  /** A clone link from before the transfer may still read it until then
+   *  (the longest one lives that long); null: Artifacts confirmed none does */
+  links_until: string | null;
 }
 export function oldCopies(sql: any): OldCopy[] {
   // (made at the first transfer: most companies never have it)
   if (![...sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'repo_old_copy'")].length) return [];
-  return [...sql.exec("SELECT artifact_name, repo, moved_at, refs FROM repo_old_copy ORDER BY moved_at")] as OldCopy[];
+  return ([...sql.exec("SELECT artifact_name, repo, moved_at, refs, links_off FROM repo_old_copy ORDER BY moved_at")] as any[]).map(({ links_off, ...o }) => {
+    const until = Date.parse(o.moved_at) + MAX_LINK_DAYS * 86400_000;
+    return { ...o, links_until: links_off || until <= Date.now() ? null : new Date(until).toISOString() };
+  });
 }
+
+/** An old copy's links stop, and it is noted once Artifacts lists no other
+ *  (it may not list all). The number stopped; throws when it couldn't. */
+async function oldLinksOff(sql: any, store: RepoStorage, artifactName: string): Promise<number> {
+  let n = 0;
+  let off = true;
+  try {
+    n = await revokeReadTokens(store, artifactName, new Set(), true);
+    const { tokens, total } = await withRepo(store, artifactName, (r) => r.listTokens());
+    off = total <= tokens.length && !tokens.some((t) => t.state === "active");
+  } catch (e) {
+    if (!isGone(e)) throw e;
+  }
+  if (off) sql.exec("UPDATE repo_old_copy SET links_off = 1 WHERE artifact_name = ?", artifactName);
+  return n;
+}
+/** ... of every one: a transfer that was cut off right after its switch, or
+ *  whose revoke failed, left them working */
+const allOldLinksOff = (sql: any, store: RepoStorage) => Promise.allSettled(oldCopies(sql).map((o) => oldLinksOff(sql, store, o.artifact_name)));
 
 /** Gone, or it was already */
 async function deleteStorage(artifacts: RepoStorage, artifactName: string): Promise<void> {
@@ -1135,22 +1161,21 @@ async function pushesMayRun(ctx: RepoCtx, r: OutsideRepo, row: RepoRow): Promise
 }
 
 /** fn with read tokens that end with it */
-async function withReadTokens<T>(store: RepoStorage, fn: (read: (artifactName: string) => Promise<string>, ids: Set<string>) => Promise<T>): Promise<T> {
+async function withReadTokens<T>(store: RepoStorage, fn: (read: (artifactName: string) => Promise<string>) => Promise<T>): Promise<T> {
   const made: [string, string][] = [];
-  const ids = new Set<string>();
   try {
     return await fn(async (artifactName) => {
       const t = await withRepo(store, artifactName, (x) => x.createToken("read", 3600));
       made.push([artifactName, t.id]);
-      ids.add(t.id);
       return t.plaintext;
-    }, ids);
+    });
   } finally {
     for (const [at, id] of made) await withRepo(store, at, (x) => x.revokeToken(id)).catch(() => {});
   }
 }
 
-export type ToEu = { moved: string; branches: number; tags: number; objects: number; pushes: number } | { waits: string; why: string } | { failed: string; why: string };
+/** linksUntil: old private clone links may still read the old copy until then (OldCopy.links_until) */
+export type ToEu = { moved: string; branches: number; tags: number; objects: number; pushes: number; linksUntil: string | null } | { waits: string; why: string } | { failed: string; why: string };
 /** checkToEu's answer: what a transfer would do with it now */
 export type EuCheck = { repo: string; branches: number; tags: number; objects: number; bytes: number; pushes: number; waits: string | null } | { repo: string; cant: string };
 const counts = (w: Whole, parts: string[]) => {
@@ -1165,7 +1190,8 @@ const counts = (w: Whole, parts: string[]) => {
  *  old storage during or after it. Not counted against the company's daily
  *  limits. Until the switch nothing of the repo changes and it works as
  *  before; when anything differs or fails, it stays where it is and the
- *  copy goes. Can run again. */
+ *  copy goes. After it, what is left is to stop the old copy's links: cut
+ *  off there, it has moved and the next transfer stops them. Can run again. */
 async function repoToEu(ctx: RepoCtx, r: OutsideRepo, fetcher: typeof fetch): Promise<ToEu | null> {
   const store = ctx.artifacts!;
   const old = r.artifact_name;
@@ -1179,7 +1205,7 @@ async function repoToEu(ctx: RepoCtx, r: OutsideRepo, fetcher: typeof fetch): Pr
       if (why) return { waits: r.name, why };
       if (storageUsed(ctx.sql, eu)) return { failed: r.name, why: "another repo has its name in the EU" };
       const info = await withRepo(store, old, (x) => x.info());
-      return await withReadTokens(store, async (read, ids) => {
+      return await withReadTokens(store, async (read) => {
         // The original, read to the end first: nothing is made for one that can't be copied
         const from: Read = { fetcher, remote: row.remote || info.remote, secret: await read(old) };
         const was = await readWhole(from);
@@ -1212,8 +1238,8 @@ async function repoToEu(ctx: RepoCtx, r: OutsideRepo, fetcher: typeof fetch): Pr
         forgetRepoCaches(old);
         // Its clone links and the public address's tokens are of the old copy
         ctx.sql.exec("DELETE FROM repo_proxy_token WHERE artifact_name = ?", old);
-        await revokeReadTokens(store, old, ids, true).catch((e) => console.log("old copy's links not revoked", errText(e)));
-        return { moved: r.name, ...counts(was, parts) };
+        await oldLinksOff(ctx.sql, store, old).catch((e) => console.log("old copy's links not revoked", errText(e)));
+        return { moved: r.name, ...counts(was, parts), linksUntil: oldCopies(ctx.sql).find((o) => o.artifact_name === old)?.links_until ?? null };
       });
     } catch (e) {
       return { failed: r.name, why: e instanceof ImportError ? e.message : errText(e) };
@@ -1225,9 +1251,11 @@ async function repoToEu(ctx: RepoCtx, r: OutsideRepo, fetcher: typeof fetch): Pr
 
 /** An EU company's repos from before, the ones in the trash too, one after
  *  another until one has moved (a call stays short: ask again while one
- *  did); left: how many are still outside. */
+ *  did); left: how many are still outside. First the links of the old
+ *  copies there are (allOldLinksOff). */
 export async function transferToEu(ctx: RepoCtx, fetcher: typeof fetch = (i, init) => fetch(i, init)): Promise<{ done: ToEu[]; left: number }> {
   const done: ToEu[] = [];
+  await allOldLinksOff(ctx.sql, ctx.artifacts!);
   for (const r of outsideRepos(ctx)) {
     const out = await repoToEu(ctx, r, fetcher);
     if (out) done.push(out);
@@ -2573,7 +2601,8 @@ export async function revokeCloneLinks(ctx: RepoCtx, input: { repo: string }): P
   const done = await onStorage<{ repo: string; revoked: number } | Err>(() => getRow(ctx.sql, row.name)?.artifact_name, async (artifactName) => {
     try {
       const proxy = new Set(([...ctx.sql.exec("SELECT id FROM repo_proxy_token WHERE artifact_name = ?", artifactName)] as { id: string }[]).map((t) => t.id));
-      return { repo: row.name, revoked: await revokeReadTokens(artifacts, artifactName, proxy, true) };
+      const old = oldCopies(ctx.sql).find((o) => o.artifact_name === oldNameFor(artifactName));
+      return { repo: row.name, revoked: (await revokeReadTokens(artifacts, artifactName, proxy, true)) + (old ? await oldLinksOff(ctx.sql, artifacts, old.artifact_name) : 0) };
     } catch (e) {
       return fail("Couldn't revoke the links: " + errText(e));
     }
@@ -3352,12 +3381,13 @@ async function repoHostRoute(ctx: RepoCtx, request: Request, url: URL, onChange?
 // ---------- Company deleted ----------
 
 /** The company goes to the trash: every clone and push link stops, the
- *  repos stay. Throws when one didn't (it is tried again). */
+ *  repos stay (transferred ones' old copies too). Throws when one didn't
+ *  (it is tried again). */
 export async function revokeAllRepoLinks(sql: any, artifacts?: RepoStorage): Promise<void> {
   sql.exec("DELETE FROM repo_proxy_token");
   if (!artifacts) return;
   const rows = [...sql.exec("SELECT artifact_name FROM repo")] as { artifact_name: string }[];
-  const out = await Promise.allSettled(rows.map((r) => revokeReadTokens(artifacts, r.artifact_name, new Set(), true)));
+  const out = [...(await Promise.allSettled(rows.map((r) => revokeReadTokens(artifacts, r.artifact_name, new Set(), true)))), ...(await allOldLinksOff(sql, artifacts))];
   const bad = out.find((o) => o.status === "rejected");
   if (bad) throw (bad as PromiseRejectedResult).reason;
 }
@@ -3367,7 +3397,7 @@ export async function revokeAllRepoLinks(sql: any, artifacts?: RepoStorage): Pro
  *  tokens aren't per person, so the team's too: anyone in it makes a new
  *  one). A public repo's permanent address (the clone proxy's tokens)
  *  stays. Each repo under its lock (a commit's own push token isn't in
- *  use). The number revoked; throws when a repo couldn't be done (the
+ *  use), and transferred ones' old copies. The number revoked; throws when a repo couldn't be done (the
  *  caller says so). */
 export async function revokeTeamRepoLinks(sql: any, artifacts?: RepoStorage): Promise<number> {
   if (!artifacts) return 0;
@@ -3381,6 +3411,7 @@ export async function revokeTeamRepoLinks(sql: any, artifacts?: RepoStorage): Pr
       return n ?? 0;
     })
   );
+  out.push(...(await allOldLinksOff(sql, artifacts)));
   const bad = out.find((o) => o.status === "rejected");
   if (bad) throw (bad as PromiseRejectedResult).reason;
   return out.reduce((n, o) => n + (o.status === "fulfilled" ? o.value : 0), 0);

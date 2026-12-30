@@ -60,6 +60,8 @@ import { brandOf, type Brand } from "./brand";
 import { deleteCompanyEverything } from "./companies";
 import { detachCard } from "../capabilities/payments/company-stripe";
 import { forgetPerson, removeFromTeam } from "./claude-org";
+import { personKey } from "./team-block";
+import { wholeAddress } from "./company-log";
 import { adminEmails, escapeHtml, type Env } from "./types";
 import { sendPlatformEmail, undeliverable } from "../capabilities/email/mail";
 import { revokeGrant } from "../mcp/mcp-oauth";
@@ -681,6 +683,24 @@ const teamNote = async (env: Env, companyId: string, text: string) => {
   await stub.teamNote(text).catch((e: unknown) => console.log("account: team note failed", String(e).slice(0, 120)));
 };
 
+/** Others' companies this person was in, or was invited to, and isn't in any
+ *  more, as far as our rows say: their activity, the teams they are
+ *  kept out of, and their invites */
+async function companiesBefore(db: D1Database, userId: string, email: string): Promise<string[]> {
+  const ids = new Set<string>();
+  for (const [sql, ...args] of [
+    [`SELECT DISTINCT company_id AS id FROM company_audit WHERE actor_id = ?`, userId],
+    [`SELECT DISTINCT company_id AS id FROM company_invite WHERE accepted_by = ?1 OR invited_by = ?1 OR lower(email) = ?2`, userId, email],
+    [`SELECT company_id AS id FROM team_block WHERE person = ?`, personKey(email)],
+    [`SELECT company_id AS id FROM claude_org_person WHERE user_id = ?`, userId]
+  ])
+    for (const r of await rows<{ id: string }>(db, sql, ...args)) ids.add(r.id);
+  const own = new Set((await rows<{ id: string }>(db, `SELECT id FROM ${OWN}`, userId)).map((r) => r.id));
+  const there: string[] = [];
+  for (const id of ids) if (!own.has(id) && (await one(db, `SELECT id FROM "company" WHERE id = ?1 UNION ALL SELECT company_id FROM company_trash WHERE company_id = ?1`, id))) there.push(id);
+  return there;
+}
+
 /**
  * Delete the account (the caller checked the link and deletionPlan's
  * blockers; resume: the cron finishing a run that was cut off). Every step
@@ -736,22 +756,26 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
 
   // 4. Others' companies: left, as the members tool's remove (their social accounts go); those in the trash too
   const teams = await rows<{ id: string }>(db, `SELECT company_id AS id FROM company_member WHERE user_id = ?1 AND company_id NOT IN (SELECT id FROM ${OWN})`, userId);
-  // (whole addresses only, any case: never part of another address)
   const email = u.email.toLowerCase();
-  const exact = new RegExp(`(?<![\\w.+-])${email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.-])`, "gi");
   for (const t of teams) {
-    // Before they leave (a run cut off here sees the membership again):
-    // the cards they proposed or decided there, and that company's activity
-    // details, no longer name them (a failure throws: the cron tries again)
-    await (companyDo(env, t.id) as unknown as { forgetPerson(e: string): Promise<number> }).forgetPerson(u.email);
-    for (const r of await rows<{ id: number; detail: string }>(db, `SELECT id, detail FROM company_audit WHERE company_id = ? AND instr(lower(detail), ?) > 0`, t.id, email)) {
-      const detail = String(r.detail).replace(exact, "deleted account");
-      if (detail !== r.detail) await db.prepare(`UPDATE company_audit SET detail = ? WHERE id = ?`).bind(detail, r.id).run();
-    }
     await disconnectTheirAccounts(env, t.id, userId).catch(() => 0);
     // They paid for it: it ends now (booked to their wallet, both told), the
     // owner's days start (payer.ts)
     await endPayer(env, t.id, "account", { userId, signedIn: "website" });
+  }
+  // Then, before they leave (a run cut off here sees the membership again):
+  // the cards they proposed or decided, the notes about the team and the
+  // activity details name them no more, here and in every company they were
+  // in before (a failure throws: the cron tries again)
+  const exact = wholeAddress(email);
+  for (const c of new Set([...teams.map((t) => t.id), ...(await companiesBefore(db, userId, email))])) {
+    await (companyDo(env, c) as unknown as { forgetPerson(e: string): Promise<number> }).forgetPerson(u.email);
+    for (const r of await rows<{ id: number; detail: string }>(db, `SELECT id, detail FROM company_audit WHERE company_id = ? AND instr(lower(detail), ?) > 0`, c, email)) {
+      const detail = String(r.detail).replace(exact, "deleted account");
+      if (detail !== r.detail) await db.prepare(`UPDATE company_audit SET detail = ? WHERE id = ?`).bind(detail, r.id).run();
+    }
+  }
+  for (const t of teams) {
     // (auto-connect doesn't bring them back: claude-org.ts)
     await removeFromTeam(db, t.id, userId, { hidden: true });
     await teamShrank(env, t.id);

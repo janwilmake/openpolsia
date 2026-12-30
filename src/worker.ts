@@ -34,6 +34,7 @@ import { mailTestId, pruneMailTests, recordMailTest } from "./capabilities/email
 import { pollSocialInboxes, pruneSocialInboxes } from "./capabilities/social/inbox";
 import { sweepSocialForgets } from "./capabilities/social/social-retention";
 import { handleTelegramWebhook, TELEGRAM_HOOK_PATH } from "./capabilities/social/inbox-telegram";
+import { heldSocials, shareSocials } from "./capabilities/social/join-share";
 import { FOLLOW_PATH, STOP_PATH, handleOwnerMailFollow, handleOwnerMailStop, ownerMail, replyTagOf, setOwnerMail } from "./capabilities/email/owner-mail";
 import { handleOwnerReply } from "./capabilities/email/owner-reply";
 import { NEXT_PATH as SIGNUP_NEXT_PATH, STOP_PATH as SIGNUP_STOP_PATH, handleSignupNext, handleSignupStop } from "./platform/signup-mail";
@@ -66,7 +67,7 @@ import { companyPath, dashboardRef } from "./platform/company-path";
 import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
 import { handleDomainSalesRoutes } from "./capabilities/domains/domain-sales-routes";
 import { carryOutRenewals, checkOpenproviderBalance, transferInTick } from "./capabilities/domains/domain-openprovider";
-import { checkRenewalPrices, domainSalesTick, followFailedRenewals, reconcileRegistrations, refreshRegistrations, remindAutoRenewOff, remindRegistrantConfirm, runDomainRenewals } from "./capabilities/domains/domain-sales";
+import { checkRenewalPrices, domainSalesTick, followFailedRenewals, reconcileRegistrations, refreshRegistrations, remindAutoRenewOff, runDomainRenewals } from "./capabilities/domains/domain-sales";
 import { registrarConfigured } from "./capabilities/domains/registrar";
 import { checkPendingDomains } from "./capabilities/domains/domain-setup";
 import { REACH_PATH, reachAnswer } from "./capabilities/domains/domain-reach";
@@ -182,7 +183,7 @@ import docsPageHTML from "../public/docs.html";
 import { handleAutoConnectPage, pageWithAutoConnect } from "./platform/auto-connect-page";
 import { handleTeamPage, teamView } from "./platform/team-page";
 import { aiManaged } from "./platform/ai-access";
-import { autoConnectFor, autoConnectForAll, autoConnectView, checkTrusts, pruneAutoConnect } from "./platform/claude-org";
+import { autoConnectFor, autoConnectForAll, autoConnectView, checkTrusts, hasTrust, pruneAutoConnect } from "./platform/claude-org";
 import googleMailDocHTML from "../public/docs-google-workspace-mail.html";
 import microsoftMailDocHTML from "../public/docs-microsoft-365-mail.html";
 import { GUIDE_PAGES, GUIDE_REDIRECTS, SITE_PATHS, llmsTxt, robotsTxt, securityTxt, sitemapXml } from "./platform/pages/guides";
@@ -469,9 +470,6 @@ const worker = {
             // Auto-renew off without the founder's choice (e.g. imported off): the owner told before the end
             const told = await remindAutoRenewOff(env).catch((e) => (console.log("domain auto-renew-off reminders failed", String(e).slice(0, 120)), 0));
             if (told) console.log("domain auto-renew-off reminders", told);
-            // Bought at Cloudflare 7 and 12 days ago: click the registrar's own link, if one came (ICANN, 15 days)
-            const confirm = await remindRegistrantConfirm(env).catch((e) => (console.log("domain registrant-confirm reminders failed", String(e).slice(0, 120)), 0));
-            if (confirm) console.log("domain registrant-confirm reminders", confirm);
             await reconcileRegistrations(env);
             await checkOpenproviderBalance(env).catch((e) => console.log("openprovider balance failed", String(e).slice(0, 120)));
           })().catch((e) => console.log("domain renewals failed", String(e).slice(0, 120)))
@@ -917,7 +915,7 @@ const worker = {
       return auth.handler(request);
     }
 
-    // --- Snap's and Microsoft's sign-in for ads, back to us (an admin's, once: ads-admin.ts) ---
+    // --- Snap's, Microsoft's and TikTok's sign-in for ads, back to us (an admin's, once: ads-admin.ts) ---
     if (ADS_OAUTH_PATHS.includes(url.pathname)) return (await handleAdsOAuthCallback(request, env, url, auth)) || new Response("Not found", { status: 404 });
 
     // --- Owner admin: passkey-protected pages and the admin API (see admin.ts) ---
@@ -1031,6 +1029,17 @@ const worker = {
       if (out.on) ctx.waitUntil(refreshInObject(env, company.id, "on").catch((e) => console.error("revenue snapshot not made", company.id, String(e).slice(0, 160))));
       else ctx.waitUntil(clearRevenue(env, company.id).catch((e) => console.error("revenue snapshot not deleted", company.id, String(e).slice(0, 160))));
       return Response.json({ ok: true, on: out.on, ...(out.on ? { page } : {}) });
+    }
+    // --- ... and "Share them", their own social accounts, for who joined by
+    // auto-connect (social/join-share.ts). Same origin only (above) ---
+    const mySocialsMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/my-socials$/);
+    if (mySocialsMatch && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+      const company = await companyWithRole<{ id: string; slug: string }>(env.DB, mySocialsMatch[1], session.user.id, "member", "c.id, c.slug");
+      if (!company) return Response.json({ error: "Not found" }, { status: 404 });
+      await shareSocials(env.DB, company.id, session.user);
+      return new Response(null, { status: 303, headers: { Location: companyPath(company), "Cache-Control": "no-store" } });
     }
     // --- The company page's DPA card (company-dpa.ts): the owner and admins
     // accept it for the business; in the company's activity. Same origin
@@ -1406,7 +1415,9 @@ const worker = {
             : null;
         // Their Claude team, in by itself (claude-org.ts): admins and the owner;
         // also while it is off, when "Only our organisation's AI" (ai-access.ts) is on: its switch is there
-        const autoConnect = company.role !== "member" && (autoConnectFor(env, company.id) || (await aiManaged(env.DB, company.id).catch(() => false))) ? await autoConnectView(env.DB, company.id).catch(() => null) : null;
+        const autoConnect = company.role !== "member" && (autoConnectFor(env, company.id) || (await hasTrust(env.DB, company.id)) || (await aiManaged(env.DB, company.id).catch(() => false))) ? await autoConnectView(env, company.id).catch(() => null) : null;
+        // Joined by auto-connect: their own social accounts that wait for their yes (social/join-share.ts)
+        const heldSocial = company.role === "owner" ? [] : await heldSocials(env.DB, session.user.id, company.id);
         // The DPA accepted for it (company-dpa.ts): the form for admins and the owner, the state for
         // everyone. The saved details fill it in for the owner only: they can be a person's home address
         const dpa = await Promise.all([lastDpa(env.DB, company.id), dpaText(env), company.role === "owner" ? savedDetails(env.DB, company.id) : null])
@@ -1415,7 +1426,7 @@ const worker = {
         // Its one next step (founder-step.ts) and its setup plan (setup-plan.ts), for the owner: the
         // Setup card, with the Next line above it for a step that guards the plan, in the AI they used last
         const [step, clients, setup] = company.role === "owner" ? await Promise.all([dashboardStep(env, session.user.id, Date.now(), company.id), connectedClients(env.DB, session.user.id).catch(() => []), planFor(env, { companyId: company.id, object: true, waitMs: PLAN_WAIT_MS })]) : [null, [], null];
-        return html(companyPageHTML({ ...page, notice: movedNotice(url.searchParams), company, step, setup, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, confirmAI, outsideEu, forward, forwardRules: rules, revenue, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
+        return html(companyPageHTML({ ...page, notice: movedNotice(url.searchParams), company, step, setup, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, confirmAI, heldSocial, outsideEu, forward, forwardRules: rules, revenue, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
       const [companies, loose, clients, ideas, last, founder, country, money, confirmAI] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),
