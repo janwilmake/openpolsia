@@ -36,6 +36,8 @@ export interface EuReposReport {
    *  doesn't hold up `ready`; look at it and delete it by hand */
   strayInEu: string[];
   failed: { company: string; error: string }[];
+  /** How many companies were asked, a call of their object each */
+  asked: number;
 }
 
 export async function euReposReport(env: Env, state: (company: string) => Promise<State | { error: string }> = (c) => ask<State>(env, c, "state")): Promise<EuReposReport> {
@@ -47,7 +49,7 @@ export async function euReposReport(env: Env, state: (company: string) => Promis
     `SELECT id, region FROM "company" UNION ALL SELECT company_id, json_extract(company, '$.region') FROM company_trash`
   ).all<{ id: string; region: string | null }>();
   const region = new Map((results ?? []).map((r) => [r.id, r.region]));
-  const out: EuReposReport = { ready: false, repos: [], old: [], unknown: [], noCompany: [], strayInEu: [], failed: [] };
+  const out: EuReposReport = { ready: false, repos: [], old: [], unknown: [], noCompany: [], strayInEu: [], failed: [], asked: 0 };
   const byCompany = new Map<string, string[]>();
   // (a repo's own name never has two dashes in a row: normalizeRepoName)
   const companyOf = (name: string) => name.replace(/^eu:/, "").slice(0, Math.max(name.replace(/^eu:/, "").lastIndexOf("--"), 0));
@@ -65,6 +67,7 @@ export async function euReposReport(env: Env, state: (company: string) => Promis
       if (!byCompany.has(company)) byCompany.set(company, []);
     }
   }
+  out.asked = byCompany.size;
   for (const [company, there] of byCompany) {
     const s = await state(company).catch((e) => ({ error: String((e as Error)?.message ?? e).slice(0, 200) }));
     if ("error" in s) {
