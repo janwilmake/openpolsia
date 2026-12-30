@@ -161,8 +161,9 @@ git(join(ROOT, "source"), "commit", "-qm", "One");
 const ALL = ["a-delete", "b-purge", "parts", "large", "small"];
 const LIMIT = 1.5;
 /** The move step with a platform that moves these. `slow`: which call takes longer than a call may
- *  (`LIMIT` here); `shown`: what the tail says of it, nothing if not given */
-async function move(opts: { moves: string[]; slow?: string; shown?: { outcome: string; cpuTime: number }; fails?: string }) {
+ *  (`LIMIT` here); `shown`: what the tail says of it, nothing if not given; `pair`: the first transfer is
+ *  too slow and not shown, the next one takes 1.3 s and is shown */
+async function move(opts: { moves: string[]; slow?: string; shown?: { outcome: string; cpuTime: number }; fails?: string; pair?: boolean }) {
   const work = mkdtempSync(join(ROOT, "work-"));
   const links = join(work, "links");
   writeFileSync(links, `small ${BASE}/git/openpolsia-companies/${COMPANY}--small.git\n`);
@@ -172,6 +173,9 @@ async function move(opts: { moves: string[]; slow?: string; shown?: { outcome: s
   writeFileSync(join(ROOT, "fake/tail"), "");
   const left = [...opts.moves];
   let slowed = false;
+  let pairs = 0;
+  const show = (from: number, e: { outcome: string; cpuTime: number }) =>
+    appendFileSync(join(ROOT, "fake/tail"), JSON.stringify({ ...e, wallTime: Date.now() - from, eventTimestamp: from, event: { rpcMethod: "reposToEu" }, exceptions: e.outcome === "ok" ? [] : [{ message: "Durable Object exceeded its CPU time limit and was reset." }] }) + "\n");
   start({
     repos: [...ALL],
     check: (repo) => ({ repo, branches: 1, tags: 0, objects: 3, pushes: repo === "parts" ? 3 : 1, bytes: 10, waits: null }),
@@ -183,10 +187,15 @@ async function move(opts: { moves: string[]; slow?: string; shown?: { outcome: s
     },
     link: () => world.repos.length > 0,
     after: async (what, from) => {
+      if (opts.pair && what === "transfer" && ++pairs <= 2) {
+        await new Promise((r) => setTimeout(r, pairs === 1 ? 2200 : 1300));
+        if (pairs === 2) show(from, { outcome: "ok", cpuTime: 300 });
+        return;
+      }
       if (what !== opts.slow || slowed) return;
       slowed = true;
       await new Promise((r) => setTimeout(r, LIMIT * 1000 + 400));
-      if (opts.shown) appendFileSync(join(ROOT, "fake/tail"), JSON.stringify({ ...opts.shown, wallTime: Date.now() - from, eventTimestamp: from, event: { rpcMethod: "reposToEu" }, exceptions: opts.shown.outcome === "ok" ? [] : [{ message: "Durable Object exceeded its CPU time limit and was reset." }] }) + "\n");
+      if (opts.shown) show(from, opts.shown);
     }
   });
   const r = await run("prove-eu-repos.sh", ["move", work, COMPANY, links], { input: "Proof\n\n", env: { TAIL_START: "0", TAIL_WAIT: "0.3", MAX_CALL: String(LIMIT) } });
@@ -217,6 +226,11 @@ await test("prove-eu-repos.sh move: each repo's outcome; a call done in time is 
     assert.equal(known.code, 0, known.out);
     assert.match(known.out, /CPU seen: 900 ms/);
   }
+  // The next call starts within a second of the slow one's end: its time isn't the slow one's
+  const pair = await move({ moves: ALL, pair: true });
+  assert.notEqual(pair.code, 0, pair.out);
+  assert.match(pair.out, /^ok +transfer, 1 call: 2\.\d+ s  CPU NOT KNOWN$/m);
+  assert.equal(pair.moved, "");
   const near = await move({ moves: ALL, slow: "transfer", shown: { outcome: "ok", cpuTime: 1600 } });
   assert.notEqual(near.code, 0);
   assert.match(near.out, /NOT PROVEN: a call stopped, or came near/);

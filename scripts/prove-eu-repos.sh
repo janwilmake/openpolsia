@@ -99,7 +99,7 @@ calls_ended() {
   local _ judged
   for _ in $(seq "${TAIL_ROUNDS:-24}"); do
     judged=$(jq -nc --slurpfile calls "$WORK/calls" --slurpfile cpu "$WORK/cpu" --argjson max "$MAX_CALL" '$calls[] | . as $c
-      | [$cpu[] | select(.at / 1000 >= $c.from and .at / 1000 <= $c.from + $c.seconds + 1)] as $seen
+      | [$cpu[] | select(.at / 1000 >= $c.from and (.at + .wallTime) / 1000 <= $c.from + $c.seconds + 1)] as $seen
       | . + {cpu: [$seen[].cpuTime], open: (.seconds >= $max and .seconds - ([$seen[].wallTime] | add // 0) / 1000 >= $max)}')
     echo "$judged" | jq -se 'any(.[]; .open)' >/dev/null || break
     sleep "${TAIL_WAIT:-10}"
