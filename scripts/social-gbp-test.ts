@@ -34,6 +34,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { mock } from "node:test";
 import { whose } from "../src/capabilities/social/personal";
 import { linkConnectable } from "../src/capabilities/social/social-link";
 import { connectableByAnyone } from "../src/platform/business-fit";
@@ -94,6 +95,8 @@ main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, n
 for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0072_members", "0184_personal_socials"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
+// The mocked reviews are of December 2026; the core stores none older than PRUNE_AFTER_DAYS
+mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-14T12:00:00Z") });
 const now = new Date().toISOString();
 for (const [id, email] of [["u1", "founder@example.com"], ["u2", "other@example.com"]]) {
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(id, id, email, now, now);
