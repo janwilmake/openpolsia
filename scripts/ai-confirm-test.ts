@@ -512,8 +512,9 @@ await test("without the tick nothing of the company comes along at the start: no
   run(`DELETE FROM mcp_grant`);
   run(`DELETE FROM ai_attestation`);
   const c = connect("u1");
-  const files = JSON.stringify([{ path: "SKILL.md", size: 10, digest: "sha256:" + "a".repeat(64) }]);
-  run(`INSERT INTO company_skill (company_id, name, description, files, updated_at) VALUES ('c1', 'care-rules', 'How Acme answers', ?, ?), ('c2', 'beta-plan', 'How Beta sells', ?, ?)`, files, nowIso, files, nowIso);
+  // as: the name it is served by (skill-index.ts); without it a skill isn't listed at all
+  const files = (as: string) => JSON.stringify([{ path: "SKILL.md", size: 10, digest: "sha256:" + "a".repeat(64), as }]);
+  run(`INSERT INTO company_skill (company_id, name, description, files, updated_at) VALUES ('c1', 'care-rules', 'How Acme answers', ?, ?), ('c2', 'beta-plan', 'How Beta sells', ?, ?)`, files("acme-care-rules"), nowIso, files("beta-beta-plan"), nowIso);
   const rpc = async (method: string, params: Record<string, unknown> = {}) =>
     (await call(ORIGIN + "/mcp", { method: "POST", headers: { authorization: `Bearer ${c.token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) })).text();
   const seen = async () => {
