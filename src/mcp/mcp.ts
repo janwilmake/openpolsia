@@ -188,7 +188,7 @@ export interface McpStub {
   mcpTools(caller: McpCaller): Promise<McpToolDef[]>;
   mcpCall(caller: McpCaller, name: string, args: unknown): Promise<McpCallAnswer>;
   /** A company skill's file (skill-index.ts) */
-  companySkillFile(name: string, path: string): Promise<string | null>;
+  companySkillFile(name: string, path: string, as: string): Promise<string | null>;
 }
 
 const CORS = {
@@ -734,9 +734,9 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   const skillsAnswer = async (p: Promise<SkillsAnswer>) => {
     try {
       const a = await p;
-      // The skills are already in the brand, digests of those bytes
-      // (mcp-skills.ts); inBrand does the rest of resources/list (the views)
-      return "error" in a ? reply({ jsonrpc: "2.0", id, error: a.error }) : done(inBrand(a.result));
+      // As they are: our skills are already in the brand, digests of those
+      // bytes (mcp-skills.ts), a company's own stay in its words
+      return "error" in a ? reply({ jsonrpc: "2.0", id, error: a.error }) : done(a.result);
     } catch (e) {
       console.error("mcp skills failed", String((e as Error)?.message || e).slice(0, 200));
       return reply(rpcError(id, -32603, "The skills couldn't be read. Try again in a minute."));
@@ -831,7 +831,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
   // bound to one company, that one's only; none of a company closed to this
   // connection (closedHere), in skills/list, skills/get and resources
   const ownSkills = async () => {
-    const all = await companySkillsFor(env.DB, grant.user_id, isBoundGrant(grant) ? grant.company_id : null, SKILL_NAMES);
+    const all = await companySkillsFor(env.DB, grant.user_id, isBoundGrant(grant) ? grant.company_id : null);
     const ids = [...new Set(all.map((s) => s.companyId))];
     const shut = new Set((await Promise.all(ids.map(async (c) => ((await closedHere({ id: c })) ? c : null)))).filter(Boolean));
     return all.filter((s) => !shut.has(s.companyId));
@@ -849,7 +849,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
     // (skill://): static, the same for everyone
     case "resources/list":
       skillUse("list");
-      return skillsAnswer(Promise.all([skillResources(brand, editions), ownSkills()]).then(([resources, theirs]) => ({ result: { resources: [...appResources(issuer, unipileConnectOn(env), r2S3Origins(env), editions.view).filter((r) => editions.hasTool(r.name)), ...resources, ...companySkillResources(theirs)], ...PRIVATE_CACHE } })));
+      return skillsAnswer(Promise.all([skillResources(brand, editions), ownSkills()]).then(([resources, theirs]) => ({ result: { resources: [...inBrand(appResources(issuer, unipileConnectOn(env), r2S3Origins(env), editions.view).filter((r) => editions.hasTool(r.name))), ...resources, ...companySkillResources(theirs)], ...PRIVATE_CACHE } })));
     case "resources/templates/list":
       return done({ resourceTemplates: [] });
     case "resources/read": {
@@ -858,7 +858,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // By scheme: skill:// is a skill's file, the rest an app's view
       if (uri.startsWith("skill://")) {
         skillUse("read");
-        // A company's own skill: its bytes as written, not in our brand
+        // A company's own skill: in its words, not in our brand
         if (companySkillUri(uri)) {
           const own = await readCompanySkill(uri, await ownSkills(), stubOf).catch((e) => (console.error("company skill not read", String(e).slice(0, 160)), null));
           return own && "result" in own ? done(own.result) : reply(rpcError(id, -32602, "Unknown resource"));

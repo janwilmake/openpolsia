@@ -2,32 +2,31 @@
 // every company a person owns or is in (skill-index.ts keeps their index in
 // D1), beside our own skills (mcp-skills.ts).
 // - skills/list, skills/get, resources/list and resources/read (mcp.ts):
-//   each as skill://<company slug>--<name>/<path>, its frontmatter name
-//   "<slug>-<name>" (the Agent Skills rule: lowercase, single hyphens, at
-//   most 64), so it never clashes with ours or another company's: one whose
-//   name would be too long, or the same as ours or an earlier one, is left
-//   out of the list (whoami still names it). A list with company skills is the person's own
+//   each as skill://<company slug>-<name>/<path>, "<slug>-<name>" also in the
+//   entry's frontmatter and in the served SKILL.md's own (skill-index.ts
+//   rewrites it). All three must be the same: Claude Code leaves a skill
+//   out, or refuses to load it, when they differ (and "--" is no valid name:
+//   lowercase, single hyphens, at most 64). So it never clashes with ours or
+//   another company's: one whose name would be too long, or the same as ours
+//   or an earlier one, is left out of the list (whoami still names it). A list with company skills is the person's own
 //   (cacheScope "private"); without any it stays the same for everyone.
 //   A connection bound to one company (isBoundGrant) gets only that one's.
 // - In every AI, also those that don't load skills over MCP: a company
 //   tool's first answer of a chat on a company, and whoami, name that
 //   company's skills and how to read them (companySkillsLine): readFile of
 //   skills/<name>/SKILL.md, which needs no tool of its own.
-import { SKILL_TTL_MS, type SkillsAnswer } from "./mcp-skills";
+import { SKILL_TTL_MS, skillUri, type SkillsAnswer } from "./mcp-skills";
+import { SKILL_NAMES } from "./mcp-stage";
 
-export const COMPANY_SKILL_SEP = "--";
 // As skill-index.ts skillNameOk (not imported: that file is the DO's, in
 // the late part)
 const skillNameOk = (name: string) => name.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name);
-/** The name a company skill is served by */
-export const servedSkillName = (slug: string, name: string) => `${slug}${COMPANY_SKILL_SEP}${name}`;
-const uriOf = (served: string, path = "SKILL.md") => `skill://${served}/${path}`;
 const PRIVATE = { ttlMs: SKILL_TTL_MS, cacheScope: "private" as const };
 
-type File = { path: string; size: number; digest: string };
+type File = { path: string; size: number; digest: string; as?: string };
 export interface CompanySkill {
   companyId: string;
-  /** Its frontmatter name: "<slug>-<name>" */
+  /** The name it is served by, "<slug>-<name>" (as indexed) */
   shown: string;
   slug: string;
   name: string;
@@ -47,7 +46,7 @@ const filesOf = (json: unknown): File[] => {
 /** The skills (with a description) of each live company this person owns
  *  or is a member of, by company slug, then name; onlyCompany: just that
  *  one's (a bound connection). [] when the index can't be read. */
-export async function companySkillsFor(db: D1Database, userId: string, onlyCompany?: string | null, ours: readonly string[] = []): Promise<CompanySkill[]> {
+export async function companySkillsFor(db: D1Database, userId: string, onlyCompany?: string | null): Promise<CompanySkill[]> {
   const rows = await db
     .prepare(
       `SELECT s.company_id, c.slug, s.name, s.description, s.files FROM company_skill s JOIN "company" c ON c.id = s.company_id
@@ -58,11 +57,15 @@ export async function companySkillsFor(db: D1Database, userId: string, onlyCompa
     .all<{ company_id: string; slug: string; name: string; description: string; files: string }>()
     .then((r) => r.results ?? [])
     .catch((e) => (console.error("company skills not read", String(e).slice(0, 160)), []));
-  // Each name once, never one of ours (skills/list's), at most 64
-  const taken = new Set<string>(ours);
+  // Each name once, never one of ours (skills/list's) or the one Claude
+  // reserves (it can hide a server's every skill), a valid one. No name
+  // in the index: from before SKILL.md was served under it, until the
+  // company's object indexes it again (at the next call on the company)
+  const taken = new Set<string>([...SKILL_NAMES, "anthropic-skills"]);
   return rows
-    .map((r) => ({ companyId: r.company_id, slug: r.slug, shown: `${r.slug}-${r.name}`, name: r.name, description: r.description, files: filesOf(r.files) }))
-    .filter((s) => s.files[0]?.path === "SKILL.md" && s.shown.length <= 64 && !taken.has(s.shown) && !!taken.add(s.shown));
+    .map((r) => ({ files: filesOf(r.files), r }))
+    .map(({ files, r }) => ({ companyId: r.company_id, slug: r.slug, shown: files[0]?.as ?? "", name: r.name, description: r.description, files }))
+    .filter((s) => s.files[0]?.path === "SKILL.md" && skillNameOk(s.shown) && !taken.has(s.shown) && !!taken.add(s.shown));
 }
 
 /** One company's skills for the line in a tool's answer (those without a
@@ -88,17 +91,13 @@ export function companySkillsLine(skills: { name: string; description: string | 
   };
 }
 
-const entryOf = (s: CompanySkill) => {
-  const served = servedSkillName(s.slug, s.name);
-  return { uri: uriOf(served), frontmatter: { name: s.shown, description: s.description }, resources: s.files.map((f) => ({ uri: uriOf(served, f.path), digest: f.digest, size: f.size })) };
-};
+const entryOf = (s: CompanySkill) => ({ uri: skillUri(s.shown), frontmatter: { name: s.shown, description: s.description }, resources: s.files.map((f) => ({ uri: skillUri(s.shown, f.path), digest: f.digest, size: f.size })) });
 
-/** A skill:// URI of a company skill: the served name and the path, or null */
+/** A skill:// URI that isn't one of our own skills': the served name and the
+ *  path, or null */
 export function companySkillUri(uri: unknown): { served: string; path: string } | null {
   const m = typeof uri === "string" ? uri.match(/^skill:\/\/([a-z0-9-]+)\/(.+)$/) : null;
-  if (!m || !m[1].includes(COMPANY_SKILL_SEP)) return null;
-  const name = m[1].slice(m[1].lastIndexOf(COMPANY_SKILL_SEP) + COMPANY_SKILL_SEP.length);
-  return skillNameOk(name) ? { served: m[1], path: m[2] } : null;
+  return m && !(SKILL_NAMES as readonly string[]).includes(m[1]) ? { served: m[1], path: m[2] } : null;
 }
 
 /** skills/list and skills/get with the person's company skills added to our
@@ -107,7 +106,7 @@ export function withCompanySkills(method: string, params: any, ours: SkillsAnswe
   if (!skills.length) return ours;
   if (method === "skills/list") return "error" in ours ? ours : { result: { ...ours.result, skills: [...((ours.result.skills as unknown[]) ?? []), ...skills.map(entryOf)], ...PRIVATE } };
   if (method === "skills/get" && "error" in ours) {
-    const s = skills.find((x) => uriOf(servedSkillName(x.slug, x.name)) === params?.uri);
+    const s = skills.find((x) => skillUri(x.shown) === params?.uri);
     return s ? { result: { skill: entryOf(s), ...PRIVATE } } : ours;
   }
   return ours;
@@ -116,15 +115,14 @@ export function withCompanySkills(method: string, params: any, ours: SkillsAnswe
 /** resources/list's entries for them (a SKILL.md with its name and
  *  description, as ours) */
 export const companySkillResources = (skills: CompanySkill[]): Record<string, unknown>[] =>
-  skills.flatMap((s) => {
-    const served = servedSkillName(s.slug, s.name);
-    return s.files.map((f) =>
-      f.path === "SKILL.md" ? { uri: uriOf(served), name: s.shown, description: s.description, mimeType: "text/markdown", size: f.size } : { uri: uriOf(served, f.path), name: `${s.shown}/${f.path}`, mimeType: f.path.endsWith(".md") ? "text/markdown" : "text/plain", size: f.size }
-    );
-  });
+  skills.flatMap((s) =>
+    s.files.map((f) =>
+      f.path === "SKILL.md" ? { uri: skillUri(s.shown), name: s.shown, description: s.description, mimeType: "text/markdown", size: f.size } : { uri: skillUri(s.shown, f.path), name: `${s.shown}/${f.path}`, mimeType: f.path.endsWith(".md") ? "text/markdown" : "text/plain", size: f.size }
+    )
+  );
 
 export interface SkillFileStub {
-  companySkillFile(name: string, path: string): Promise<string | null>;
+  companySkillFile(name: string, path: string, as: string): Promise<string | null>;
 }
 
 /** resources/read of a company skill's file: only one the person's list
@@ -133,9 +131,10 @@ export interface SkillFileStub {
 export async function readCompanySkill(uri: string, skills: CompanySkill[], stubOf: (companyId: string) => SkillFileStub): Promise<SkillsAnswer | null> {
   const at = companySkillUri(uri);
   if (!at) return null;
-  const s = skills.find((x) => servedSkillName(x.slug, x.name) === at.served);
+  // (also by its address until 30 Dec 2026, "<slug>--<name>")
+  const s = skills.find((x) => x.shown === at.served || `${x.slug}--${x.name}` === at.served);
   if (!s || !s.files.some((f) => f.path === at.path)) return null;
-  const text = await stubOf(s.companyId).companySkillFile(s.name, at.path);
+  const text = await stubOf(s.companyId).companySkillFile(s.name, at.path, s.shown);
   if (text === null) return null;
   return { result: { contents: [{ uri, mimeType: at.path.endsWith(".md") ? "text/markdown" : "text/plain", text }], ...PRIVATE } };
 }

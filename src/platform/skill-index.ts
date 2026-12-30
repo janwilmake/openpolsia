@@ -12,8 +12,14 @@
 // COMPANY_SKILLS_MAX skills, A to Z. A skill without a description in its
 // SKILL.md's frontmatter is indexed with none: listed nowhere, but named in
 // the line that tells the AI about them (so it can be fixed).
+//
+// A skill is served as "<company slug>-<name>" (company-skills.ts), and a
+// host wants its SKILL.md to say that name: the file is indexed, and served,
+// with its frontmatter rewritten (skill-frontmatter.ts servedSkillMd). The
+// name it was indexed under is in the index (`as`): list, digest and file
+// agree also while a changed slug isn't indexed yet.
 import { sha256Hex } from "./encode";
-import { lenientFrontmatter } from "../mcp/skill-frontmatter";
+import { lenientFrontmatter, servedSkillMd } from "../mcp/skill-frontmatter";
 
 export const SKILLS_FOLDER = "skills/";
 export const COMPANY_SKILLS_MAX = 20;
@@ -33,6 +39,8 @@ export interface IndexedSkillFile {
   path: string;
   size: number;
   digest: string;
+  /** SKILL.md's: the name the skill is served by, "<slug>-<name>" */
+  as?: string;
 }
 export interface IndexedSkill {
   name: string;
@@ -92,26 +100,39 @@ function skillDocs(sql: any): Map<string, Doc[]> {
 }
 
 /** What the index is made of: changes with any file's text (document_rev
- *  counts every insert and update), path or removal */
-export function skillIndexKey(sql: any): string {
-  return [...skillDocs(sql).values()].map((docs) => docs.map((d) => `${d.title}:${d.id}:${d.rev}:${d.bytes}`).join("\n")).join("\n\n");
+ *  counts every insert and update), path or removal, and with the slug */
+export function skillIndexKey(sql: any, slug: string): string {
+  return [...skillDocs(sql).values()].map((docs) => docs.map((d) => `${slug}:${d.title}:${d.id}:${d.rev}:${d.bytes}`).join("\n")).join("\n\n");
 }
+
+/** The description as listed and as served: one line, no "---" (a host may
+ *  read it as the frontmatter's end), cut between characters */
+const descriptionOf = (text: string): string | null =>
+  lenientFrontmatter(text)?.description?.replace(/\s+/g, " ").replace(/-{3,}/g, "--").trim().slice(0, SKILL_DESCRIPTION_MAX).replace(/[\uD800-\uDBFF]$/, "").trim() || null;
 
 const textOf = (sql: any, id: string): string => String(([...sql.exec("SELECT content FROM document WHERE id = ?", id)][0] as any)?.content ?? "");
 
+/** A file as served: SKILL.md under the name `as` */
+function servedText(sql: any, id: string, as: string | null): string {
+  const text = textOf(sql, id);
+  const description = as && descriptionOf(text);
+  return as && description ? servedSkillMd(text, as, description) : text;
+}
+
 /** The company's skills with their files' sizes and digests (of the UTF-8
  *  bytes resources/read serves). */
-export async function indexedSkills(sql: any): Promise<IndexedSkill[]> {
+export async function indexedSkills(sql: any, slug: string): Promise<IndexedSkill[]> {
   const out: IndexedSkill[] = [];
   for (const [name, docs] of skillDocs(sql)) {
     const files: IndexedSkillFile[] = [];
+    const as = `${slug}-${name}`;
     let description: string | null = null;
     for (const d of docs) {
-      const text = textOf(sql, d.id);
-      const bytes = new TextEncoder().encode(text);
       const path = d.title.slice(SKILLS_FOLDER.length + name.length + 1);
-      if (path === "SKILL.md") description = lenientFrontmatter(text)?.description?.replace(/\s+/g, " ").trim().slice(0, SKILL_DESCRIPTION_MAX) || null;
-      files.push({ path, size: bytes.length, digest: "sha256:" + (await sha256Hex(bytes)) });
+      const main = path === "SKILL.md";
+      if (main) description = descriptionOf(textOf(sql, d.id));
+      const bytes = new TextEncoder().encode(servedText(sql, d.id, main ? as : null));
+      files.push({ path, size: bytes.length, digest: "sha256:" + (await sha256Hex(bytes)), ...(main ? { as } : {}) });
     }
     out.push({ name, description, files });
   }
@@ -131,21 +152,22 @@ export async function writeSkillIndex(db: D1Database, companyId: string, skills:
 
 /** The index to D1 when it changed since the DO last wrote it (its key in
  *  the DO's storage). The number of skills. */
-export async function syncSkillIndex(storage: DurableObjectStorage, db: D1Database, companyId: string): Promise<number> {
-  const key = skillIndexKey(storage.sql);
+export async function syncSkillIndex(storage: DurableObjectStorage, db: D1Database, companyId: string, slug: string): Promise<number> {
+  const key = skillIndexKey(storage.sql, slug);
   const written = (await storage.get("skillIndex")) as string | undefined;
   // Never written and nothing to write: nothing to do (most companies)
   if (key === written || (written === undefined && !key)) return key ? key.split("\n\n").length : 0;
-  const skills = await indexedSkills(storage.sql);
+  const skills = await indexedSkills(storage.sql, slug);
   await writeSkillIndex(db, companyId, skills);
   await storage.put("skillIndex", key);
   return skills.length;
 }
 
-/** One file of a skill, as indexed (the limits above), or null. */
-export function skillFileText(sql: any, name: string, path: string): string | null {
+/** One file of a skill, as indexed (the limits above; SKILL.md under the
+ *  name `as`), or null. */
+export function skillFileText(sql: any, name: string, path: string, as: string): string | null {
   const doc = skillDocs(sql)
     .get(name)
     ?.find((d) => d.title === `${SKILLS_FOLDER}${name}/${path}`);
-  return doc ? textOf(sql, doc.id) : null;
+  return doc ? servedText(sql, doc.id, path === "SKILL.md" ? as : null) : null;
 }

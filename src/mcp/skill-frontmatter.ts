@@ -3,6 +3,13 @@
 // (mcp-skills.ts parseFrontmatter). Its own file: the company's object reads
 // it, without the skills' texts.
 
+/** A company skill's SKILL.md as served over MCP: its frontmatter becomes
+ *  exactly the entry's (the served name, this description), the text below
+ *  stays as written. A host compares the two field by field and refuses a
+ *  skill where they differ, also by a field the entry lacks (license:). */
+export const servedSkillMd = (text: string, name: string, description: string): string =>
+  `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n${text.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "")}`;
+
 /** A company skill's name and description, read leniently: `key: value`
  *  lines, a value in single or double quotes, or a folded or literal block
  *  (`>` or `|` with indented lines below). Other keys are left out. null

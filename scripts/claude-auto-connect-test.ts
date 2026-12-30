@@ -1857,9 +1857,9 @@ await test("low 4: a new code confirmed while we look for the old one: the old o
 const skillsSeen = async (tok: string) => {
   const listed = await (await rpc(tok, "skills/list")).text();
   const res = await (await rpc(tok, "resources/list")).text();
-  const got: any = await (await rpc(tok, "skills/get", { uri: "skill://acme-care--care-rules/SKILL.md" })).json();
-  const read: any = await (await rpc(tok, "resources/read", { uri: "skill://acme-care--care-rules/steps.md" })).json();
-  return { acme: [/acme-care-care-rules/.test(listed), /acme-care--care-rules/.test(res), !!got.result?.skill, !!read.result?.contents], beta: /secret-beta-beta-plan/.test(listed) && /secret-beta--beta-plan/.test(res) };
+  const got: any = await (await rpc(tok, "skills/get", { uri: "skill://acme-care-care-rules/SKILL.md" })).json();
+  const read: any = await (await rpc(tok, "resources/read", { uri: "skill://acme-care-care-rules/steps.md" })).json();
+  return { acme: [/acme-care-care-rules/.test(listed), /acme-care-care-rules/.test(res), !!got.result?.skill, !!read.result?.contents], beta: /secret-beta-beta-plan/.test(listed) && /secret-beta-beta-plan/.test(res) };
 };
 
 await test("only our organisation's AI: on by the owner's passkey with a live trust only; a person's own connection gets nothing of the company (tools, lists, resources, links); a connection by auto-connect works; a removed trust keeps it; off by an admin", async () => {
@@ -1909,8 +1909,8 @@ await test("only our organisation's AI: on by the owner's passkey with a live tr
   assert.ok(listed.find((c: any) => c.id === "c2").current !== undefined, "the other one as before");
   for (const m of ["resources/list", "skills/list"]) assert.doesNotMatch(await (await rpc(owner.token, m)).text(), /acme-care|Acme Care/, m);
   // The company's own skills (company-skills.ts): none of a closed one, the other's as before
-  const files = (n: number) => JSON.stringify([{ path: "SKILL.md", size: n, digest: "d" }, { path: "steps.md", size: 1, digest: "e" }]);
-  run(`INSERT INTO company_skill (company_id, name, description, files, updated_at) VALUES ('c1', 'care-rules', 'How Acme answers', ?, ?), ('c2', 'beta-plan', 'How Beta sells', ?, ?)`, files(10), nowIso, files(11), nowIso);
+  const files = (as: string) => JSON.stringify([{ path: "SKILL.md", size: 10, digest: "d", as }, { path: "steps.md", size: 1, digest: "e" }]);
+  run(`INSERT INTO company_skill (company_id, name, description, files, updated_at) VALUES ('c1', 'care-rules', 'How Acme answers', ?, ?), ('c2', 'beta-plan', 'How Beta sells', ?, ?)`, files("acme-care-care-rules"), nowIso, files("secret-beta-beta-plan"), nowIso);
   assert.deepEqual(await skillsSeen(owner.token), { acme: [false, false, false, false], beta: true });
   const init: any = await (await rpc(owner.token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } })).json();
   assert.ok(init.result?.instructions, "the instructions still come");

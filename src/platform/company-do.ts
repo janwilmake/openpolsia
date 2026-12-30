@@ -140,7 +140,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** The repo list last written to D1 (repo-index.ts); undefined: not read
    *  from storage yet. Writes run one after another (repoIndexRun). */
   private repoIndexWritten?: string | null;
-  /** The skills/ documents' ids and revisions last indexed (skill-index.ts) */
+  /** The slug with the skills/ documents' ids and revisions last indexed (skill-index.ts) */
   private skillGate?: string | null;
   /** The apps with App Provenance last written to D1 (provenance-index.ts) */
   private provenanceWritten?: string | null;
@@ -162,14 +162,17 @@ export class CompanyDO extends DurableObject<Env> {
       const counts = { repos: names.length, apps: apps.length };
       // Its own skills (skill-index.ts), on their own: a failure there
       // leaves the repos and apps to be written
-      // Only when a document under skills/ changed since (the gate: their
-      // ids and revisions), so a visit doesn't load the second part
-      const gate = String(([...this.ctx.storage.sql.exec(`SELECT group_concat(d.id || ':' || COALESCE(r.rev, 0)) AS g FROM document d LEFT JOIN document_rev r ON r.id = d.id WHERE d.title LIKE 'skills/%'`)][0] as any)?.g ?? "");
+      // Only when a document under skills/ changed since, or the slug they're
+      // served under (the gate: it, with their ids and revisions), so a visit
+      // doesn't load the second part
+      const docIds = String(([...this.ctx.storage.sql.exec(`SELECT group_concat(d.id || ':' || COALESCE(r.rev, 0)) AS g FROM document d LEFT JOIN document_rev r ON r.id = d.id WHERE d.title LIKE 'skills/%'`)][0] as any)?.g ?? "");
+      const slug = docIds ? await this.storedSlug() : "";
+      const gate = docIds && `${slug}:${docIds}`;
       if (this.skillGate === undefined) this.skillGate = ((await this.ctx.storage.get("skillGate")) as string | undefined) ?? null;
       // (never written and none: nothing to do, as most companies)
       if (gate !== (this.skillGate ?? ""))
         await (await late())
-          .syncSkillIndex(this.ctx.storage, this.env.DB, companyId)
+          .syncSkillIndex(this.ctx.storage, this.env.DB, companyId, slug)
           .then(() => this.ctx.storage.put("skillGate", (this.skillGate = gate)))
           .catch((e) => console.error("skill index not written", String(e).slice(0, 200)));
       // Its apps in the public index of App Provenance (provenance-index.ts,
@@ -203,10 +206,10 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** One file of the company's own skills (skill-index.ts), for skill://
    *  over MCP, after the worker checked the person is in the company
-   *  (company-skills.ts); null when it isn't one. */
-  async companySkillFile(name: string, path: string): Promise<string | null> {
+   *  (company-skills.ts); null when it isn't one. as: the name it is served by. */
+  async companySkillFile(name: string, path: string, as: string): Promise<string | null> {
     await this.regionGate();
-    return (await late()).skillFileText(this.ctx.storage.sql, String(name), String(path));
+    return (await late()).skillFileText(this.ctx.storage.sql, String(name), String(path), String(as));
   }
 
   /** "Show revenue publicly" (revenue-public.ts): the numbers read from the
