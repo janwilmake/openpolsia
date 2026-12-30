@@ -648,9 +648,9 @@ await test("scripts/eu-block-carry-over.sql: blocks only what the present owner 
 await test("the texts: /security, /for/teams and research say it; the skill too", () => {
   assert.ok(read("public/security.html").includes(OUTSIDE_EU_RULE));
   assert.ok(read("research/eu-region.md").includes(OUTSIDE_EU_RULE));
-  // Git repos in the EU (#1062): true once its transfer is done
-  assert.match(read("public/security.html"), /Cloudflare Artifacts: in the EU for EU companies/);
-  assert.match(read("skills/compliance-pack/SKILL.md"), /an EU company's Git repos are stored there too/);
+  // Git repos in the EU (#1062): said so that it is true before, during and after the move of the older ones
+  assert.match(read("public/security.html"), /Cloudflare Artifacts: in the EU for EU companies \(older ones once moved, below\)/);
+  assert.match(read("skills/compliance-pack/SKILL.md"), /an EU company's Git repos are stored there too, older ones once they have been moved/);
   assert.match(read("src/platform/pages/for-teams.ts"), /AI models and phone may process or keep data outside the EU; the owner can block them/);
   assert.match(read("skills/compliance-pack/SKILL.md"), /AI models and phone may process or keep data outside the EU, unless its owner blocks them/);
 });

@@ -42,7 +42,7 @@ import { sendCompanyEmail } from "../src/capabilities/email/mail";
 import { handleAppPlacesApi } from "../src/capabilities/hosting/app-places-api";
 import { appAuthEnv } from "../src/capabilities/hosting/app-auth";
 import { AD_PROCESSOR } from "../src/capabilities/ads/ads";
-import { tiktokAds } from "../src/capabilities/ads/ads-stubs";
+import { tiktokAds } from "../src/capabilities/ads/ads-tiktok";
 import { consentPageHTML } from "../src/mcp/pages/connect-pages";
 import { companyInfoTools } from "../src/mcp/tools/company";
 import { DEFAULT_BRAND } from "../src/platform/brand";
@@ -433,10 +433,11 @@ await test("what goes off, a line each: the ad networks together, no sign-in, no
   assert.ok(!off.some((l) => /^(Email|Phone)/.test(l)) && off.includes("WhatsApp"), off.join("\n"));
   assert.equal((await withoutDpa(["resend", "twilio"], async () => switchedOff())).filter((l) => /^(Email from the company|Phone: numbers)/.test(l)).length, 2);
   assert.equal(off.filter((l) => /^Apps showing this company's files/.test(l)).length, 1);
-  // Not open yet: other AI makers (AI_MAKERS_FROM), Unipile (UNIPILE_CONNECT), TikTok (ads-stubs.ts). When one opens, its line comes back
+  // Not open yet: other AI makers (AI_MAKERS_FROM), Unipile (UNIPILE_CONNECT), TikTok (TIKTOK_ADS_OPEN). When one opens, its line comes back
   assert.ok(!off.some((l) => /makers other than|Unipile|TikTok/.test(l)), off.join("\n"));
   assert.ok(switchedOff({ UNIPILE_CONNECT: "on" }).some((l) => /Unipile/.test(l)));
-  assert.ok(tiktokAds.unavailable({} as any), "TikTok's ads are made: take `open` off its row");
+  assert.ok(tiktokAds.unavailable({} as any), "TikTok's ads aren't open: its row's `open` says the same");
+  assert.ok(switchedOff({ TIKTOK_ADS_OPEN: "1" }).some((l) => /^New ads on .*TikTok/.test(l)));
   for (const s of SUBPROCESSORS) if (!s.dpa && s.off && (!s.open || s.open({}, Date.now()))) assert.ok(off.some((l) => l.includes(s.off!)), s.id);
   // The card says what stays on: Google and Microsoft sign-in (above), and payments, true while Stripe has no DPA in the list and no `off`
   assert.ok(SUBPROCESSORS.find((s) => s.id === "stripe")!.stays && /except sign-in with Google or Microsoft in its apps and payments through Stripe/.test(CUSTOMER_DATA_HINT));
