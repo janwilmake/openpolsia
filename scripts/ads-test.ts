@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { mock } from "node:test";
 import { createHash } from "node:crypto";
 import { campaignMoney, payCampaign, returnUnused, sweepUnused, markEnded, setBusinessNumbers, closeMonth, closeMonths, balanceView } from "../src/capabilities/ads/ads-balance";
 import { handleAdsStripeWebhook } from "../src/capabilities/ads/ads-stripe-hook";
@@ -1918,6 +1919,8 @@ await test("Microsoft: the admin's code gives a refresh token stored sealed, rol
 
 // ---------- VAT, and the month's end ----------
 
+// "Now" is in December 2026: the first reading is that month's, the test's next ones are of January and February
+mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-14T12:00:00Z") });
 await test("no VAT on ads (it was paid with the credit): network cost + 10%, also in the Netherlands with VAT on credit; the month's end fixes what ran, cost and fee apart, once, without Stripe", async () => {
   reset();
   stripe.calls = [];
@@ -1951,6 +1954,7 @@ await test("no VAT on ads (it was paid with the credit): network cost + 10%, als
   assert.deepEqual(await closeMonth(e.DB, "c1", "2027-01"), { mediaUsd: 2, feeUsd: 0.2 });
   assert.ok(!stripe.calls.some((c) => /invoice|customer/.test(c.path)), "no invoice of its own: the purchase of the credit has it");
 });
+mock.timers.reset();
 
 // ---------- The confirm page, the declarations, the email (PR B) ----------
 
@@ -4602,7 +4606,7 @@ await test("paying for a campaign: each check holds in the transaction itself (s
 await test("what may pay for ads: not credit that expired and isn't booked yet", async () => {
   const d = fresh(0);
   credit(d, [["topup", 100, 10]]);
-  const late = Date.parse("2028-02-02T00:00:00Z");
+  const late = Date.now() + 400 * DAY;
   assert.match(((await pay(bvEnv(d), 50, late)) as any).error, /has \$0\.00 that can pay for ads/);
 });
 
