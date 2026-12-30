@@ -6,6 +6,7 @@
 // in, spend out); the core converts to and from the wallet's dollars
 // (ads-fx.ts). New accounts are made in USD.
 import type { Env } from "../../platform/types";
+import { namesCompany } from "../../platform/brand";
 import type { AdNetworkId } from "./ads-const";
 
 /** An image document of the company (social-meta.ts docImage), read in its DO. */
@@ -280,7 +281,7 @@ export interface AdNetwork {
 
 /** Our shared accounts carry one advertiser's ads only (the networks'
  *  rules): the company named in ADS_SHARED_ACCOUNT_COMPANY, ours. */
-export const sharedAccountFor = (env: AdsEnv, companyId: string) => !!env.ADS_SHARED_ACCOUNT_COMPANY && env.ADS_SHARED_ACCOUNT_COMPANY.trim() === companyId;
+export const sharedAccountFor = (env: AdsEnv, companyId: string) => namesCompany(env.ADS_SHARED_ACCOUNT_COMPANY || "", companyId);
 
 /** A network's answer that wasn't OK, with its words for the logs. */
 export class AdNetworkError extends Error {

@@ -31,7 +31,7 @@ import { landingText, similarity, snapshotLanding, checkLanding, landingOf, acce
 import { handleNotice, ipBucket, siteKeyOf } from "../src/capabilities/ads/ads-notice";
 import { startKyc, loadSanctionList, loadSanctionText, listsReady, ofacState, ofacStaleAlert, screenName, screenFounder, ageOn, blockedRegion } from "../src/capabilities/ads/ads-kyc";
 import { adsApprovalView, adsApprovalPageHTML, recordApproval, statusKey } from "../src/capabilities/ads/ads-approval";
-import { endCompanyAds, holdAndStop, finishAd } from "../src/capabilities/ads/ads";
+import { adsOpenFor, endCompanyAds, holdAndStop, finishAd } from "../src/capabilities/ads/ads";
 import { decideNotice, noticeOpenFor, reportMonth, recordSuspension, walletDispute, adsTick, approveCampaign, draftCampaign, getCampaign, launchCampaign, pauseCampaign, resumeCampaign, stopCampaign, adsReport, adsStatus, stopForTransfer, ownLanding, NETWORKS, campaignView } from "../src/capabilities/ads/ads";
 import { adsCardActions, adsTools } from "../src/capabilities/ads/ads-tools";
 import { ADS, ADS_CAMPAIGN_ACTION, ADS_FEE_BPS } from "../src/capabilities/ads/ads-const";
@@ -42,7 +42,8 @@ import { makeApprovalLink } from "../src/capabilities/payments/stripe-approval-l
 import { setRatesForTests } from "../src/capabilities/ads/ads-fx";
 import { snapExchangeCode, snapUpload } from "../src/capabilities/ads/ads-snap";
 import { tiktokExchangeCode } from "../src/capabilities/ads/ads-tiktok";
-import { adProcessing } from "../src/capabilities/ads/ad-network";
+import { adProcessing, sharedAccountFor } from "../src/capabilities/ads/ad-network";
+import { OUR_COMPANY_ID } from "../src/platform/brand";
 import { mp4Details } from "../src/capabilities/social/social-youtube";
 import { msExchangeCode, storeMsRefreshToken, unzipOne, csvLine } from "../src/capabilities/ads/ads-microsoft";
 import { deflateRawSync } from "node:zlib";
@@ -582,6 +583,14 @@ async function approved(e: any, input: Record<string, unknown> = googleDraft, op
 }
 
 // ---------- Drafting ----------
+
+await test("who may use ads and the shared accounts: @ours is our own company only, not one that takes the word as its slug; ids and slugs as before", () => {
+  const e = (ADS: string, shared = "") => ({ ADS, ADS_SHARED_ACCOUNT_COMPANY: shared }) as any;
+  assert.equal(adsOpenFor(e("@ours"), { id: OUR_COMPANY_ID, slug: "any" }), true);
+  for (const slug of ["ours", "firmkit", null]) assert.equal(adsOpenFor(e("@ours"), { id: "c1", slug }), false, String(slug));
+  assert.deepEqual([adsOpenFor(e("beta, @ours"), { id: "c2", slug: "beta" }), adsOpenFor(e("c2"), { id: "c2" }), adsOpenFor(e("1"), { id: "c2" }), adsOpenFor(e(""), { id: OUR_COMPANY_ID })], [true, true, true, false]);
+  assert.deepEqual([sharedAccountFor(e("", "@ours"), OUR_COMPANY_ID), sharedAccountFor(e("", "@ours"), "c1"), sharedAccountFor(e("", ""), OUR_COMPANY_ID), sharedAccountFor(e("", "c1"), "c1")], [true, false, false, true]);
+});
 
 await test("a draft with the owner's details of another company: the owner hears whose, a member doesn't", async () => {
   const d = fresh();

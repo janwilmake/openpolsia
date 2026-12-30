@@ -171,8 +171,6 @@ import { finishAccountDeletions, pruneAccountLinks } from "./platform/account";
 const DAILY_REPORT_CRON = "0 7 * * *";
 const SANCTIONS_CRON = "40 5 * * *";
 const DOMAIN_CHECK_CRON = "*/15 * * * *";
-/** /call on the brand sites: book a call with Jan (the Firmkit company's booking app) */
-const CALL_URL = "https://book--firmkit.openpolsia.app/";
 import mcpPageHTML from "../public/mcp.html";
 import securityPageHTML from "../public/security.html";
 import dpaPageHTML from "../public/dpa.html";
@@ -1520,8 +1518,8 @@ const worker = {
     // (createCompany and the start-my-business skill) ---
     if (url.pathname === "/new" || url.pathname === "/new.html") return Response.redirect(url.origin + "/", 302);
     // A 20-minute call with Jan: the booking app of the Firmkit company
-    // (apps/book, made with the add-booking skill), on both brands
-    if (url.pathname === "/call") return Response.redirect(CALL_URL, 302);
+    // (apps/book, made with the add-booking skill), on both brands: wrangler.json CALL_URL
+    if (url.pathname === "/call") return Response.redirect(env.CALL_URL || url.origin + "/", 302);
     // The About page is gone: the landing page says it
     if (url.pathname === "/about" || url.pathname === "/about.html") return Response.redirect(url.origin + "/", 301);
     // A guide that moved (/vs/polsia is /alternatives/polsia): guides.ts GUIDE_REDIRECTS

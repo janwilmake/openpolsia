@@ -25,7 +25,7 @@ import { setCatchall } from "../../capabilities/domains/domain-catchall";
 import { agentBuyDomain, checkNameForAi } from "../../capabilities/domains/domain-sales";
 import { setOwnerMail } from "../../capabilities/email/owner-mail";
 import { SIGNUP_MAIL_ENDED } from "../../platform/signup-mail";
-import { companyBrand } from "../../platform/brand";
+import { OUR_COMPANY_SLUG, companyBrand } from "../../platform/brand";
 import { accountView } from "../../capabilities/payments/billing-cycle";
 import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "../../platform/slugs";
 import { reserveDailyLimit } from "../../platform/caps";
@@ -612,7 +612,10 @@ export function companyInfoTools(ctx: ToolContext) {
           if (slug === has?.slug) slug = undefined;
         }
         if (slug) {
-          if (isReservedSlug(slug)) {
+          // Our own company's (OUR_COMPANY_SLUG) goes from our deleted one to
+          // its owner's new one, as below; every other reserved word to nobody
+          if (slug === OUR_COMPANY_SLUG && owner) handover = await ownDeletedHold(ctx.db, slug, ctx.companyId, owner);
+          if (isReservedSlug(slug) && !handover) {
             return { error: `The slug "${slug}" is reserved for OpenPolsia's own addresses. Pick another one.` };
           }
           // Another company's, or one another company stopped using within
@@ -620,7 +623,7 @@ export function companyInfoTools(ctx: ToolContext) {
           // suggestions made from the requested one only
           const existing = await ctx.db.prepare(`SELECT 1 FROM "company" WHERE slug = ? AND id != ?`).bind(slug, ctx.companyId).first();
           if (existing) return slugTaken(slug);
-          if (await slugHeldByOther(ctx.db, slug, ctx.companyId)) {
+          if (!handover && (await slugHeldByOther(ctx.db, slug, ctx.companyId))) {
             // ... except a deleted company's, to its owner, for a company they
             // own too (everything moved into a new one): their own connection,
             // not an app's, not a team admin's (owner above)

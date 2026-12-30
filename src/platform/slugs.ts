@@ -102,6 +102,7 @@ export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   "stripe",
   // 15 Dec 2026: both brands, sign-in and connection words, and mail
   // addresses servers and people trust (a company that had one keeps it)
+  // (firmkit: our own company's; brand.ts OUR_COMPANY_SLUG says how it goes to its new one)
   "firmkit",
   "login",
   "signin",
