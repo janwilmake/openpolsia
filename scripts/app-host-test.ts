@@ -44,6 +44,7 @@ export class App extends DurableObject {
     if (u.pathname.startsWith("/room/")) {
       const name = u.pathname.split("/")[2];
       const room = this.env.OBJECTS.Room.get(name);
+      if (u.searchParams.get("do")) return room.fetch("https://room/" + u.searchParams.get("do"), { headers: u.searchParams.get("do") === "ws" ? { Upgrade: "websocket" } : {} });
       if (request.method === "POST") return Response.json({ n: await room.join(u.searchParams.get("who") || "x") });
       return room.fetch("https://room/" + name);
     }
@@ -87,6 +88,11 @@ export class Room extends DurableObject {
   }
   async _secret() { return "no"; }
   async fetch(request) {
+    const what = new URL(request.url).pathname;
+    if (what === "/write") this.ctx.storage.sql.exec("INSERT INTO people VALUES ('w')");
+    if (what === "/alarm") await this.ctx.storage.setAlarm(Date.now() + 9000);
+    if (what === "/boom") throw new Error("the app's own error");
+    if (what === "/fake") throw new Error("This app is moving to another company: its data is read-only for a few seconds. Try again in a moment.");
     return Response.json({ room: new URL(request.url).pathname, people: this.ctx.storage.sql.exec("SELECT who FROM people").toArray().map((r) => r.who) });
   }
 }
@@ -316,6 +322,32 @@ await test("a move's freeze outlives its AppHost: a new instance starts the app 
     await host.unfreeze();
     assert.equal((await t.text("/alarm")).status, 200);
     assert.doesNotMatch(host.startedFrom, /:moving$/);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("a refused write in a move's freeze, asked through a binding: 503 with Retry-After, and no error of the app's; the app's own errors stay a 500 and are recorded, also one with the freeze's words", async () => {
+  const t = await setup();
+  try {
+    await t.text("/room/r1");
+    const spec = await t.visitorSpec();
+    const host = t.c.hosts.hosts.get("c1:objs:preview:Room:r1");
+    assert.equal((await host.freeze(spec.incarnation, 60_000)).ok, true);
+    await host.abortApp("moving");
+    const errors: string[] = [];
+    const queue = host.queueLines;
+    host.queueLines = function (s: any, l: any, e: any) { if (e) errors.push(e); return queue.call(this, s, l, e); };
+    const ask = async (what: string) => {
+      const r = (await t.get("/room/r1?do=" + what)).response;
+      return [r.status, r.headers.get("Retry-After"), errors.splice(0).map((e) => e.split("\n").slice(0, 3))];
+    };
+    for (const what of ["write", "alarm", "ws"]) assert.deepEqual(await ask(what), [503, "5", []], what);
+    for (const [what, says] of [["boom", "Error: the app's own error"], ["fake", "Error: This app is moving to another company: its data is read-only"]]) {
+      const [status, retry, [error, more]] = (await ask(what)) as any;
+      assert.deepEqual([status, retry, more], [500, null, undefined], what);
+      assert.ok(error[0].startsWith(says), error[0]);
+    }
   } finally {
     t.c.cleanup();
   }
