@@ -88,8 +88,9 @@ async function aisOf(db: D1Database, userId: string): Promise<string[]> {
 const TAPS: Record<string, string> = {
   "interview_ai:claude": "Claude",
   "interview_ai:grok-bot": "Grok Bot",
-  "ai_missing:chatgpt": "ChatGPT (can't connect yet)",
-  "interview_connect:claude": "Claude's connect button"
+  "ai_missing:chatgpt": "ChatGPT (before we were listed)",
+  "interview_connect:claude": "Claude's connect button",
+  "interview_connect:chatgpt": "ChatGPT (our listing)"
 };
 /** Which AI they tapped on the interview page, each with how often */
 export async function tapsOf(db: D1Database, userId: string): Promise<string[]> {

@@ -4,11 +4,10 @@
 import { CLIENTS } from "./clients";
 import { esc, icon, logo } from "./site-kit";
 
-/** first-run.ts CHATGPT_PATH: ChatGPT, which can't connect yet (that page says so) */
+/** first-run.ts CHATGPT_PATH: counted, then our listing in ChatGPT */
 export const CHATGPT_PATH_CLIENT = "/start/interview/chatgpt";
 
-/** /start's three AIs, in its order: Claude, Grok Bot, ChatGPT (which can't
- *  connect yet: CHATGPT_PATH says so) */
+/** /start's three AIs, in its order: Claude, Grok Bot, ChatGPT */
 export const START_AIS = ["claude", "grok-bot", "chatgpt"] as const;
 export type StartAi = (typeof START_AIS)[number];
 /** Where each one is added (first-run.ts addPath; ChatGPT: CHATGPT_PATH) */

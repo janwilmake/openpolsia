@@ -37,7 +37,7 @@ import { approvalPage, approvalView, LINK_ONLY_ACTIONS } from "../capabilities/p
 import { usableGrant } from "./claude-org";
 import { confirmedAutoConnect, confirmedTeamAction } from "../mcp/mcp-members";
 import { confirmedAiAccess } from "./ai-access";
-import { ATTEST_NOTE, attestText, customerDataSince } from "./customer-data";
+import { ATTEST_NOTE, customerDataSince, orgAttestText } from "./customer-data";
 import { codeProblem } from "./claude-org";
 import { CODE_MS, codeRecord, dropCode } from "./domain-proof";
 import { cloudflareConnectAvailable, origin as cloudflareSite, startTeamConnect } from "../capabilities/domains/domain-cloudflare";
@@ -301,8 +301,9 @@ function lessRights(r: ConfirmationRow): boolean {
 /** The box for a Claude organisation let into a company that holds customer
  *  data (customer-data.ts), or "": ticked once, for everyone who joins by it */
 async function attestBox(env: Env, r: ConfirmationRow & { company_name: string | null }): Promise<string> {
-  if (!autoConnectAsk(r) || !(await customerDataSince(env.DB, r.company_id))) return "";
-  return `<p><label><input type="checkbox" name="attest" value="1" required> ${escapeHtml(attestText(r.company_name || "this company"))}</label></p><p class="muted">${escapeHtml(ATTEST_NOTE)}</p>`;
+  const org = autoConnectAsk(r);
+  if (!org || !(await customerDataSince(env.DB, r.company_id))) return "";
+  return `<p><label><input type="checkbox" name="attest" value="1" required> ${escapeHtml(orgAttestText(r.company_name || "this company", String(org.domain)))}</label></p><p class="muted">${escapeHtml(ATTEST_NOTE)}</p>`;
 }
 
 /** A team, delete or act confirmation's own page. top: the menu, only where
@@ -474,7 +475,7 @@ async function onePage(request: Request, env: Env, url: URL, user: { id: string;
   if (decision !== "approve" && decision !== "reject") return pageOf("Nothing done", "Click Confirm or Decline on the page.", 400);
   if (decision === "approve") {
     if (form.get("seen") !== (await seenOf(row))) return pageOf("It changed", "Your AI asked for this again with other details after this page was made. Nothing was done: open it again and look.", 409);
-    if (box && form.get("attest") !== "1") return pageOf("Tick the box", "This company holds customer data: it needs your word about the data processing agreement. Nothing was done: go back and tick it.", 400);
+    if (box && form.get("attest") !== "1") return pageOf("Tick the box", "This company works only with AI accounts covered by a data processing agreement: it needs your word about your team's. Nothing was done: go back and tick it.", 400);
     if (!stepped) return back303(verifyHref(path, only));
     // Before the passkey check is used: is the code in the domain's DNS?
     const missing = org ? await codeProblem(env, row.company_id, org.domain, org.code) : null;

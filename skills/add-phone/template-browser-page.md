@@ -26,7 +26,7 @@ export function callPage(app, user, set, log) {
     '<div id="live" hidden><button id="mute" aria-pressed="false">Mute</button><button id="hang" class="stop">Hang up</button></div>' +
     '<p class="small">' + x(recording) + ' No emergency calls (112, 911) from here.</p></section><section><h2>Recent</h2><ul id="recent"></ul></section></main>' +
     SDK + '<script nonce="' + nonce + '">const RING = ' + JSON.stringify(set.ring !== "off") + ";(" + client + ")()</script></html>";
-  const csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-" + nonce + "' https://cdn.jsdelivr.net/npm/@twilio/voice-sdk@2.19.2/; connect-src 'self' https://eventgw.twilio.com wss://voice-js.roaming.twilio.com " + TWILIO + "; media-src mediastream: blob: " + TWILIO + "; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+  const csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-" + nonce + "' https://cdn.jsdelivr.net/npm/@twilio/voice-sdk@2.19.2/; connect-src 'self' https://eventgw.twilio.com https://eventgw.ie1.twilio.com wss://voice-js.roaming.twilio.com " + TWILIO + "; media-src mediastream: blob: " + TWILIO + "; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
   return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", "content-security-policy": csp } });
 }
 

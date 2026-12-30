@@ -35,7 +35,7 @@ import { recordAudit, type SignIn } from "./audit";
 import { companyBrand } from "./brand";
 import { reserveDailyLimit } from "./caps";
 import { attestationMissing } from "./attest-check";
-import { attestText, customerDataSince } from "./customer-data";
+import { ATTEST_ACTION, customerDataSince, orgAttestText } from "./customer-data";
 import { CODE_MS, codeInDns, dropCode, newCode, putCode, type DomainCode } from "./domain-proof";
 import { b64url, sha256Hex } from "./encode";
 import { accessSql, deleteMember, withMembers } from "./members";
@@ -245,7 +245,7 @@ export async function setTrust(
   if (!autoConnectFor(env, o.companyId)) return no("this isn't available for this company now.");
   const v = await checkTrust(db, o.companyId, o);
   if ("error" in v) return no(v.error);
-  if ((await customerDataSince(db, o.companyId)) && !o.attested) return no(`${o.companyName} holds customer data, so it needs your word about the data processing agreement.`);
+  if ((await customerDataSince(db, o.companyId)) && !o.attested) return no(`${o.companyName} works only with AI accounts covered by a data processing agreement, so it needs your word about it.`);
   const bad = await codeProblem(env, o.companyId, v.domain, o.code, now);
   if (bad) return no(bad);
   const code = o.code!;
@@ -286,7 +286,7 @@ export async function setTrust(
     .first<{ id: string }>();
   if (!done) return no("another company took this Claude organisation and domain just now, there are too many now, or this company isn't yours any more. Try again.");
   if (was?.dns_ref && was.dns_ref !== (code.ours ? JSON.stringify(code.ours) : null)) await dropCode(env, refOf(was.dns_ref));
-  await recordAudit(db, { companyId: o.companyId, kind: "user", actorId: o.owner.id, label: o.owner.email, via: "page", signedIn: "website", action: "autoConnect.on", detail: JSON.stringify({ claudeOrganisation: v.issuer, domain: v.domain, ...(o.attested ? { confirmed: attestText(o.companyName) } : {}) }) });
+  await recordAudit(db, { companyId: o.companyId, kind: "user", actorId: o.owner.id, label: o.owner.email, via: "page", signedIn: "website", action: "autoConnect.on", detail: JSON.stringify({ claudeOrganisation: v.issuer, domain: v.domain, ...(o.attested ? { confirmed: orgAttestText(o.companyName, v.domain) } : {}) }) });
   return { ok: true, text: `People at ${v.domain} in your Claude organisation now join ${o.companyName} as members by themselves.${code.ours ? "" : ` Keep the record at ${code.name}.${v.domain}.`}` };
 }
 const refOf = (json: string | null): DomainCode["ours"] => {
@@ -443,6 +443,41 @@ export async function liveTrusts(env: AutoConnectEnv, companyId: string): Promis
     if (isMissing(e)) return 0;
     throw e;
   }
+}
+
+/** This owner's trusts whose company holds customer data (ai-confirm.ts asks
+ *  their one tick for everyone who comes in: when the switch went on after
+ *  auto-connect, or the tick's 180 days end). */
+export async function trustsToConfirm(env: AutoConnectEnv, ownerId: string, companyId: string | null = null): Promise<{ id: string; company_id: string; name: string; slug: string; domain: string; attested_at: string | null; since: string }[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT t.id, t.company_id, c.name, c.slug, t.domain, t.attested_at, c.customer_data_at AS since FROM claude_org_trust t JOIN "company" c ON c.id = t.company_id
+      WHERE ${HELD} AND t.set_by = ?1 AND c.customer_data_at IS NOT NULL AND (?2 IS NULL OR c.id = ?2) ORDER BY c.name, t.domain LIMIT 50`
+  )
+    .bind(ownerId, companyId)
+    .all<{ id: string; company_id: string; name: string; slug: string; domain: string; attested_at: string | null; since: string }>();
+  return (results ?? []).filter((t) => autoConnectFor(env, t.company_id));
+}
+
+/** The owner's tick for everyone who comes in by this trust, given again
+ *  (ai-confirm.ts; at the first time setTrust stores it): for its live
+ *  connections now, for later ones with their next token (auto-connect.ts
+ *  carryAttestation). false: not this owner's, or off. */
+export async function confirmTrust(db: D1Database, o: { trustId: string; companyId: string; companyName: string; owner: { id: string; email: string | null } }, now = Date.now()): Promise<boolean> {
+  const at = new Date(now).toISOString();
+  const t = await db
+    .prepare(`UPDATE claude_org_trust SET attested_at = ?1 WHERE id = ?2 AND company_id = ?3 AND set_by = ?4 AND off_at IS NULL AND EXISTS (SELECT 1 FROM "company" WHERE id = ?3 AND user_id = ?4) RETURNING domain`)
+    .bind(at, o.trustId, o.companyId, o.owner.id)
+    .first<{ domain: string }>();
+  if (!t) return false;
+  await db
+    .prepare(
+      `INSERT INTO ai_attestation (at, company_id, grant_id, user_id, client_name, text, via)
+       SELECT ?1, ?2, g.id, ?3, 'Claude (auto-connect)', ?4, 'auto-connect' FROM claude_org_person p JOIN mcp_grant g ON g.id = p.grant_id AND g.revoked_at IS NULL AND g.company_id = ?2 WHERE p.trust_id = ?5`
+    )
+    .bind(at, o.companyId, o.owner.id, orgAttestText(o.companyName, t.domain), o.trustId)
+    .run();
+  await recordAudit(db, { companyId: o.companyId, kind: "user", actorId: o.owner.id, label: o.owner.email, via: "page", signedIn: "website", action: ATTEST_ACTION, detail: orgAttestText(o.companyName, t.domain).slice(0, 400) });
+  return true;
 }
 
 /** May this connection by auto-connect be used now: it is on for the company,

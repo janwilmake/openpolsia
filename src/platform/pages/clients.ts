@@ -13,7 +13,7 @@
 // cleanRef: [a-z0-9-], at most 32), so the funnel counts each page.
 
 import type { ClientUi, LogoSpec } from "./site-kit";
-import { claudeAddUrl, configFor, copyBox, esc, urlFor } from "./site-kit";
+import { CHATGPT_LISTING, claudeAddUrl, configFor, copyBox, esc, urlFor } from "./site-kit";
 
 /** What a founder asks for, and what OpenPolsia does for it (shared by
  *  every client page; each client brings its own prompt) */
@@ -89,6 +89,8 @@ const signIn = "Sign in with Google and allow the connection. One connection rea
 export const CLAUDE_CONNECTORS_URL = "https://claude.ai/customize/connectors/yours";
 /** Its tools without a tap each time: per group, no switch for all at once */
 const ALWAYS_ALLOW = `Open OpenPolsia in <a href="${CLAUDE_CONNECTORS_URL}" target="_blank" rel="noopener">your connectors</a>. Under <strong>Tool permissions</strong>, set each group to <strong>Always allow</strong>, so Claude doesn't ask at every step.`;
+/** Our listing in ChatGPT, for the ChatGPT and Dots guides */
+const CHATGPT_PLUGIN = `<a href="${CHATGPT_LISTING.url}" target="_blank" rel="noopener">${CHATGPT_LISTING.name} in ChatGPT</a>`;
 const FIRST_PROMPT = "Start a company for my idea: [your idea]. Put a landing page live.";
 
 // The colours of each client's own UI, for its window mock
@@ -195,25 +197,26 @@ export const CLIENTS: ClientGuide[] = [
     colors: ["#5fe0b6", "#0f8a6a", "#05261e"],
     ui: UI.chatgpt,
     title: "OpenPolsia for ChatGPT: add the company MCP",
-    description: "Add OpenPolsia to ChatGPT as a custom MCP server: your website, apps, email and own domain, built and run from a chat on chatgpt.com.",
+    description: "Open our plugin in ChatGPT, press Connect and sign in: your website, apps, email and own domain, built and run from a chat on chatgpt.com.",
     h1: "Build and run your company from ChatGPT",
-    bullets: ["A custom MCP server on chatgpt.com", "Website, apps, email, domain and analytics", "Type @OpenPolsia in any chat"],
-    hint: "Free to start. ChatGPT Business, Enterprise or Edu, on the web.",
-    hero: { ask: "@OpenPolsia start a company for my idea: plant care tips. Put a landing page live.", slug: "leafy", domain: "leafy.io" },
-    line: "A custom MCP server on chatgpt.com. No payments or billing tools.",
-    connects: "Custom MCP server (chatgpt.com/plugins)",
+    bullets: [`In ChatGPT's plugins, listed as ${CHATGPT_LISTING.name}`, "Website, apps, email, domain and analytics", `Type @${CHATGPT_LISTING.name} in any chat`],
+    add: { label: "Open in ChatGPT", href: CHATGPT_LISTING.url },
+    hint: "Free to start. The link opens our plugin in ChatGPT; you press Connect there.",
+    hero: { ask: `@${CHATGPT_LISTING.name} start a company for my idea: plant care tips. Put a landing page live.`, slug: "leafy", domain: "leafy.io" },
+    line: `A plugin in ChatGPT, listed as ${CHATGPT_LISTING.name}. No payments or billing tools.`,
+    connects: "Plugin in ChatGPT",
     auth: "OAuth sign-in",
     apps: "no",
-    connect: { text: 'Open <a href="https://chatgpt.com/plugins" target="_blank" rel="noopener">chatgpt.com/plugins</a>, <strong>+ → Add custom MCP server</strong>. Authentication: <strong>OAuth</strong>.', label: "Server URL", box: urlFor("chatgpt") },
-    ask: { prompt: `@OpenPolsia ${FIRST_PROMPT.replace(/^S/, "s").replace("[your idea]", "plant care tips")}`, reply: "Created <b>Leafy</b> and deployed the landing page to a preview. Tested: it loads on desktop and phone. Put it live?", tools: ["createCompany", "deployApp", "screenshotPage"] },
+    connect: { text: `Open ${CHATGPT_PLUGIN}, press <strong>Connect</strong> (top right) and sign in. It's listed as ${CHATGPT_LISTING.name}: the same service, the same account.`, label: "The plugin's page", box: CHATGPT_LISTING.url },
+    ask: { prompt: `@${CHATGPT_LISTING.name} ${FIRST_PROMPT.replace(/^S/, "s").replace("[your idea]", "plant care tips")}`, reply: "Created <b>Leafy</b> and deployed the landing page to a preview. Tested: it loads on desktop and phone. Put it live?", tools: ["createCompany", "deployApp", "screenshotPage"] },
     steps: `<ol>
-        <li>Open <a href="https://chatgpt.com/plugins" target="_blank" rel="noopener">chatgpt.com/plugins</a>, then <strong>+ → Add custom MCP server</strong>.</li>
-        <li>Name: OpenPolsia. Server URL: the one in step 1. Authentication: <strong>OAuth</strong>.</li>
-        <li><strong>I understand and want to continue</strong>, then <strong>Create as a plugin</strong>. <strong>Connect</strong>. ${signIn}</li>
-        <li>In a chat: type <code>@</code> and pick OpenPolsia.</li>
+        <li>Open ${CHATGPT_PLUGIN}.</li>
+        <li><strong>Connect</strong>, top right. ${signIn} Have an account already? Use the same email.</li>
+        <li>In a new chat: type <code>@</code> and pick ${CHATGPT_LISTING.name}.</li>
       </ol>`,
-    more: `<p><strong>Plans</strong>: OpenAI names Business, Enterprise and Edu, where an admin adds it or allows it. It isn't clear about Plus and Pro. On another plan, <a href="/claude">Claude</a> works, also its free one.</p>
-      <p><strong>On your phone</strong>: it can't be added there ("web only", says OpenAI).</p>
+    more: `<p><strong>Plans, workspaces and phones</strong>: we haven't tried the plugin on every plan, in a managed workspace or in the phone app yet. Start on a computer; at work, an admin may have to <a href="/help?ai=chatgpt#admin">allow it</a>. <a href="/claude">Claude</a> works too, also its free plan.</p>
+      <p><strong>Can't connect it there?</strong> Add the server yourself: <a href="https://chatgpt.com/plugins" target="_blank" rel="noopener">chatgpt.com/plugins</a>, <strong>+ → Add custom MCP server</strong>, authentication <strong>OAuth</strong>. OpenAI names Business, Enterprise and Edu for this, with an admin's OK.</p>
+      ${copyBox("Server URL", urlFor("chatgpt"))}
       <p><strong>Codex in the ChatGPT desktop app</strong> has its own list: <a href="/codex">Codex guide</a>.</p>
       <p class="note">Not in ChatGPT: <code>stripeRead</code>, <code>stripeWrite</code>, <code>wallet</code> and <code>walletSettings</code>. Manage payments and your card at <a href="/">openpolsia.com</a> (prices on the <a href="/pricing">pricing page</a>), or from Claude.</p>
       <p class="note">Also not in ChatGPT, by OpenAI's rules: adding API keys and passwords (<code>uploadSecretLink</code>; Bluesky, Telegram and Discord accounts), buying a domain, a phone number or ads, registering for US texting, making an account token, working in your app as you (<code>useAppAsFounder</code>) and moving in an app's data from Cloudflare (<code>importAppData</code>). Do those from <a href="/claude">Claude</a> or <a href="/agents">another AI</a> (Bluesky not from Claude); what you add, buy or move there works in ChatGPT too.</p>`,
@@ -221,22 +224,22 @@ export const CLIENTS: ClientGuide[] = [
       ["Tools", "Websites and apps, files, Git repos, email, your own domain, analytics, approvals", "yes"],
       ["Payments", "Not in ChatGPT: stripeRead, stripeWrite, wallet and walletSettings. Use openpolsia.com or Claude for those", "no"],
       ["Keys, buying, apps as you", "Not in ChatGPT: adding API keys or passwords; buying a domain, a phone number or ads; working in your app as you; moving in an app's data. Use Claude or another AI", "no"],
-      ["Where", "ChatGPT on the web; workspaces need an admin's OK for plugins with MCPs", "part"]
+      ["Where", "ChatGPT on the web. Not tried yet: every plan, managed workspaces, the phone app", "part"]
     ],
     uses: [
-      { id: "landing", prompt: "@OpenPolsia start a company for my idea: plant care tips. Put a landing page live." },
-      { id: "inbox", prompt: "@OpenPolsia what customer email is waiting? Draft short replies." },
-      { id: "social", prompt: "@OpenPolsia draft a LinkedIn post about our launch for me to approve." },
-      { id: "domain", prompt: "@OpenPolsia connect leafy.io to the website." },
-      { id: "analytics", prompt: "@OpenPolsia how many visitors did the site get this week, and from where?" }
+      { id: "landing", prompt: `@${CHATGPT_LISTING.name} start a company for my idea: plant care tips. Put a landing page live.` },
+      { id: "inbox", prompt: `@${CHATGPT_LISTING.name} what customer email is waiting? Draft short replies.` },
+      { id: "social", prompt: `@${CHATGPT_LISTING.name} draft a LinkedIn post about our launch for me to approve.` },
+      { id: "domain", prompt: `@${CHATGPT_LISTING.name} connect leafy.io to the website.` },
+      { id: "analytics", prompt: `@${CHATGPT_LISTING.name} how many visitors did the site get this week, and from where?` }
     ],
-    usesSub: "Mention @OpenPolsia, then ask. Payments, keys and buying are for elsewhere.",
+    usesSub: `Mention @${CHATGPT_LISTING.name}, then ask. Payments, keys and buying are for elsewhere.`,
     faq: [
       ["Why no Stripe in ChatGPT?", 'The payment and billing tools (<code>stripeRead</code>, <code>stripeWrite</code>, <code>walletSettings</code>) are left out in ChatGPT. Setting up payments for your customers works in ChatGPT. Refund a customer in your Stripe dashboard or from Claude; your own card is at <a href="/">openpolsia.com</a>.'],
       ["What else is left out?", "OpenAI's rules for plugins: no adding of API keys or passwords, and no selling of digital goods, so no buying of domains, phone numbers or ads. Also working in your app as you, and moving in an app's data. Do those from Claude or another AI app; your company is the same there."],
       ["Can ChatGPT build a website without OpenPolsia?", 'Yes, on a paid plan, with ChatGPT Sites. <a href="/can-chatgpt-build-a-website">Three ways, side by side</a>.'],
-      ["Do I need a paid ChatGPT plan?", "OpenAI names Business, Enterprise and Edu for custom MCP servers, with an admin's OK. It isn't clear about Plus and Pro."],
-      ["How do I use it in a chat?", "Type <code>@</code>, pick OpenPolsia, then ask in plain words."],
+      ["Do I need a paid ChatGPT plan?", 'We don\'t know yet for every plan. Open the plugin and see if ChatGPT lets you connect. If not, <a href="/claude">Claude</a> works, also its free plan.'],
+      ["How do I use it in a chat?", `Type <code>@</code>, pick ${CHATGPT_LISTING.name}, then ask in plain words.`],
       ["Is my company the same everywhere?", "Yes. One sign-in reaches all your companies, from ChatGPT, Claude or any other client."]
     ]
   },
@@ -402,7 +405,7 @@ export const CLIENTS: ClientGuide[] = [
   },
   // ------------------------------------------------------- Dots (in ChatGPT)
   // help.openai.com 20001529 and 20001530 (dots, plans, plugins shared with
-  // ChatGPT), 12584461 (custom MCP: Business and Enterprise/Edu, admins)
+  // ChatGPT)
   {
     path: "/dots",
     ref: "dots",
@@ -413,29 +416,30 @@ export const CLIENTS: ClientGuide[] = [
     colors: ["#d9d9d9", "#5d5d5d", "#0d0d0d"],
     ui: UI.dots,
     title: "OpenPolsia for ChatGPT Dots: a dot for your company",
-    description: "Give your ChatGPT dot your company: add OpenPolsia as a plugin in ChatGPT, and your dot uses it for your website, email and domain. Business plans for now.",
+    description: "Give your ChatGPT dot your company: connect our plugin in ChatGPT, and your dot uses it for your website, email and domain.",
     h1: "Give your dot a company to run",
     bullets: ["A dot uses the plugins you connect in ChatGPT", "On the web, your phone, Slack and Teams", "Website, apps, email, domain and analytics"],
-    hint: "Free to start. Adding it takes a ChatGPT Business, Enterprise or Edu workspace for now.",
+    add: { label: "Open in ChatGPT", href: CHATGPT_LISTING.url },
+    hint: "Free to start. The link opens our plugin in ChatGPT; you press Connect there.",
     hero: { ask: "Start a company for my idea: weekend pottery classes. Put a landing page live.", slug: "mudroom", domain: "mudroom.studio" },
-    line: "A plugin in ChatGPT, shared with your dot. Business and Enterprise for now. No payments or billing tools.",
-    connects: "Plugin in ChatGPT (Business, Enterprise)",
+    line: `A plugin in ChatGPT, listed as ${CHATGPT_LISTING.name} and shared with your dot. No payments or billing tools.`,
+    connects: "Plugin in ChatGPT",
     auth: "OAuth sign-in",
     apps: "no",
-    connect: { text: 'On <a href="https://chatgpt.com/plugins" target="_blank" rel="noopener">chatgpt.com/plugins</a>, the workspace\'s admin: <strong>+ → Add custom MCP server</strong>. Authentication: <strong>OAuth</strong>.', label: "Server URL", box: urlFor("dots") },
+    connect: { text: `Open ${CHATGPT_PLUGIN}, press <strong>Connect</strong> (top right) and sign in. It's listed as ${CHATGPT_LISTING.name}: the same service, the same account.`, label: "The plugin's page", box: CHATGPT_LISTING.url },
     ask: { prompt: "Start a company for my idea: weekend pottery classes. Put a landing page live.", reply: "<b>Mudroom</b> has a landing page with the class dates and a sign-up form. I tested the preview. Ready to go live?", tools: ["createCompany", "deployApp", "screenshotPage"] },
     steps: `<ol>
-        <li>The admin opens <a href="https://chatgpt.com/plugins" target="_blank" rel="noopener">chatgpt.com/plugins</a>, then <strong>+ → Add custom MCP server</strong>: name OpenPolsia, the URL from step 1, <strong>OAuth</strong>, <strong>Create as a plugin</strong>.</li>
-        <li>You: <strong>Plugins → OpenPolsia → Connect</strong>. ${signIn}</li>
+        <li>Open ${CHATGPT_PLUGIN}.</li>
+        <li><strong>Connect</strong>, top right. ${signIn} Have an account already? Use the same email.</li>
         <li>Open <a href="https://chatgpt.com/dots" target="_blank" rel="noopener">chatgpt.com/dots</a> and ask your dot.</li>
       </ol>`,
     more: `<p>On your phone: your dot's profile, then <strong>Customize → Plugins</strong>.</p>
-      <p class="note">Plus and Pro have dots, but OpenAI names only Business, Enterprise and Edu for adding a custom MCP server. On Plus or Pro, use <a href="/claude">Claude</a>, <a href="/grok">Grok</a> or <a href="/agents">another AI</a> for now. Payments aren't in ChatGPT: do those at <a href="/">openpolsia.com</a>. Adding keys or passwords and buying a domain, a phone number or ads aren't either: use <a href="/claude">Claude</a>.</p>`,
+      <p class="note">We haven't tried the plugin with dots on every plan, or in a managed workspace, where an admin may have to <a href="/help?ai=chatgpt#admin">allow it</a>. Can't connect it? The <a href="/chatgpt">ChatGPT guide</a> has another way, or use <a href="/agents">another AI</a>. Payments aren't in ChatGPT: do those at <a href="/">openpolsia.com</a>. Adding keys or passwords and buying a domain, a phone number or ads aren't either: use <a href="/claude">Claude</a>.</p>`,
     works: [
       ["Tools", "Websites and apps, files, email, domains, analytics, approvals", "yes"],
       ["Payments and billing", "Not inside ChatGPT, so not in a dot either: use openpolsia.com or Claude", "no"],
       ["Keys, buying, apps as you", "Not inside ChatGPT: adding API keys or passwords; buying a domain, a phone number or ads; working in your app as you; moving in an app's data", "no"],
-      ["Plans", "Business, Enterprise and Edu; not Plus or Pro yet", "part"]
+      ["Plans", "Any plan with dots that lets you connect the plugin; not tried on each one yet", "part"]
     ],
     uses: [
       { id: "landing", prompt: "Start a company for my idea: weekend pottery classes. Put a landing page live." },
@@ -446,7 +450,7 @@ export const CLIENTS: ClientGuide[] = [
     usesSub: "Message your dot like a colleague; it has the same tools as ChatGPT.",
     faq: [
       ["What is a dot?", "An assistant in ChatGPT with its own computer in the cloud. It keeps working after you close the chat."],
-      ["I have ChatGPT Plus. Can my dot use OpenPolsia?", "Probably not yet: OpenAI names only Business, Enterprise and Edu for adding a custom MCP server."],
+      ["I have ChatGPT Plus. Can my dot use OpenPolsia?", "We haven't tried it on Plus yet. Open the plugin and see if ChatGPT lets you connect; your dot uses the plugins you connect in ChatGPT."],
       ["Do I connect it twice, for ChatGPT and for my dot?", 'No. They share the same plugins: <a href="/chatgpt">the ChatGPT guide</a> is the same connection.']
     ]
   },

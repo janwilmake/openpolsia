@@ -12,7 +12,7 @@
 // activity); the attestation: a connection refused on that company until
 // its person ticks the sentence on the link (theirs only, in the team,
 // signed in), other companies untouched, 180 days, again after the switch
-// is turned on anew; the Allow page's boxes; who confirmed, for admins.
+// is turned on anew; who confirmed, for admins.
 // The review of #654: account tools naming such a company (move, delete,
 // activate, switch, restore), daily ideas and startIdea,
 // inbound forwarding, the phone key, the sign-in link checked against the
@@ -29,7 +29,9 @@ import worker from "../src/worker";
 import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
 import { PROCESSORS, dpaRefusal, dpaRefuses, forgetSwitch, holdsCustomerData, requireDpa, subprocessor, type SubprocessorId } from "../src/platform/subprocessors";
 import { CONTROLLERS_HEADING, SUBPROCESSORS, subprocessorRows, switchedOff } from "../src/platform/subprocessor-list";
-import { ATTEST_DAYS, PHONE_KEY_NOT_REPLACED, attestAnswer, attestText, attestValid, attestationMissing, recordAttestation, setCustomerData } from "../src/platform/customer-data";
+import { RESEND_WAITS, dpaWaits, forgetDpaWaits, requireResend } from "../src/platform/dpa-waits";
+import { FORWARDS_PAUSED } from "../src/capabilities/email/mail-routes";
+import { ATTEST_DAYS, CUSTOMER_DATA_HINT, FORWARD_RULES_WAIT_OFF, FORWARD_WAITS_OFF, PHONE_KEY_NOT_REPLACED, attestAnswer, attestText, attestValid, attestationMissing, recordAttestation, setCustomerData } from "../src/platform/customer-data";
 import { SwitchUnreadable, requireDpaStrict } from "../src/platform/subprocessors";
 import { forgetTrouble } from "../src/platform/db-retry";
 import { forwardInbound } from "../src/capabilities/email/inbound-mail";
@@ -41,9 +43,13 @@ import { sendCompanyEmail } from "../src/capabilities/email/mail";
 import { handleAppPlacesApi } from "../src/capabilities/hosting/app-places-api";
 import { appAuthEnv } from "../src/capabilities/hosting/app-auth";
 import { AD_PROCESSOR } from "../src/capabilities/ads/ads";
+import { tiktokAds } from "../src/capabilities/ads/ads-tiktok";
 import { consentPageHTML } from "../src/mcp/pages/connect-pages";
 import { companyInfoTools } from "../src/mcp/tools/company";
 import { DEFAULT_BRAND } from "../src/platform/brand";
+import { PHONE_KEY_NAME } from "../src/capabilities/phone/phone-keys";
+import { seal } from "../src/platform/secrets";
+import { fakeCompany } from "./app-fakes";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -108,6 +114,17 @@ for (const f of readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort()
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 const nowIso = new Date().toISOString();
+/** As while these have no DPA with us (the switch then stops them), or one */
+const withoutDpa = <T>(ids: SubprocessorId[], fn: () => Promise<T>) => withDpa(ids, fn, false);
+async function withDpa<T>(ids: SubprocessorId[], fn: () => Promise<T>, dpa = true): Promise<T> {
+  const was = ids.map((id) => PROCESSORS[id].dpa);
+  for (const id of ids) PROCESSORS[id].dpa = dpa;
+  try {
+    return await fn();
+  } finally {
+    ids.forEach((id, i) => (PROCESSORS[id].dpa = was[i]));
+  }
+}
 for (const [id, email] of [
   ["u1", "owner@example.com"],
   ["u2", "admin@example.com"],
@@ -185,7 +202,7 @@ const jsonPost = (cookie: string, body: unknown) => ({ method: "POST", headers: 
 
 // ---------- The list ----------
 
-await test("the list: unique ids, each row's text and region once, Cloudflare and the AI makers behind its AI Gateway the DPAs for now", () => {
+await test("the list: unique ids, each row's text and region once, the DPAs: Cloudflare, the AI makers behind its AI Gateway, Resend, Twilio and OpenAI for calls", () => {
   const ids = SUBPROCESSORS.map((s) => s.id);
   assert.equal(new Set(ids).size, ids.length);
   assert.deepEqual([...ids].sort(), Object.keys(PROCESSORS).sort(), "subprocessor-list.ts has a row for each of subprocessors.ts, and only those");
@@ -201,7 +218,7 @@ await test("the list: unique ids, each row's text and region once, Cloudflare an
   const order = SUBPROCESSORS.map((s) => s.row).filter((r, i, a) => r !== a[i - 1]);
   assert.equal(new Set(order).size, order.length, "each row's processors are next to each other");
   // Anthropic, OpenAI and Google's models: reached through Cloudflare AI Gateway (Unified Billing), Cloudflare's sub-processors (Jan, 15 Dec 2026)
-  assert.deepEqual(SUBPROCESSORS.filter((s) => s.dpa).map((s) => s.id), ["cloudflare", "anthropic", "openai", "google-ai", "openai-voice"], "flip dpa as DPAs are signed: then change this line");
+  assert.deepEqual(SUBPROCESSORS.filter((s) => s.dpa).map((s) => s.id), ["cloudflare", "anthropic", "openai", "google-ai", "resend", "openai-voice"], "flip dpa as DPAs are signed: then change this line");
 });
 
 await test("/security: every processor in its table, or waiting for its 30 days' notice; on 20 December 2026 exactly the rows of 13 December and Openprovider", async () => {
@@ -235,8 +252,10 @@ await test("/security: every processor in its table, or waiting for its 30 days'
   // (notice move-subprocessors-2027-01): from 16 January 2027
   const VOICE = "OpenAI (AI on the phone)";
   const VOICE_DAY = PHONE_AI_TERMS.effectiveAt.slice(0, 10);
+  // Microsoft's sign-in, a separate controller: on where its secrets are set, so listed without waiting for that day (Jan, 30 Dec 2026)
+  const MICROSOFT_DAY = "2026-12-30";
   const at = (iso: string) => [...subprocessorRows(Date.parse(iso)).matchAll(/<tr><td>([^<]+)<\/td>/g)].map((m) => m[1]);
-  assert.deepEqual(SUBPROCESSORS.filter((s) => s.listedFrom && Date.parse(s.listedFrom) > Date.parse("2026-12-15")).map((s) => [s.id, s.listedFrom]), [["whatsapp", "2027-01-16"], ["openai-voice", VOICE_DAY], ["openprovider", "2026-12-20"], ...["microsoft-signin", "google-apis", "tiktok-ads"].map((id) => [id, "2027-01-16"])]);
+  assert.deepEqual(SUBPROCESSORS.filter((s) => s.listedFrom && Date.parse(s.listedFrom) > Date.parse("2026-12-15")).map((s) => [s.id, s.listedFrom]), [["whatsapp", "2027-01-16"], ["openai-voice", VOICE_DAY], ["openprovider", "2026-12-20"], ["microsoft-signin", MICROSOFT_DAY], ...["google-apis", "tiktok-ads"].map((id) => [id, "2027-01-16"])]);
   assert.ok(!at("2099-01-01").some((r) => /Claude/.test(r)), "our own Claude isn't a sub-processor (Jan, 20 Dec 2026)");
   const today = rows.filter((r) => !r.startsWith("W (") && !r.startsWith("Wilmake"));
   const firstController = today.indexOf("Cloudflare Registrar and the registry");
@@ -245,7 +264,7 @@ await test("/security: every processor in its table, or waiting for its 30 days'
   // AI on the phone: no 30 days' notice, only for companies that turned it on (dpa.html §5); from the terms with it
   assert.deepEqual(at(new Date(Date.parse(VOICE_DAY) - 1000).toISOString()), today, "the list doesn't change before the day");
   const voice = [...today.slice(0, firstController), VOICE, ...today.slice(firstController)];
-  assert.deepEqual(at("2027-01-15T23:59:59Z"), voice);
+  assert.deepEqual(at("2027-01-15T23:59:59Z"), [...voice, "Microsoft"]);
   assert.match(subprocessorRows(Date.parse(VOICE_DAY)), /Only after your yes, for AI on the phone:.*<td>Ireland \(our contract is with OpenAI Ireland Ltd\.\); also processed in the US<\/td>/);
   const later = [...today.slice(0, firstController), "Meta (WhatsApp)", VOICE, ...today.slice(firstController), "Microsoft", "Google", "TikTok"];
   assert.deepEqual(at("2027-01-16T00:00:00Z"), later);
@@ -343,6 +362,7 @@ await test("before migration 0154: the switch reads off everywhere and can't be 
 });
 
 main.exec(readFileSync(join(ROOT, "migrations/0154_customer_data.sql"), "utf8"));
+main.exec(`ALTER TABLE "company" ADD COLUMN dpa_waits_at TEXT`); // 0223
 main.exec(readFileSync(join(ROOT, "migrations/0204_ideas_email_news.sql"), "utf8"));
 
 // ---------- requireDpa ----------
@@ -352,19 +372,21 @@ await test("requireDpa: refuses with the switch on and no DPA, in Jan's words; o
   assert.equal(dpaRefuses(false, "unipile"), null);
   assert.equal(dpaRefuses(true, "cloudflare"), null);
   assert.equal(dpaRefuses(true, "unipile"), dpaRefusal("unipile"));
-  assert.match(dpaRefusal("unipile"), /only uses processors with a DPA; Unipile has none yet\. An admin can change this in the company's settings\./);
+  assert.match(dpaRefusal("unipile"), /^This company only uses providers with a data processing agreement \(DPA\) for all they do with its data; Unipile has none\. An admin can change this on the company's page, under Stricter privacy\.$/);
   assert.equal(await requireDpa(DB, "c1", "unipile"), null, "off by default");
   await setCustomerData(DB, "c1", true, { kind: "user", userId: "u1" });
-  for (const id of ["unipile", "twilio", "google-apis", "resend", "google-signin", "microsoft-signin", "whatsapp"] as SubprocessorId[]) {
-    assert.equal(await requireDpa(DB, "c1", id), dpaRefusal(id), id);
-  }
+  for (const id of ["unipile", "google-apis", "whatsapp"] as SubprocessorId[]) assert.equal(await requireDpa(DB, "c1", id), dpaRefusal(id), id);
+  // Resend: its DPA is part of its terms (Jan, 29 Dec 2026); without it it'd stop again
+  assert.equal(await requireDpa(DB, "c1", "resend"), null);
+  assert.equal(await withoutDpa(["resend"], () => requireDpa(DB, "c1", "resend")), dpaRefusal("resend"));
+  // Twilio: its own use of calls and texts (Jan, 30 Dec 2026)
+  assert.equal(await requireDpa(DB, "c1", "twilio"), dpaRefusal("twilio"));
   assert.equal(await requireDpa(DB, "c1", "cloudflare"), null);
   assert.equal(await requireDpa(DB, "c2", "unipile"), null, "another company: its own switch");
   // A DPA signed (dpa: true): through again
   (subprocessor("unipile") as { dpa: boolean }).dpa = true;
   assert.equal(await requireDpa(DB, "c1", "unipile"), null);
   (subprocessor("unipile") as { dpa: boolean }).dpa = false;
-  assert.ok(switchedOff().some((t) => /Unipile/.test(t)));
   await setCustomerData(DB, "c1", false, { kind: "user", userId: "u1" });
   assert.equal(await requireDpa(DB, "c1", "unipile"), null);
   // Another worker's copy: within SWITCH_CACHE_MS
@@ -394,18 +416,37 @@ await test("at the call sites: app AI by the model's maker (Cloudflare's own mod
   // Deepgram's models are Cloudflare-hosted on Workers AI (Cloudflare's DPA): no maker to ask
   for (const maker of ["deepgram", "meta", "black-forest-labs"]) await aiDpaCheck({ db: DB }, "c2", { via: "workers-ai", maker });
   await aiDpaCheck({ db: DB }, "c1", gw("xai"));
-  const sent = await sendCompanyEmail({ sql: null, resendApiKey: "re_x", companySlug: "beta", companyName: "Beta", db: DB, companyId: "c2" } as any, { to: "someone@example.com", subject: "Hi", body: "Hello" });
-  assert.match((sent as { error: string }).error, /^Not sent: .*Resend has none yet/);
+  const send = () => sendCompanyEmail({ sql: null, resendApiKey: "re_x", companySlug: "beta", companyName: "Beta", db: DB, companyId: "c2" } as any, { to: "someone@example.com", subject: "Hi", body: "Hello" }).catch((e) => ({ error: String(e) }));
+  assert.match(((await withoutDpa(["resend"], send)) as { error: string }).error, /^Not sent: .*Resend has none\./);
+  assert.doesNotMatch(String(((await send()) as { error?: string }).error), /DPA|customer data/, "with its DPA: past the switch");
   const places = await handleAppPlacesApi(new Request("https://places.googleapis.com/v1/places:searchText", { method: "POST" }), { companyId: "c2", app: "site", env: "production" }, { key: "k", db: DB, fetch, hold: async () => null, settle: async () => {} });
   assert.equal(places.status, 403);
-  assert.match(JSON.stringify(await places.json()), /Google has none yet/);
+  assert.match(JSON.stringify(await places.json()), /Google has none\./);
   const auth = await appAuthEnv(env, "c2", "site", "production");
-  assert.ok(auth.AUTH_SECRET && !auth.AUTH_URL, "no Google or Microsoft button: email links only");
-  assert.ok((await appAuthEnv(env, "c1", "site", "production")).AUTH_URL, "the other company keeps them");
+  assert.ok(auth.AUTH_SECRET && auth.AUTH_URL, "the Google and Microsoft buttons stay");
+  assert.ok((await appAuthEnv(env, "c1", "site", "production")).AUTH_URL, "and at the other company");
   await setCustomerData(DB, "c2", false, { kind: "user", userId: "u1" });
 });
 
 // ---------- The switch ----------
+
+await test("what goes off, a line each: the ad networks together, no sign-in, nothing that nobody can use yet, and every processor without a DPA that people can use", async () => {
+  const off = switchedOff();
+  assert.ok(off.includes("New ads on Google, Meta, Snapchat and Microsoft"), off.join("\n"));
+  assert.ok(!off.some((l) => /^Sign-in/.test(l)), "Google and Microsoft sign-in stay on");
+  // Resend has a DPA: no line, and back if it didn't hold. Phone (Twilio) and WhatsApp (Meta) are off
+  assert.ok(!off.some((l) => /^Email/.test(l)) && off.some((l) => /^Phone: numbers, calls and texts, so also AI on the phone$/.test(l)) && off.includes("WhatsApp"), off.join("\n"));
+  assert.equal((await withoutDpa(["resend"], async () => switchedOff())).filter((l) => /^(Email from the company|Phone: numbers)/.test(l)).length, 2);
+  assert.equal(off.filter((l) => /^Apps showing this company's files/.test(l)).length, 1);
+  // Not open yet: other AI makers (AI_MAKERS_FROM), Unipile (UNIPILE_CONNECT), TikTok (TIKTOK_ADS_OPEN). When one opens, its line comes back
+  assert.ok(!off.some((l) => /makers other than|Unipile|TikTok/.test(l)), off.join("\n"));
+  assert.ok(switchedOff({ UNIPILE_CONNECT: "on" }).some((l) => /Unipile/.test(l)));
+  assert.ok(tiktokAds.unavailable({} as any), "TikTok's ads aren't open: its row's `open` says the same");
+  assert.ok(switchedOff({ TIKTOK_ADS_OPEN: "1" }).some((l) => /^New ads on .*TikTok/.test(l)));
+  for (const s of SUBPROCESSORS) if (!s.dpa && s.off && (!s.open || s.open({}, Date.now()))) assert.ok(off.some((l) => l.includes(s.off!)), s.id);
+  // The card says what stays on: Google and Microsoft sign-in (above), and payments, true while Stripe has no DPA in the list and no `off`
+  assert.ok(SUBPROCESSORS.find((s) => s.id === "stripe")!.stays && /except sign-in with Google or Microsoft in its apps and payments through Stripe/.test(CUSTOMER_DATA_HINT));
+});
 
 await test("the switch on the company page: the owner and admins, not a member; in the activity; the card lists what goes off", async () => {
   const member = await call(`${ORIGIN}/api/company/c1/customer-data`, jsonPost(await sessionCookie("u3"), { on: true }));
@@ -421,11 +462,68 @@ await test("the switch on the company page: the owner and admins, not a member; 
   const audit = q(`SELECT actor_id, action, detail, via FROM company_audit WHERE company_id = 'c1' AND action = 'company.customerData'`);
   assert.deepEqual(audit.at(-1), { actor_id: "u2", action: "company.customerData", detail: "on", via: "page" });
   const page = await (await call(`${ORIGIN}/dashboard/acme`, { headers: { cookie: await sessionCookie("u1") } })).text();
-  assert.ok(page.includes('id="customer-data"') && page.includes("This company holds customer data") && / checked onchange="customerData/.test(page));
-  assert.ok(page.includes("Unipile") && page.includes("No AI confirmed yet"));
+  assert.ok(page.includes('id="customer-data"') && page.includes("Only use providers with a data processing agreement") && / checked onchange="customerData/.test(page));
+  assert.ok(page.includes("Turned off now:") && page.includes("No AI can work here yet"));
+  for (const line of switchedOff(env)) assert.ok(page.includes(`<li>${line}</li>`), line);
+  assert.match(page, /<div class="card" id="stricter-privacy"><h2>Stricter privacy<\/h2><section id="customer-data"/);
+  assert.ok(!page.includes("This company holds customer data") && !page.includes('id="outside-eu"'), "the new name; not an EU company: no second switch");
   const memberPage = await (await call(`${ORIGIN}/dashboard/acme`, { headers: { cookie: await sessionCookie("u3") } })).text();
   assert.ok(!memberPage.includes('id="customer-data"'), "not for a member");
   assert.equal((await call(`${ORIGIN}/api/company/c1/customer-data`, jsonPost(await sessionCookie("u2"), { on: "yes" }))).status, 400);
+});
+
+await test("the switch's old name is only where /mcp's frozen texts, their edits, the DPA and updateCompany's answer have it", () => {
+  const left: string[] = [];
+  const walk = (dir: string) => {
+    for (const e of readdirSync(join(ROOT, dir), { withFileTypes: true })) {
+      const f = `${dir}/${e.name}`;
+      if (e.isDirectory()) walk(f);
+      else if (/\.(ts|js|html|md|txt)$/.test(e.name) && /[Tt]his company holds customer data|\} holds customer data/.test(readFileSync(join(ROOT, f), "utf8"))) left.push(f);
+    }
+  };
+  for (const dir of ["src", "public", "skills", "research"]) walk(dir);
+  // subprocessors.ts: CUSTOMER_DATA_OLD_LABEL; dpa.html: a new version, on the founder's yes
+  assert.deepEqual(left.sort(), ["public/dpa.html", "src/platform/subprocessors.ts"]);
+});
+
+await test("Forward by rule, on the company page while its forwards wait: the rules listed, the owner's own switch apart; not for an admin", async () => {
+  for (const m of ["0165_owner_mail.sql", "0220_forward_waits.sql"]) main.exec(readFileSync(join(MIGRATIONS, m), "utf8"));
+  const run = (sql: string, ...args: any[]) => main.prepare(sql).run(...args);
+  const at = new Date().toISOString();
+  run(`UPDATE "company" SET forward_waits_at = ?, forward_rules_wait_at = ? WHERE id = 'c1'`, at, at);
+  run(`INSERT INTO mail_route (domain, local_part, company_id, action, forward_to, created_at) VALUES ('acme.example', 'sales', 'c1', 'forward', 'desk@else.example', ?)`, at);
+  const page = async (u: string) => (await call(`${ORIGIN}/dashboard/acme`, { headers: { cookie: await sessionCookie(u) } })).text();
+  const post = async (u: string, body: unknown) => (await call(`${ORIGIN}/api/company/c1/owner-mail`, jsonPost(await sessionCookie(u), body))).status;
+  try {
+    let html = await page("u1");
+    assert.match(html, /<input type="checkbox" role="switch" data-rules="[^"]+" data-reload data-company="c1" onchange/);
+    assert.match(html, /<span class="hint">sales@acme\.example to desk@else\.example \(not confirmed yet, so not forwarded\)<\/span>/);
+    for (const l of [FORWARD_WAITS_OFF, FORWARD_RULES_WAIT_OFF]) assert.ok(html.includes(`<li>${l}</li>`), l);
+    assert.ok(!(await page("u2")).includes("<span>Forward by rule"), "the owner's switch");
+    assert.equal(await post("u2", { on: true, rules: true }), 404);
+    // The rules alone, as listed on the page; changed since: 409 with the new list
+    const seen = /data-rules="([^"]+)"/.exec(html)![1].replace(/&quot;/g, '"');
+    run(`UPDATE mail_route SET forward_to = 'stranger@else.example' WHERE company_id = 'c1'`);
+    const stale = await call(`${ORIGIN}/api/company/c1/owner-mail`, jsonPost(await sessionCookie("u1"), { on: true, rules: true, seen }));
+    assert.deepEqual([stale.status, ((await stale.json()) as any).rules[0].to], [409, "stranger@else.example"]);
+    assert.ok((await page("u1")).includes(FORWARD_RULES_WAIT_OFF), "still waits");
+    run(`UPDATE mail_route SET forward_to = 'desk@else.example' WHERE company_id = 'c1'`);
+    assert.equal(await post("u1", { on: true, rules: true, seen }), 200);
+    html = await page("u1");
+    assert.match(html, /data-rules="[^"]+" data-reload data-company="c1" checked/);
+    assert.ok(html.includes(`<li>${FORWARD_WAITS_OFF}</li>`) && !html.includes(FORWARD_RULES_WAIT_OFF));
+    // The AI's updateCompany forwardMail: only the owner's mailbox, and it names the rules
+    const forwardMail = (on: boolean) => (companyInfoTools({ db: DB, env, companyId: "c1", sql: { exec: () => [] }, mcp: { origin: ORIGIN, grantId: "g9", role: "owner", userId: "u1" } } as any).updateCompany as any).execute({ forwardMail: on });
+    const off = await forwardMail(false);
+    assert.deepEqual([off.forwardMail, off.forwardRules.on, off.forwardRules.rules[0].to, off.note], [false, true, "desk@else.example", "New emails arrive in listMail."]);
+    assert.match(off.forwardRules.note, /still forward/);
+    assert.equal(await post("u1", { on: false, rules: true }), 200);
+    const on = await forwardMail(true);
+    assert.deepEqual([on.forwardMail, on.forwardRules.on, on.forwardRules.note], [true, false, FORWARDS_PAUSED]);
+  } finally {
+    run(`DELETE FROM mail_route WHERE company_id = 'c1'`);
+    run(`UPDATE "company" SET forward_waits_at = NULL, forward_rules_wait_at = NULL, owner_mail_off = NULL WHERE id = 'c1'`);
+  }
 });
 
 // ---------- The attestation ----------
@@ -437,7 +535,7 @@ await test("a connection is refused on that company, every call, until its perso
   const before = doCalls.length;
   const r = await tool(owner.token, "whoami", { company: "acme" });
   assert.equal(r.isError, true);
-  assert.match(r.data.error, /Acme Care holds customer data/);
+  assert.match(r.data.error, /^Nothing was done: Acme Care has "Only use providers with a data processing agreement" on \(on its page, under Stricter privacy\)/);
   assert.equal(r.data.attestUrl, `${ORIGIN}/attest/c1?grant=${owner.grant}`);
   assert.equal(doCalls.length, before, "nothing reached the company");
   assert.equal((await tool(owner.token, "listFiles", { company: "acme" })).isError, true, "reads too");
@@ -510,27 +608,18 @@ await test("updateCompany customerData: the owner's or an admin's AI, alone; a m
   assert.match((await t("member", "u3")({ customerData: true })).error, /owner and admins/);
   assert.match((await t("admin", "u2")({ customerData: true, name: "X" })).error, /alone/);
   const on = await t("admin", "u2")({ customerData: true });
+  assert.equal(on.switch, 'Stricter privacy: "Only use providers with a data processing agreement" (before: "This company holds customer data")');
   assert.equal(on.customerData, true);
   assert.equal(on.attestUrl, `${ORIGIN}/attest/c1?grant=g9`);
   assert.ok(Array.isArray(on.off) && on.off.length > 3);
   assert.equal(changed, 1, "its apps' phone keys go");
-  assert.ok(await requireDpa(DB, "c1", "twilio"));
+  assert.ok(await requireDpa(DB, "c1", "whatsapp"));
   assert.deepEqual(q(`SELECT actor_id, detail, via FROM company_audit WHERE action = 'company.customerData' ORDER BY id DESC LIMIT 1`)[0], { actor_id: "u2", detail: "on", via: "mcp" });
   assert.equal((await t("owner", "u1")({ customerData: false })).customerData, false);
-  assert.equal(await requireDpa(DB, "c1", "twilio"), null);
+  assert.equal(await requireDpa(DB, "c1", "whatsapp"), null);
 });
 
-await test("the Allow page: one box per company of theirs that holds customer data, the sentence and that it is their word", () => {
-  const html = consentPageHTML(
-    { clientName: "Claude", redirectHost: "claude.ai", hidden: {}, account: { email: "kim@example.com", lang: "en", other: "/sign-in" }, attest: [{ id: "c1", text: attestText("Acme Care") }], attestNote: "We can't check which plan your AI account is on: this is your word." },
-    DEFAULT_BRAND
-  );
-  assert.ok(html.includes('type="checkbox" name="attest" value="c1"'));
-  assert.ok(html.includes("covered by a data processing agreement with Acme Care"));
-  assert.ok(html.includes("this is your word"));
-  const none = consentPageHTML({ clientName: "Claude", redirectHost: "claude.ai", hidden: {}, account: { email: "kim@example.com", lang: "en", other: "/sign-in" } }, DEFAULT_BRAND);
-  assert.ok(!none.includes('name="attest"'));
-});
+// The Allow page's question, and every way to confirm after the sign-in: ai-confirm-test.ts
 
 await test("the Allow page for ChatGPT: no refunds, adding of keys or buying named as something it can do; every other app's page as it was", () => {
   const page = (chatgpt?: boolean) => consentPageHTML({ clientName: "ChatGPT", redirectHost: "chatgpt.com", hidden: {}, account: { email: "kim@example.com", lang: "en", other: "/sign-in" }, chatgpt }, DEFAULT_BRAND);
@@ -563,16 +652,21 @@ await test("account tools: every company they name (move's from and to, deleteCo
   assert.ok(!beta.data.attestUrl, "Beta needs nothing");
 });
 
-await test("daily ideas: a company that holds customer data stays out (its name only), for an unconfirmed connection and while Resend has no DPA; startIdea on it is refused", async () => {
+await test("daily ideas: a company that holds customer data stays out (its name only), for an unconfirmed connection, and for a confirmed one while Resend has no DPA; startIdea on it is refused", async () => {
   const r = await tool(late.token, "dailyIdeas", { founderAsks: true });
   assert.equal(r.isError, false, JSON.stringify(r.data));
   assert.deepEqual(r.data.leftOut, ["Acme Care"]);
+  assert.match(r.data.leftOutWhy, /until the founder confirms this AI account/);
   const rest = JSON.stringify({ ...r.data, leftOut: undefined });
   assert.ok(!rest.includes("Acme Care") && !rest.includes('"c1"'), "nothing else of it");
   assert.ok(rest.includes("Beta"));
-  // Confirmed, but the ideas email goes through Resend: still out
+  // Confirmed: in. Without a DPA with Resend, which sends the ideas email: still out
   await recordAttestation(DB, { companyId: "c1", grantId: late.grant, userId: "u1", clientName: "Cursor", text: attestText("Acme Care"), via: "link" });
-  assert.deepEqual((await tool(late.token, "dailyIdeas", { founderAsks: true })).data.leftOut, ["Acme Care"]);
+  const again = await tool(late.token, "dailyIdeas", { founderAsks: true });
+  assert.ok(!again.data.leftOut && JSON.stringify(again.data).includes("Acme Care"), JSON.stringify(again.data).slice(0, 300));
+  const noDpa = await withoutDpa(["resend"], () => tool(late.token, "dailyIdeas", { founderAsks: true }));
+  assert.deepEqual(noDpa.data.leftOut, ["Acme Care"]);
+  assert.match(noDpa.data.leftOutWhy, /its owner allows email/);
   main.prepare(`DELETE FROM ai_attestation WHERE grant_id = ?`).run(late.grant);
   main.prepare(
     `INSERT INTO idea (id, user_id, company_id, email_id, code, token_hash, lang, kind, title, pitch, prompt, sent_at) VALUES ('i1', 'u1', 'c1', 'e1', 'K7F2', 'h1', 'en', 'fix', 'T', 'P', 'Brief', ?)`
@@ -583,16 +677,33 @@ await test("daily ideas: a company that holds customer data stays out (its name 
   assert.ok(!JSON.stringify(start.data).includes("Brief"));
 });
 
-await test("inbound mail forwarding: not out again through Resend; it stays in the inbox", async () => {
-  const fw = await forwardInbound(env, { id: "c1", slug: "acme" }, { from: "Ann <ann@example.com>", fromHeaders: ["Ann <ann@example.com>"], envelopeFrom: "ann@example.com", to: "acme@openpolsia.app", subject: "Hi", text: "Hello", headers: { get: () => null } } as any, "owner@example.com", "re_1");
+await test("inbound mail forwarding, while Resend has no DPA: not out again through it; it stays in the inbox", async () => {
+  const fw = await withoutDpa(["resend"], () => forwardInbound(env, { id: "c1", slug: "acme" }, { from: "Ann <ann@example.com>", fromHeaders: ["Ann <ann@example.com>"], envelopeFrom: "ann@example.com", to: "acme@openpolsia.app", subject: "Hi", text: "Hello", headers: { get: () => null } } as any, "owner@example.com", "re_1"));
   assert.deepEqual(fw, { forwarded: false, why: "no DPA" });
 });
 
-await test("the phone: turning the switch on replaces the apps' key (none here: nothing to do)", async () => {
+await test("the phone: turning the switch on replaces the apps' key while Twilio has no DPA (none here: nothing to do)", async () => {
   assert.deepEqual(await phoneOffForCustomerData(env, "c1"), { rotated: false });
 });
 
-await test("a switch or a tick that can't be read: never a guess; refused with 'try again', not the attestation; an app's env isn't built", async () => {
+await test("the phone: with the switch on, a company's apps get no key; only with Twilio's DPA (dpa: true) they would, and nothing is replaced there", async () => {
+  const c = fakeCompany({ companyId: "c1" });
+  try {
+    c.workerEnv.DB = DB as any;
+    main.prepare(`INSERT INTO phone_account (company_id, user_id, account_sid, key_sid, key_secret_sealed, status, created_at, updated_at) VALUES ('c1', 'u1', 'AC00000000000000000000000000000001', 'SK1', ?, 'active', ?, ?)`).run(await seal(c.workerEnv.BETTER_AUTH_SECRET as string, "c1", PHONE_KEY_NAME, "key-secret"), nowIso, nowIso);
+    assert.equal(await holdsCustomerData(DB, "c1"), true);
+    assert.equal(await c.apps.phoneKey(), null);
+    c.apps.phoneChanged();
+    assert.equal((await withDpa(["twilio"], () => c.apps.phoneKey()))?.keySecret, "key-secret");
+    // (a rotation would call Twilio: no network here)
+    assert.deepEqual(await withDpa(["twilio"], () => phoneOffForCustomerData(env, "c1")), { rotated: false });
+  } finally {
+    main.prepare(`DELETE FROM phone_account WHERE company_id = 'c1'`).run();
+    c.cleanup();
+  }
+});
+
+await test("a switch or a tick that can't be read: never a guess; refused with 'try again', not the attestation", async () => {
   const broken = { prepare: () => ({ bind: () => ({ first: async () => { throw new Error("D1 DB is overloaded. Requests queued for too long."); } }) }) } as unknown as D1Database;
   forgetSwitch();
   forgetTrouble();
@@ -605,14 +716,12 @@ await test("a switch or a tick that can't be read: never a guess; refused with '
   const a = attestAnswer(ORIGIN, { id: "c9", name: "X" }, "g", missing!);
   assert.ok(!a.attestUrl && /Try again/.test(a.error));
   forgetTrouble();
-  await assert.rejects(appAuthEnv({ ...env, DB: broken }, "c9", "site", "production"), SwitchUnreadable);
-  forgetTrouble();
   await setCustomerData(DB, "c1", false, { kind: "user", userId: "u1" });
 });
 
 // ---------- The re-review (#654) ----------
 
-await test("an invite from such a company goes out without the inviter's own words", async () => {
+await test("an invite from such a company goes out without the inviter's own words while Resend has no DPA, with them now", async () => {
   await setCustomerData(DB, "c1", true, { kind: "user", userId: "u1" });
   const mails: any[] = [];
   const before = globalThis.fetch;
@@ -623,10 +732,13 @@ await test("an invite from such a company goes out without the inviter's own wor
   }) as typeof fetch;
   try {
     await recordAttestation(DB, { companyId: "c1", grantId: owner.grant, userId: "u1", clientName: "Claude", text: attestText("Acme Care"), via: "link" });
-    const r = await tool(owner.token, "members", { company: "acme", action: "invite", email: "newhire@example.com", role: "member", why: "Patient Jansen's follow-up needs you" });
+    const invite = (email: string) => tool(owner.token, "members", { company: "acme", action: "invite", email, role: "member", why: "Patient Jansen's follow-up needs you" });
+    const r = await withoutDpa(["resend"], () => invite("newhire@example.com"));
     assert.equal(r.isError, false, JSON.stringify(r.data));
     assert.equal(mails.length, 1);
     assert.ok(!JSON.stringify(mails[0]).includes("Jansen"), "the why stays out of the email");
+    await invite("second@example.com");
+    assert.ok(mails.length === 2 && JSON.stringify(mails[1]).includes("Jansen"), "with a DPA: in it");
   } finally {
     globalThis.fetch = before;
   }
@@ -639,17 +751,72 @@ await test("a switch that can't be read: work that is tried again is tried again
   await assert.rejects(requireDpaStrict(broken, "c9", "unipile"), SwitchUnreadable);
   forgetTrouble();
   await assert.rejects(
-    forwardInbound({ ...env, DB: broken }, { id: "c9", slug: "x" }, { from: "Ann <ann@example.com>", fromHeaders: [], envelopeFrom: "ann@example.com", to: "x@openpolsia.app", subject: "Hi", text: "Hello", headers: { get: () => null } } as any, "owner@example.com", "re_1"),
+    withoutDpa(["resend"], () => forwardInbound({ ...env, DB: broken }, { id: "c9", slug: "x" }, { from: "Ann <ann@example.com>", fromHeaders: [], envelopeFrom: "ann@example.com", to: "x@openpolsia.app", subject: "Hi", text: "Hello", headers: { get: () => null } } as any, "owner@example.com", "re_1")),
     SwitchUnreadable
   );
   forgetTrouble();
 });
 
-await test("the dashboard says when the apps' phone key wasn't replaced at Twilio", async () => {
+await test("a company that had the switch on before (0223): its email and its apps' Google and Microsoft sign-in wait for the owner's yes, one click; an admin can't; off and on again it still waits; another company never", async () => {
+  const has = q(`SELECT customer_data_at AS at FROM "company" WHERE id = 'c1'`)[0].at;
+  await setCustomerData(DB, "c1", true, { kind: "user", userId: "u1" });
+  main.prepare(`UPDATE "company" SET dpa_waits_at = ? WHERE id = 'c1'`).run(nowIso);
+  forgetDpaWaits();
+  const post = async (user: string, body: unknown) => {
+    const r = await call(`${ORIGIN}/api/company/c1/customer-data`, jsonPost(await sessionCookie(user), body));
+    return { status: r.status, body: (await r.json()) as any };
+  };
+  const c = fakeCompany({ companyId: "c1" });
+  c.workerEnv.DB = DB as any;
+  try {
+    assert.equal(await requireResend(DB, "c1"), RESEND_WAITS);
+    assert.equal(await requireResend(DB, "c2"), null, "another company");
+    assert.equal(await c.apps.emailOnly(), true);
+    const send = () => sendCompanyEmail({ sql: null, resendApiKey: "re_x", companySlug: "acme", companyName: "Acme Care", db: DB, companyId: "c1" } as any, { to: "someone@example.com", subject: "Hi", body: "Hello" }).catch((e) => ({ error: String(e) }));
+    assert.match(((await send()) as { error: string }).error, /^Not sent: .*waits for the owner's yes/);
+    const page = async (user: string) => (await call(`${ORIGIN}/dashboard/acme`, { headers: { cookie: await sessionCookie(user) } })).text();
+    const owner = await page("u1");
+    assert.ok(owner.includes("Allow email and sign-in") && owner.includes("Email from the company and its apps (sign-in links still go out)") && owner.includes("Sign-in with Google and Microsoft in its apps (email links still work)"));
+    assert.ok(!owner.includes("sign-in with Google or Microsoft in its apps and payments through Stripe: those stay on"), "not said while it waits");
+    const admin = await page("u2");
+    assert.ok(!admin.includes(">Allow email and sign-in</button>") && admin.includes("They are off here until the owner says yes."));
+    // Who may
+    assert.equal((await post("u2", { allow: true })).status, 403);
+    assert.equal((await post("u3", { allow: true })).status, 404);
+    // A state that can't be read: never open, work that is tried again throws
+    forgetDpaWaits();
+    const down = { prepare: () => ({ bind: () => ({ first: async () => { throw new Error("D1_ERROR: down"); } }) }) } as unknown as D1Database;
+    await assert.rejects(dpaWaits(down, "c1"), SwitchUnreadable);
+    // Off: nothing waits; on again: as before
+    await post("u1", { on: false });
+    forgetDpaWaits();
+    assert.equal(await dpaWaits(DB, "c1"), false);
+    await post("u1", { on: true });
+    forgetDpaWaits();
+    assert.equal(await dpaWaits(DB, "c1"), true);
+    assert.equal((await post("u1", { allow: true })).body.ok, true);
+    assert.equal(await requireResend(DB, "c1"), null);
+    forgetDpaWaits();
+    assert.equal(await c.apps.emailOnly(), false);
+    assert.deepEqual(q(`SELECT actor_id, detail FROM company_audit WHERE action = 'company.allowEmailAndSignIn'`), [{ actor_id: "u1", detail: "email through Resend, sign-in with Google and Microsoft" }]);
+    assert.ok(!(await page("u1")).includes("They are off here until"));
+  } finally {
+    c.cleanup();
+    main.prepare(`UPDATE "company" SET dpa_waits_at = NULL, customer_data_at = ? WHERE id = 'c1'`).run(has);
+    forgetSwitch();
+    forgetDpaWaits();
+  }
+});
+
+await test("the dashboard, while Twilio has no DPA, says when the apps' phone key wasn't replaced there", async () => {
   await setCustomerData(DB, "c1", false, { kind: "user", userId: "u1" });
   main.prepare(`INSERT INTO phone_account (company_id, user_id, account_sid, key_sid, status, created_at, updated_at) VALUES ('c1', 'u1', 'AC00000000000000000000000000000001', 'SK1', 'active', ?, ?)`).run(nowIso, nowIso);
-  const r = await call(`${ORIGIN}/api/company/c1/customer-data`, jsonPost(await sessionCookie("u2"), { on: true }));
-  const body: any = await r.json();
+  const turnOn = async () => (await call(`${ORIGIN}/api/company/c1/customer-data`, jsonPost(await sessionCookie("u2"), { on: true }))).json() as Promise<any>;
+  const kept = await withDpa(["twilio"], turnOn);
+  assert.ok(kept.ok && !kept.phoneKeyNotReplaced, "Twilio has a DPA: the key stays");
+  assert.equal(q(`SELECT key_sid FROM phone_account WHERE company_id = 'c1'`)[0].key_sid, "SK1");
+  await setCustomerData(DB, "c1", false, { kind: "user", userId: "u1" });
+  const body = await turnOn();
   assert.equal(body.ok, true);
   assert.equal(body.phoneKeyNotReplaced, PHONE_KEY_NOT_REPLACED);
   main.prepare(`DELETE FROM phone_account WHERE company_id = 'c1'`).run();

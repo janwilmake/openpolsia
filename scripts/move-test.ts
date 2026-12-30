@@ -626,7 +626,7 @@ await test("/mcp in a browser: signed in, 301 to /account#agents (query kept, ne
   assert.match(html, /used 2026-12-05/);
   assert.match(html, /fetch\('\/api\/mcp\/grants\/' \+ encodeURIComponent\(id\) \+ '\/revoke'/);
   assert.ok(html.includes('value="https://openpolsia.com/mcp"'));
-  assert.match(html, /<ul class="opts ais"><li><a class="opt" href="\/add\/claude">[\s\S]*?<li><a class="opt" href="\/add\/grok-bot">[\s\S]*?<li><a class="opt" href="\/start\/interview\/chatgpt">[\s\S]*?<\/ul><input class="url"/, "/start's three AIs");
+  assert.match(html, /<ul class="opts ais"><li><a class="opt" href="\/add\/claude">[\s\S]*?<li><a class="opt" href="\/add\/grok-bot">[\s\S]*?<li><a class="opt" href="\/start\/interview\/chatgpt" target="_blank" rel="noopener">[\s\S]*?<\/ul><input class="url"/, "/start's three AIs");
   assert.ok(html.includes('<a class="other" href="/agents">Other AIs</a>') && !html.includes(alsoWorksIn()), "Other AIs, no \"Also works in\" row");
   for (const [, js] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(js);
   assert.match(accountPageHTML({ email: "x", grants: [], approvals: 0 }), /None yet\./);

@@ -21,6 +21,7 @@ import { BRANDS } from "../src/platform/brand";
 import { CONNECT_VIDEO, FIRST_PLAN_FILE, PLAN_MAX, MESSAGE_MAX, SUMMARY_MAX, checkPlan, connectorClicks, fetchAiOf, firstPlanOf, firstRunCounts, interviewMessage, linkInMessage, openIn, startSkill } from "../src/platform/first-run";
 import { firstCompanyStep, firstPlanStep } from "../src/platform/onboarding";
 import { onboardingRows, adminOnboardingHTML } from "../src/platform/pages/admin-onboarding";
+import { CHATGPT_LISTING } from "../src/platform/pages/site-kit";
 import { LANGS, LANG_CODES, fill } from "../src/platform/strings";
 import { planCodeFor } from "../src/platform/plan-code";
 
@@ -225,17 +226,29 @@ await test("/start.md, public on both brands: the same interview, nothing of any
 
 // ---------- /start/interview ----------
 
-await test("ChatGPT on the interview page: not there yet, said on the page, with Claude and the guide for ChatGPT Business; the tap kept per account, not as an interview opened; signed out: sign in first", async () => {
-  assert.match((await new Browser().get("/start/interview/chatgpt")).headers.get("location")!, /\/sign-in\?next=%2Fstart%2Finterview$/);
+await test("ChatGPT on the interview page: its tile opens our listing in ChatGPT, on both brands, signed in or not; the tap kept as a connect click (per account, else per day), not as an interview opened", async () => {
   const { b } = await signIn("gpt@example.com");
   await giveLink(b);
   const r = await b.get("/start/interview/chatgpt");
-  assert.deepEqual([r.status, r.headers.get("location")], [303, "/start/interview?ai=chatgpt"]);
-  const html = plain(await (await b.get("/start/interview?ai=chatgpt")).text());
-  assert.ok(html.includes('<p class="notyet" role="alert">OpenPolsia isn\'t in ChatGPT yet. We\'ll email you when it is.') && html.includes('<a href="/chatgpt">'));
-  assert.deepEqual(q(`SELECT kind, feature FROM funnel_event WHERE user_id = ?`, idOf("gpt@example.com")).map((x) => [x.kind, x.feature]), [["ai_missing", "chatgpt"]]);
+  assert.deepEqual([r.status, r.headers.get("location")], [302, CHATGPT_LISTING.url]);
+  assert.deepEqual(q(`SELECT kind, feature FROM funnel_event WHERE user_id = ?`, idOf("gpt@example.com")).map((x) => [x.kind, x.feature]), [["interview_connect", "chatgpt"]]);
   await b.req("/start/interview/chatgpt", { headers: { "sec-purpose": "prefetch" } });
   assert.equal(q(`SELECT hits FROM funnel_event WHERE user_id = ?`, idOf("gpt@example.com"))[0].hits, 1, "a prefetch counts nothing");
+  // (as a prefetch, so /add's own count below stays its own)
+  assert.equal((await b.req("/add", { headers: { "sec-purpose": "prefetch" } })).status, 200, "/add still asks which AI: not taken for Claude's");
+  assert.equal((await new Browser(FIRMKIT).get("/start/interview/chatgpt")).headers.get("location"), CHATGPT_LISTING.url);
+  assert.deepEqual(q(`SELECT brand, n FROM start_count WHERE step = 'connector' AND detail = 'chatgpt'`), [{ brand: "firmkit", n: 1 }], "signed out: per day");
+  // On the page: no "not there yet", what to press, the name it has there (said on OpenPolsia only), the first message
+  const shown = (html: string, text: string) => plain(html).includes(text);
+  for (const lang of LANG_CODES) {
+    const html = await (await b.req("/start/interview", { headers: { "accept-language": lang } })).text();
+    const s = LANGS[lang];
+    assert.ok(html.includes('href="/start/interview/chatgpt" target="_blank" rel="noopener"') && shown(html, s.interview.chatgptHint), `${lang}: the tile`);
+    assert.ok(html.includes("<strong>Firmkit</strong>") && shown(html, fill(s.done.firstNew, { brand: "Firmkit" })), `${lang}: Firmkit there`);
+    assert.doesNotMatch(html, /custom MCP server|Business, Enterprise/, lang);
+    const add = await (await new Browser(FIRMKIT).req("/add?choose=1", { headers: { "accept-language": lang, "sec-purpose": "prefetch" } })).text();
+    assert.ok(add.includes('href="/start/interview/chatgpt"') && !/open ?polsia/i.test(add), `${lang}: /add too`);
+  }
 });
 
 await test("/start/interview: signed out, sign in first and back; a new account's first stop: Claude and Grok Bot, a person right under them, the interview to copy, no paste page; noindex, a strict CSP", async () => {
@@ -259,7 +272,7 @@ await test("/start/interview: signed out, sign in first and back; a new account'
   const s = LANGS.en.interview;
   assert.ok(html.includes("<h1>Let your AI build your business with OpenPolsia</h1>") && html.includes(s.sub) && !/5.minute/i.test(s.title + s.sub), "no time asked (Jan, 19 Dec)");
   const gpt = html.indexOf('href="/start/interview/chatgpt"');
-  assert.ok(gpt > 0 && gpt < html.indexOf('<p class="person">') && !html.includes('class="notyet"'), "ChatGPT too; it says nothing until tapped");
+  assert.ok(gpt > 0 && gpt < html.indexOf('<p class="person">'), "ChatGPT too");
   const claude = html.indexOf('href="/start/interview/go/claude"'), grok = html.indexOf('href="/start/interview/go/grok-bot"'), person = html.indexOf('<p class="person">');
   assert.ok(claude > 0 && claude < grok && grok < person, "the two AIs first, a person right under them");
   assert.ok(html.includes(`${s.person} <a href="/call">${s.call}</a> · <a href="/waitlist/call">${s.number}</a>`));
@@ -533,7 +546,7 @@ await test("the admins: the pasted plan on /admin/onboarding, escaped; the numbe
   const notHere = ["other-plan@example.com", "invited-fr@example.com", "reader@example.com", "poller@example.com", "other-poller@example.com"];
   const [today] = await firstRunCounts(DB, 30, Date.now(), notHere);
   assert.equal(today.day, new Date().toISOString().slice(0, 10));
-  assert.deepEqual({ ...today, day: "" }, { day: "", signedUp: 5, opened: 1, pasted: 1, saved: 1, connectClicked: 1, connected: 1, connectedByInterview: 0 });
+  assert.deepEqual({ ...today, day: "" }, { day: "", signedUp: 5, opened: 1, pasted: 1, saved: 1, connectClicked: 2, connected: 1, connectedByInterview: 0 });
   run(`UPDATE mcp_grant SET ref = 'interview' WHERE id = 'g-fr'`);
   assert.equal((await firstRunCounts(DB, 30, Date.now(), notHere))[0].connectedByInterview, 1);
   assert.deepEqual(await connectorClicks(DB), [{ day: new Date().toISOString().slice(0, 10), n: 2, seen: LANG_CODES.length, seenGrokBot: LANG_CODES.length, seenChoose: LANG_CODES.length + 1 }]);

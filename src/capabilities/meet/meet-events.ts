@@ -690,7 +690,7 @@ async function transcribeOne(d: MeetEventDeps, f: any): Promise<unknown> {
     .bind(meeting.id, String(f.name).split("/").pop())
     .first<RecordingRow>();
   if (!rec) return finish("skipped", "Its recording is gone.");
-  // Written out by a model: in an EU company, only after the founder's yes (outside-eu.ts)
+  // Written out by a model: not in an EU company whose owner blocks that (outside-eu.ts)
   const outside = await outsideEuRefusalStrict(db, meeting.company_id, "ai").catch(() => undefined);
   if (outside === undefined) return retry("The company's settings couldn't be read. Trying again later.");
   if (outside) return finish("skipped", outside);
@@ -816,6 +816,25 @@ async function switchOffAtRtk(d: MeetEventDeps): Promise<void> {
     const a = await d.rtk("PATCH", `/meetings/${r.id}`, { transcribe_on_end: false, summarize_on_end: false });
     if (a.status === 404 || (a.status >= 200 && a.status < 300)) await d.env.DB.prepare("UPDATE meet_meeting SET rtk_off = 1 WHERE id = ?").bind(r.id).run();
     else break;
+  }
+}
+
+/** Live captions off at RealtimeKit in the EU companies whose owner blocks AI
+ *  outside the EU (outside-eu.ts): their own presets that have them, so who was
+ *  added before joins without. One company, right after its block; or every one
+ *  (the cron), for what failed then. They stay off once the block is lifted:
+ *  the app turns them on again (updatePreset). A call running at that moment
+ *  may keep them until it ends. */
+export async function switchOffCaptions(db: D1Database, rtk: RtkCall | null, companyId?: string): Promise<void> {
+  if (!rtk) return;
+  const { results } = await db
+    .prepare(`SELECT p.preset_id AS id FROM meet_preset p JOIN "company" c ON c.id = p.company_id WHERE p.captions = 1 AND c.region = 'eu' AND (c.outside_eu_blocked_at IS NOT NULL OR (c.outside_eu_waits_at IS NOT NULL AND c.outside_eu_at IS NULL)) AND (?1 IS NULL OR c.id = ?1) LIMIT 100`)
+    .bind(companyId ?? null)
+    .all<{ id: string }>();
+  for (const p of results || []) {
+    const a = await rtk("PATCH", `/presets/${p.id}`, { permissions: { transcription_enabled: false } });
+    if (a.status === 404 || (a.status >= 200 && a.status < 300)) await db.prepare("UPDATE meet_preset SET captions = 0 WHERE preset_id = ?").bind(p.id).run();
+    else console.error("meet: captions not switched off", a.status);
   }
 }
 
@@ -946,6 +965,7 @@ export async function meetCron(d: MeetEventDeps): Promise<void> {
   }
   await copyPendingFiles(d, { max: 20 }).catch((e) => console.error("meet cron: files", String(e).slice(0, 200)));
   await switchOffAtRtk(d).catch((e) => console.error("meet cron: transcription at RealtimeKit", String(e).slice(0, 200)));
+  await switchOffCaptions(db, d.rtk).catch((e) => console.error("meet cron: captions", String(e).slice(0, 200)));
   await deleteExpiredFiles(d).catch((e) => console.error("meet cron: expiry", String(e).slice(0, 200)));
   try {
     // Lost leaves: closed without minutes (logged), so nobody stays "in a

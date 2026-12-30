@@ -29,6 +29,11 @@ export const urlFor = (ref: string) => `${MCP_URL}?ref=${ref}`;
 export const IN_BROWSER = "#no_universal_links";
 export const claudeAddUrl = (ref = ""): string =>
   `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Open%20Polsia&connectorUrl=${encodeURIComponent(ref ? urlFor(ref) : MCP_URL)}${IN_BROWSER}`;
+/** Our plugin in ChatGPT's list (published 30 Dec 2026), its Connect button
+ *  top right. One listing for both brands, named Firmkit and on firmkit.ai's
+ *  server, so nothing here goes through brandText. The one copy of the
+ *  address (check-dashboard.mjs) */
+export const CHATGPT_LISTING = { name: "Firmkit", url: "https://chatgpt.com/plugins/plugin_asdk_app_6b25aee0d7a88191a8187b6e8fa4d10c" } as const;
 /** A server entry for a one-click link: base64 of its JSON, for ?config=
  *  (brandText renames inside it: brand.ts inConfig) */
 export const configFor = (ref: string): string => encodeURIComponent(btoa(JSON.stringify({ url: urlFor(ref) })));

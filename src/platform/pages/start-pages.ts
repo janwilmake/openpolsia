@@ -11,7 +11,7 @@ import { DEFAULT_LANG, LANG_MENU_CSS, agreeHTML, fill, langHref, langMenu, langT
 import type { PersonalSocials } from "../../capabilities/social/account-socials";
 import { SOCIAL_ICONS_CSS, socialIcons } from "./personal-socials";
 import { CLAUDE_CONNECTORS_URL, CLIENTS, type ClientGuide } from "./clients";
-import { IN_BROWSER, LOGOS_CSS, MARK, claudeAddUrl, esc, icon, logo } from "./site-kit";
+import { CHATGPT_LISTING, IN_BROWSER, LOGOS_CSS, MARK, claudeAddUrl, esc, icon, logo } from "./site-kit";
 
 export interface StartView {
   brand: Brand;
@@ -114,7 +114,6 @@ li{margin-bottom:8px}
 .copy.one code{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .copy button{flex:none;min-height:36px;padding:0 14px;border:1px solid var(--rule);border-radius:999px;background:transparent;color:inherit;font:600 14px var(--sans);cursor:pointer}
 .copy button:hover{border-color:var(--muted)}
-.as-link{border:0;background:none;padding:0;font:inherit;color:var(--forest);text-decoration:underline;cursor:pointer}
 details{margin-bottom:16px}
 summary{cursor:pointer;color:var(--muted);font-size:14.5px}
 .wait{display:flex;align-items:center;gap:10px;border-top:1px solid var(--rule);margin-top:24px;padding-top:18px;font-weight:600}
@@ -263,6 +262,10 @@ export function aiPageHTML(v: StartView, o: { more?: boolean }): string {
 export const copyBox = (s: Strings, text: string, o: { say?: boolean; install?: boolean; /** On one line, cut off: a long link */ one?: boolean } = {}) =>
   `<div class="copy${o.say ? " say" : ""}${o.one ? " one" : ""}"><code>${esc(text)}</code><button type="button" data-copy${o.install ? " data-install" : ""}>${esc(s.connect.copy)}</button></div>`;
 
+/** ChatGPT lists us as Firmkit, also for OpenPolsia's visitors: said to them */
+export const chatgptName = (brand: Brand, s: Strings): string =>
+  brand.name === CHATGPT_LISTING.name ? "" : `<p class="note">${rich(s.connect.chatgptName, { brand: brand.name, app: CHATGPT_LISTING.name })}</p>`;
+
 /** The steps of one AI: as few as it needs */
 function steps(v: StartView, s: Strings, guide: ClientGuide): string {
   const c = s.connect;
@@ -271,7 +274,7 @@ function steps(v: StartView, s: Strings, guide: ClientGuide): string {
   const p = (text: string, cls = "") => `<p${cls ? ` class="${cls}"` : ""}>${rich(text, vars)}</p>`;
   const open = (href: string, label: string, tab = true) => `<p><a class="btn" href="${esc(href)}"${tab ? ' target="_blank" rel="noopener"' : ""} data-install>${esc(label)}</a></p>`;
   if (!worksHere(v, guide)) {
-    return `${guide.ref === "chatgpt" ? p(c.chatgptNeeds) : ""}${p(c.computer)}${copyBox(s, `${v.brand.siteDomain}/start`)}
+    return `${p(c.computer)}${copyBox(s, `${v.brand.siteDomain}/start`)}
 <form method="post" action="/start/ai"><button class="btn plain" name="ai" value="claude">${esc(c.useClaude)}</button></form>`;
   }
   const address = `<p class="note">${esc(c.address)}</p>${copyBox(s, url)}`;
@@ -290,8 +293,7 @@ function steps(v: StartView, s: Strings, guide: ClientGuide): string {
     return `${open(`https://poke.com/integrations/new?name=${encodeURIComponent(v.brand.name)}&url=${encodeURIComponent(url)}`, fill(c.add, vars))}${p(c.pokeSteps)}${first("https://poke.com/get-started")}`;
   if (guide.ref === "pally") return `${p(c.pallySay)}${copyBox(s, `Connect the MCP server ${url}`, { say: true, install: true })}${p(c.pallySteps)}${first("https://pally.com")}`;
   if (guide.ref === "chatgpt")
-    return `${p(c.chatgptNeeds)}<form method="post" action="/start/ai"><p class="note">${esc(c.chatgptInstead)} <button class="as-link" name="ai" value="claude">${esc(c.useClaudeNow)}</button></p></form>
-${open("https://chatgpt.com/plugins", c.chatgptButton)}<ol><li>${rich(c.chatgptStep1, vars)}</li><li>${rich(c.chatgptStep2, vars)}${copyBox(s, url)}</li><li>${rich(c.chatgptStep3, vars)}</li></ol>`;
+    return `${open(CHATGPT_LISTING.url, fill(c.chatgptButton, { app: CHATGPT_LISTING.name }))}${p(c.chatgptSteps)}${chatgptName(v.brand, s)}`;
   if (guide.ref === "claude-code")
     return `${p(c.terminal)}${copyBox(s, `claude mcp add --transport http --scope user ${v.brand.name} "${url}"\nclaude mcp login ${v.brand.name}`, { install: true })}${p(c.terminalNote, "note")}`;
   if (guide.ref === "cursor")
@@ -348,7 +350,8 @@ const allowHTML = (v: StartView, s: Strings, vars: Record<string, string>) =>
  *  never put in a link. */
 export function donePageHTML(v: StartView, o: { guide: ClientGuide | null; name: string; /** The company they came in by an invite */ company?: StartCompany | null; /** Something of theirs is live and daily ideas are off: the link that turns them on */ ideas?: string | null }): string {
   const s = stringsOf(v.lang);
-  const vars = { brand: v.brand.name, ai: o.guide?.name ?? o.name };
+  // (in ChatGPT we have the listing's name)
+  const vars = { brand: o.guide?.ref === "chatgpt" ? CHATGPT_LISTING.name : v.brand.name, ai: o.guide?.name ?? o.name };
   // Their AI asks about their first company in the chat (onboarding.ts)
   const own = fill(s.done.firstNew, vars);
   const c = o.company ?? null;

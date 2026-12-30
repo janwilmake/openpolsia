@@ -211,7 +211,7 @@ await test("a new sign-up: no card at once; the cron's, ten minutes after the in
     'Came from: google.com (Google) · searched "bakery website"',
     "Landed on: openpolsia.com/",
     "Campaign: ref bio · utm newsletter / email / dec",
-    "AI tapped: Claude ×2, ChatGPT (can't connect yet)",
+    "AI tapped: Claude ×2, ChatGPT (our listing)",
     "AI connected: not yet"
   ])
     assert.ok(c.text.includes(`\n${line}`), `${line}\n---\n${c.text}`);

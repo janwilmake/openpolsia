@@ -55,7 +55,7 @@ export interface SignupFunnelReport {
   steps: { step: SignupStep; n: number; byBrand: PerBrand }[];
   /** Interview opened per AI: someone who opened both is in both; other: an AI chosen on /start/ai (before 18 Dec) */
   interviewBy: { claude: number; grokBot: number; other: number };
-  /** Tapped ChatGPT on the interview page, which can't connect yet (funnel_event ai_missing); only: and opened no other AI */
+  /** Tapped ChatGPT on the interview page: our listing opened (interview_connect, also in Connect clicked), or before 30 Dec 2026 "not there yet" (ai_missing); only: and opened no other AI */
   chatgpt: { tapped: number; only: number };
   /** AI read it, per AI from the fetch's user agent: someone read by two is in both; other: no AI named (Grok often sends a browser's) */
   readBy: { claude: number; grokBot: number; other: number };
@@ -98,7 +98,7 @@ export async function signupFunnel(db: D1Database, milestones: Map<string, Miles
         `SELECT u.id, u.brand, substr(u.createdAt, 1, 10) AS day,
                 (SELECT group_concat(f.feature, ',') FROM funnel_event f WHERE f.user_id = u.id AND f.kind IN ('interview_ai', 'start_ai') AND f.first_at < ?2) AS ais,
                 (SELECT group_concat(f.feature, ',') FROM funnel_event f WHERE f.user_id = u.id AND f.kind = 'start_fetched' AND f.first_at < ?2) AS reads,
-                EXISTS (SELECT 1 FROM funnel_event f WHERE f.user_id = u.id AND f.kind = 'ai_missing' AND f.feature = 'chatgpt' AND f.first_at < ?2) AS chatgpt,
+                EXISTS (SELECT 1 FROM funnel_event f WHERE f.user_id = u.id AND f.kind IN ('ai_missing', 'interview_connect') AND f.feature = 'chatgpt' AND f.first_at < ?2) AS chatgpt,
                 EXISTS (SELECT 1 FROM funnel_event f WHERE f.user_id = u.id AND f.kind IN ('interview_connect', 'start_install') AND f.first_at < ?2)
                   OR EXISTS (SELECT 1 FROM mcp_grant g WHERE g.user_id = u.id AND g.ref = 'interview' AND g.created_at < ?2) AS connect,
                 EXISTS (SELECT 1 FROM first_plan p WHERE p.user_id = u.id AND p.created_at < ?2) AS plan,
@@ -162,7 +162,7 @@ export async function signupFunnel(db: D1Database, milestones: Map<string, Miles
       const d = perDay.get(c.day);
       if (d) d.loads += n;
     }
-    else if (c.detail === "claude") {
+    else if (c.detail === "claude" || c.detail === "chatgpt") {
       connectSignedOut += n;
       const d = perDay.get(c.day);
       if (d) d.connectSignedOut += n;
