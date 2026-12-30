@@ -26,6 +26,7 @@ export { colleagueCards, colleagueDecide, colleaguePost } from "./capabilities/s
 export { postRuleCard, postRuleCardActions } from "./capabilities/social/post-rule";
 export { postSeenOf, postsWaiting } from "./capabilities/social/post-approval";
 export { decideSocialReplyForColleague, forgetInboxAccount, pruneInboxMessages, socialReplyCardActions, storeInboxMessages } from "./capabilities/social/inbox";
+export { knownXNames } from "./capabilities/social/x-known";
 export { forgetAllSocialData } from "./capabilities/social/social-retention";
 export { appDataInDo, companyRequest } from "./mcp/mcp-apps";
 export { receiveSecret, secretNameFree } from "./mcp/mcp-secret";

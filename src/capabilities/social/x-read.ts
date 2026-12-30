@@ -3,7 +3,9 @@
 // a post's parent (x-parent.ts) share. Apart from the tools, so social.ts can
 // load it (their schemas need social.ts first).
 import type { Env } from "../../platform/types";
-import { X_HANDLE, accessToken, hasScope, markReconnect, reconnectLine, type AccountRow, type Answer } from "./social";
+import { X_API, X_HANDLE, accessToken, call, hasScope, markReconnect, reconnectLine, type AccountRow, type Answer } from "./social";
+import { bookNameReads } from "./x-costs";
+import type { XName } from "./x-known";
 
 const ID = /^\d{1,25}$/;
 /** X's posts read for numbers, per company and UTC day (X bills each) */
@@ -29,6 +31,31 @@ export async function withToken(env: Env, row: AccountRow, send: (token: string)
     return { error: reconnectLine(row.network) };
   }
   return r;
+}
+
+/** Who these people on X are (their ids, at most 100): asked by id, not with
+ *  the posts ("expansions"), so X bills only the names we don't have and the
+ *  company can pay. The caller leaves out who is known (x-known.ts) and
+ *  checks the money; what X returned is booked (micros). X's trouble, or
+ *  someone X doesn't show: no name, nothing booked. Never throws. */
+export async function readXNames(env: Env, row: AccountRow, companyId: string, ids: readonly string[]): Promise<{ names: XName[]; micros: number }> {
+  const ask = [...new Set(ids)].filter((id) => ID.test(id)).slice(0, 100);
+  if (!ask.length) return { names: [], micros: 0 };
+  try {
+    const r = await withToken(env, row, (token) => call(`${X_API.users}?${new URLSearchParams({ ids: ask.join(","), "user.fields": "username,name" })}`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } }));
+    if ("error" in r || r.status !== 200) {
+      console.log("x names failed", "error" in r ? "connection" : r.status);
+      return { names: [], micros: 0 };
+    }
+    const at = new Date().toISOString();
+    const names = (Array.isArray(r.json?.data) ? r.json.data : [])
+      .filter((u: any) => ask.includes(String(u?.id)) && typeof u.username === "string" && X_HANDLE.test(u.username))
+      .map((u: any): XName => ({ id: String(u.id), handle: u.username, name: typeof u.name === "string" ? u.name.slice(0, 200) : null, at }));
+    return { names, micros: await bookNameReads(env, companyId, row.account_id, names.map((n: XName) => n.id)) };
+  } catch (e) {
+    console.log("x names failed", String((e as Error)?.name || "error").slice(0, 60));
+    return { names: [], micros: 0 };
+  }
 }
 
 /** Whether the text names the account on purpose: an @mention after the

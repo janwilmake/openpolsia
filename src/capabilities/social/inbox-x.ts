@@ -7,6 +7,10 @@
 //   most (x-costs.ts xInboxRoom; then the account's note says so): at most 20
 //   a page, SOCIAL_READS_PER_DAY polls (inbox-caps.ts), and every post read
 //   takes a place of the platform's x_read cap.
+// - Who wrote them (mentions and DMs): nameAuthors, once per poll. X bills
+//   $0.010 a name, which the company pays: only people it doesn't know yet
+//   (x-known.ts) are asked, as far as the credit and the month's most go. The
+//   messages come in either way.
 // - Answering: X lets an app reply only to a post that mentions the account
 //   on purpose or quotes it (not the @names a reply carries in front by
 //   itself): canReply says so otherwise. A reply is a post in reply
@@ -15,6 +19,7 @@
 // - DMs: X Chat, in inbox-x-dm.ts, only once its keys are set. The cursor is
 //   then JSON {n: the newest mention, and XDmCursor's}; before, the plain id.
 import { capDay, releaseDailyAmount, reserveDailyAmount, DAILY_CAPS } from "../../platform/caps";
+import { companyDo } from "../../platform/company-region";
 import type { Env } from "../../platform/types";
 import { InboxError, type InboxProvider } from "./inbox-providers";
 import { readXDms, sendXDm, xDmCursor, xIdAt, X_DM_WAITS, type XDmCursor } from "./inbox-x-dm";
@@ -22,9 +27,10 @@ import { xchatConfig } from "./xchat-config";
 import { inboxState, metaOf, setInboxNote, type InboxMessage, type SocialMessage } from "./inbox";
 import { X_API, X_HANDLE, accessToken, call, markReconnect, type AccountRow } from "./social";
 import { xReplyPost } from "./social-x";
-import { X_INBOX_MONTH_FULL, X_INBOX_NO_MONEY, bookPostReads, xInboxRoom } from "./x-costs";
-import { X_POST_READ_MICROS } from "./x-price";
-import { mentionsOnPurpose } from "./x-read";
+import { X_INBOX_MONTH_FULL, X_INBOX_NO_MONEY, X_INBOX_NO_NAMES, bookPostReads, xInboxRoom } from "./x-costs";
+import type { XName } from "./x-known";
+import { X_NAME_READ_MICROS, X_POST_READ_MICROS } from "./x-price";
+import { mentionsOnPurpose, readXNames } from "./x-read";
 
 export const X_PER_POLL = 20;
 export const X_REPLY_RULE = "X lets apps reply only to posts that mention this account on purpose or quote it: answer this one in the X app.";
@@ -44,11 +50,9 @@ const mentionsUrl = (id: string, since: string | null, now: number, size: number
     max_results: String(size),
     // X bills each object an expansion adds, since 22 Nov 2026; as we read its
     // pages, the fields of a post cost nothing more (docs/social-apps/x.md).
-    // The author, for the name, is the only one asked: whose post is answered
-    // or quoted is in the mention's own fields.
-    "tweet.fields": "author_id,created_at,conversation_id,in_reply_to_user_id,referenced_tweets,entities",
-    expansions: "author_id",
-    "user.fields": "username,name"
+    // So none is asked: whose post is answered or quoted is in the mention's
+    // own fields, and who wrote it comes from nameAuthors.
+    "tweet.fields": "author_id,created_at,conversation_id,in_reply_to_user_id,referenced_tweets,entities"
   });
   if (since && ID.test(since)) q.set("since_id", since);
   else q.set("start_time", new Date(now - 86400_000).toISOString().replace(/\.\d{3}Z$/, "Z"));
@@ -104,6 +108,54 @@ async function readMentions(env: Env, row: AccountRow, since: string | null, siz
   return r.json;
 }
 
+const postUrl = (id: string, handle?: string | null) => `https://x.com/${handle || "i"}/status/${id}`;
+/** As many whole notes as fit (setInboxNote cuts at 300), the first first */
+const fitNotes = (notes: (string | null | undefined)[]): string | null => [...new Set(notes.filter((s): s is string => !!s))].reduce((a, n) => (!a ? n : a.length + n.length < 300 ? `${a} ${n}` : a), "") || null;
+
+/** The names of who wrote these messages, put on them (and in a mention's
+ *  link): from what the company knows, else from X, the newest messages'
+ *  first when not all can be paid. True: some weren't asked for the money. */
+async function nameAuthors(env: Env, row: AccountRow, msgs: InboxMessage[]): Promise<boolean> {
+  const newest = [...msgs].reverse().sort((a, b) => (a.receivedAt > b.receivedAt ? -1 : a.receivedAt < b.receivedAt ? 1 : 0));
+  const ids = [...new Set(newest.filter((m) => !m.authorHandle).map((m) => m.authorId))].slice(0, 100);
+  if (!ids.length) return false;
+  let known: XName[] = [];
+  if (env.COMPANY_DO) {
+    // Tried twice (a deploy resets the object). Not known what is known: nothing is asked, so nobody is paid for twice
+    const ask = () => (companyDo(env, row.company_id) as unknown as { socialXNames(ids: string[]): Promise<XName[]> }).socialXNames(ids);
+    try {
+      known = await ask().catch(ask);
+    } catch (e) {
+      console.log("x names not looked up", String((e as Error)?.name || "error").slice(0, 60));
+      return false;
+    }
+  }
+  const have = new Map(known.map((n) => [n.id, n]));
+  const ask = ids.filter((id) => !have.has(id));
+  let short = false;
+  if (ask.length) {
+    // All, or half as many until it can be paid
+    const sizes: number[] = [];
+    for (let n = ask.length; n >= 1; n = Math.floor(n / 2)) sizes.push(n);
+    const room = await xInboxRoom(env, row.company_id, X_NAME_READ_MICROS, sizes);
+    short = room.size < ask.length;
+    if (room.size) {
+      const got = await readXNames(env, row, row.company_id, ask.slice(0, room.size));
+      await room.done(got.micros);
+      for (const n of got.names) have.set(n.id, n);
+    }
+  }
+  for (const m of msgs) {
+    const n = have.get(m.authorId);
+    if (!n) continue;
+    m.authorName = n.name;
+    m.authorHandle = n.handle;
+    if (m.url) m.url = postUrl(m.externalId, n.handle);
+    m.meta = { ...m.meta, named: n.at };
+  }
+  return short;
+}
+
 /** A burst of mentions not read to its end (the credit, the month's or the
  *  day's most, or X stopped it): the next turns read on below `u`, the
  *  oldest read, at most `r` more; done, the place is `t`, its newest */
@@ -137,7 +189,6 @@ export const xInbox: InboxProvider = {
     // Each post read is billed: the platform's day takes the most a page reads, the rest given back
     const day = capDay();
     const data: any[] = [];
-    const users = new Map<string, any>();
     let unpaid: string | null = null;
     let skipped: string | null = null;
     // Newest first, page after page back to the cursor (a first poll: one page of the last day)
@@ -164,7 +215,6 @@ export const xInbox: InboxProvider = {
       }
       if (!j || j.refused) break;
       data.push(...got);
-      for (const u of Array.isArray(j.includes?.users) ? j.includes.users : []) users.set(String(u?.id), u);
       const top: string | null = rest?.t ?? (ID.test(String(j.meta?.newest_id || "")) ? String(j.meta.newest_id) : ids[0] ?? null);
       const more = !!j.meta?.next_token && !!ids.length;
       if (more && top && most > got.length) {
@@ -181,9 +231,6 @@ export const xInbox: InboxProvider = {
       resumed = false;
     }
     const chat = xchatConfig(env);
-    const money = [unpaid, skipped].filter(Boolean).join(" ") || null;
-    if (!chat && (data.length || money)) await setInboxNote(env, row, money);
-    else if (!chat && xUnpaid((await inboxState(env.DB, row.company_id, row.account_key))?.note)) await setInboxNote(env, row, null);
     const out: InboxMessage[] = [];
     // The oldest first (an id's length, then its digits)
     const idOf = (t: any) => String(t?.id || "");
@@ -200,8 +247,6 @@ export const xInbox: InboxProvider = {
       const name = nameIn(t, row) ?? latest;
       const ours = quoted ? quotesUs(t, String(quoted.id), name, row.handle) : "no";
       const parentOurs = !!repliedTo && String(t.in_reply_to_user_id || "") === row.account_id;
-      const u = users.get(author);
-      const handle = typeof u?.username === "string" && X_HANDLE.test(u.username) ? u.username : null;
       out.push({
         network: "x",
         accountKey: row.account_key,
@@ -211,10 +256,8 @@ export const xInbox: InboxProvider = {
         parentRef: repliedTo ? String(repliedTo.id) : null,
         postRef: parentOurs ? String(repliedTo.id) : ours === "yes" ? String(quoted.id) : null,
         authorId: author,
-        authorName: typeof u?.name === "string" ? u.name : null,
-        authorHandle: handle,
         body: t.text,
-        url: `https://x.com/${handle || "i"}/status/${id}`,
+        url: postUrl(id),
         receivedAt: String(t.created_at || new Date().toISOString()),
         // Maybe ours: an answer may be tried (X refuses it otherwise, and the charge is given back)
         meta: { mentioned: mentionsOnPurpose(t.text, name ?? row.handle, !!repliedTo), quoted: ours !== "no" }
@@ -223,20 +266,28 @@ export const xInbox: InboxProvider = {
     // The place read up to: X's newest, also when every post read was left out
     // (never read again), and the rest of a burst that isn't read to its end
     const place = (dm: XDmCursor | null) => (rest || dm ? JSON.stringify({ n: since, ...rest, ...dm }) : since);
-    if (!chat) return { messages: out, cursor: place(dmSince) };
+    if (!chat) {
+      const unnamed = await nameAuthors(env, row, out);
+      const note = fitNotes([unpaid, skipped, unnamed && !unpaid ? X_INBOX_NO_NAMES : null]);
+      if (data.length || note) await setInboxNote(env, row, note);
+      else if (xUnpaid((await inboxState(env.DB, row.company_id, row.account_key))?.note)) await setInboxNote(env, row, null);
+      return { messages: out, cursor: place(dmSince) };
+    }
     // DMs: their trouble never loses the mentions read above
     let dms: Awaited<ReturnType<typeof readXDms>> | null = null;
     try {
       dms = await readXDms(env, row, chat, dmSince);
-      // As many whole notes as fit (setInboxNote cuts at 300)
-      await setInboxNote(env, row, [...new Set([unpaid, ...dms.notes, skipped].filter((s) => !!s) as string[])].reduce((a, n) => (!a ? n : a.length + n.length < 300 ? `${a} ${n}` : a), "") || null);
+      out.push(...dms.messages);
+      const unnamed = await nameAuthors(env, row, out);
+      await setInboxNote(env, row, fitNotes([unpaid, ...dms.notes, skipped, unnamed && !unpaid ? X_INBOX_NO_NAMES : null]));
     } catch (e) {
       // The connection's own trouble is said by the account (reconnect) already
       console.log("x dms failed", e instanceof InboxError ? "connection" : String((e as Error)?.name || "error").slice(0, 60));
       if (!(e instanceof InboxError)) await setInboxNote(env, row, X_DM_WAITS);
+      await nameAuthors(env, row, out);
     }
     const cursor = dms?.cursor ?? dmSince;
-    return { messages: [...out, ...(dms?.messages ?? [])], cursor: place(cursor), ...(dms?.done ? { done: dms.done } : {}) };
+    return { messages: out, cursor: place(cursor), ...(dms?.done ? { done: dms.done } : {}) };
   },
   canReply(msg: SocialMessage) {
     const m = metaOf(msg);

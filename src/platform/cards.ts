@@ -183,7 +183,7 @@ export interface PostPublisher {
   cantReply?(network: string, text: string, payload?: Record<string, unknown>, uploaded?: VideoState): string | null | Promise<string | null>;
   /** The posts it answers and quotes (payload.replyTo, quote), looked up: may
    *  this card's account answer it, whose is it (x-parent.ts); or why not */
-  parents?(payload: Record<string, unknown>, cardOf: (id: string) => ParentCard | null): Promise<{ parents: PostParents } | { error: string }>;
+  parents?(payload: Record<string, unknown>, cardOf: (id: string) => ParentCard | null, sql: any): Promise<{ parents: PostParents } | { error: string }>;
   /** Why these posts, together, can't be paid now (X: social/x-costs.ts), or null */
   cantPay?(parts: { channel: string; text: string; payload: Record<string, unknown> }[]): Promise<string | null>;
   /** The card was rejected: a payment for a post of it that was cut off goes back */
@@ -1171,7 +1171,7 @@ function openParts(payload: Record<string, unknown>, channel: string, replies: n
 async function approvedParents(sql: any, payload: Record<string, unknown>, publisher: PostPublisher): Promise<{ parents: PostParents; waits: string } | { error: string }> {
   const early = parentTimeProblem(sql, payload);
   if (early) return { error: early };
-  const found = publisher.parents ? await publisher.parents(payload, (id) => parentCard(sql, id)) : { parents: parentsOf(payload) };
+  const found = publisher.parents ? await publisher.parents(payload, (id) => parentCard(sql, id), sql) : { parents: parentsOf(payload) };
   if ("error" in found) return found;
   const parents: PostParents = {};
   for (const key of PARENT_KEYS) {

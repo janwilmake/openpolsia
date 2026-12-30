@@ -208,6 +208,7 @@ let xAppend: (seg: number) => number | null = () => null;
 const tweets: any[] = [];
 let checkByte = (_o: number, b: number, at: number) => assert.equal(b, byteAt(at), "the part's own bytes");
 on("https://api.x.com/2/users/me", () => Response.json({ data: { id: "1", ...(premium ? { subscription_type: premium } : {}) } }));
+on("https://api.x.com/2/users?ids=2&", () => Response.json({ data: [{ id: "2", username: "bob", name: "Bob" }] }));
 on("https://api.x.com/2/media/upload", async (s) => {
   const u = new URL(s.url);
   if (u.pathname.endsWith("/initialize")) {
@@ -703,7 +704,7 @@ on("https://api.x.com/2/tweets", (s) => {
     added.push(new URL(s.url).searchParams.get("expansions"));
     const id = new URL(s.url).pathname.split("/").at(-1)!;
     const t = onX.get(id);
-    return Response.json(t ? { data: { id, ...t }, includes: { users: [{ id: "1", username: "acme" }, { id: "2", username: "bob" }] } } : { errors: [{ type: "https://api.twitter.com/2/problems/resource-not-found", title: "Not Found Error" }] });
+    return Response.json(t ? { data: { id, ...t }, } : { errors: [{ type: "https://api.twitter.com/2/problems/resource-not-found", title: "Not Found Error" }] });
   }
   const body = JSON.parse(s.body);
   const no = refuseTweet(body);
@@ -784,7 +785,7 @@ await clean("reply with a video to an own older post: in_reply_to and the video 
 await clean("whom X lets an account answer: its own, who mentions it on purpose, who quotes it; anyone else, a deleted post or another network is refused before there is a card", async () => {
   const cards = () => [...co.sql.exec("SELECT COUNT(*) AS n FROM card")][0].n;
   const before = cards();
-  assert.match((await propose({ replyTo: "200" })).error, /^Not proposed: X \(.*X lets apps reply only to posts that mention @acme or quote it\. This post is @bob's.*quote it instead/s);
+  assert.match((await propose({ replyTo: "200" })).error, /^Not proposed: X \(.*X lets apps reply only to posts that mention @acme or quote it\. This post is someone else's.*quote it instead/s);
   assert.match((await propose({ replyTo: "203" })).error, /would refuse/, "the @name X puts before a reply isn't a mention");
   assert.match((await propose({ replyTo: "999" })).error, /no post with this id/);
   assert.match((await propose({ replyTo: "100", channels: ["x", "linkedin"] })).error, /goes only to X: leave out linkedin/);
@@ -796,7 +797,7 @@ await clean("whom X lets an account answer: its own, who mentions it on purpose,
   assert.doesNotMatch((await propose({ replyTo: "201" })).card.otherPosts[0].post, /may refuse/, "a mention: X's docs say it takes it");
   added.length = 0;
   assert.equal((await propose({ replyTo: "202" })).error, "");
-  assert.deepEqual(added, ["author_id", null], "the author's profile only of the post the card names, not of the one it quotes");
+  assert.deepEqual(added, [null, null], "X bills each object an expansion adds: none asked");
 });
 
 await clean("X refuses the reply after all, or the parent went meanwhile: our own words, nothing posted, the card back", async () => {

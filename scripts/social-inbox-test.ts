@@ -20,6 +20,7 @@
 //   own approval; disconnecting forgets the inbox state and the webhook.
 import { X_INBOX_NO_MONEY } from "../src/capabilities/social/x-costs";
 import { X_CHARGED } from "../src/capabilities/social/x-price";
+import { knownXNames } from "../src/capabilities/social/x-known";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -121,6 +122,7 @@ const env: any = {
     idFromName: (n: string) => n,
     get: () => ({
       socialInboxIngest: async (msgs: InboxMessage[]) => storeInboxMessages(co.sql, msgs),
+      socialXNames: async (ids: string[]) => knownXNames(co.sql, ids),
       socialInboxForget: async (key: string) => forgetInboxAccount(co.sql, key),
       socialInboxPrune: async () => pruneInboxMessages(co.sql),
       mcpAccountNote: async () => {}
@@ -225,6 +227,8 @@ routes[TGAPI + "sendMessage"] = (s) => {
 const XID = "1000";
 let xMentions: any = { data: [] };
 routes[`https://api.x.com/2/users/${XID}/mentions`] = () => Response.json(xMentions);
+const X_PEOPLE: Record<string, any> = { 2: { username: "fan", name: "Fan" }, 3: { username: "critic", name: "Critic" } };
+routes["https://api.x.com/2/users?ids="] = (s) => Response.json({ data: new URL(s.url).searchParams.get("ids")!.split(",").filter((id) => X_PEOPLE[id]).map((id) => ({ id, ...X_PEOPLE[id] })) });
 routes["https://api.x.com/2/tweets"] = () => Response.json({ data: { id: "7777", text: "x" } }, { status: 201 });
 
 // ---------- The accounts ----------
@@ -492,7 +496,6 @@ await test("X poll: mentions since the cursor (the first: a day), oldest first; 
       { id: "502", text: "Look at this", author_id: "3", conversation_id: "502", created_at: now, referenced_tweets: [{ type: "quoted", id: "400" }], entities: { urls: [{ expanded_url: "https://x.com/ACME/status/400" }] } },
       { id: "501", text: "what do you think @acme?", author_id: "2", conversation_id: "501", created_at: now }
     ],
-    includes: { users: [{ id: "2", username: "fan", name: "Fan" }, { id: "3", username: "critic", name: "Critic" }] },
     meta: { newest_id: "503", result_count: 3 }
   };
   seen.length = 0;
@@ -510,7 +513,8 @@ await test("X poll: mentions since the cursor (the first: a day), oldest first; 
   const u = new URL(sent(`https://api.x.com/2/users/${XID}/mentions`)[0].url);
   assert.ok(u.searchParams.get("start_time"));
   assert.equal(u.searchParams.get("max_results"), "20");
-  assert.equal(u.searchParams.get("expansions"), "author_id", "X bills each object an expansion adds: only the author's name is asked, never the post answered or quoted");
+  assert.equal(u.searchParams.get("expansions"), null, "X bills each object an expansion adds: none is asked");
+  assert.deepEqual(sent("https://api.x.com/2/users?ids=").map((s) => new URL(s.url).searchParams.get("ids")), ["2,3"], "who wrote them, each once");
   assert.equal(q("SELECT n FROM daily_cap WHERE kind = 'x_read'")[0].n, 3, "20 reserved, 17 given back");
   await INBOX_PROVIDERS.x!.poll!(env, row, "503");
   assert.equal(new URL(sent(`https://api.x.com/2/users/${XID}/mentions`)[1].url).searchParams.get("since_id"), "503");
@@ -1100,7 +1104,7 @@ await test("X from the date it is charged: each mention read is paid once; no cr
     const spent = () => q("SELECT amount_micros FROM wallet_ledger WHERE kind = 'x_reads'").reduce((a, r) => a - r.amount_micros, 0);
     const note = () => q("SELECT note FROM social_inbox WHERE account_key = ?", K.x)[0]?.note ?? null;
     const row = async () => (await accountByKey(DB, "c1", K.x))!;
-    xMentions = { data: [{ id: "901", text: "nice @acme", author_id: "2", conversation_id: "901", created_at: now }, { id: "900", text: "hey @acme", author_id: "2", conversation_id: "900", created_at: now }], includes: { users: [{ id: "2", username: "fan" }] }, meta: { newest_id: "901" } };
+    xMentions = { data: [{ id: "901", text: "nice @acme", author_id: "2", conversation_id: "901", created_at: now }, { id: "900", text: "hey @acme", author_id: "2", conversation_id: "900", created_at: now }], meta: { newest_id: "901" } };
     seen.length = 0;
     const none: any = await INBOX_PROVIDERS.x!.poll!(env, await row(), "503");
     assert.equal(seen.length, 0, "no credit: X isn't asked");

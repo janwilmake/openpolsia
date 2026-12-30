@@ -34,6 +34,8 @@ export interface PostParent {
   account?: string;
   /** Whose post it is (X's id), when known */
   author?: string;
+  /** When X gave that person's name (x-known.ts): not asked again while it is known */
+  namedAt?: string;
   /** X's docs don't say it takes this reply: it may refuse it (x-parent.ts) */
   unsure?: true;
   /** A card's: its content as shown (contentKey), and its media's fingerprints */
