@@ -66,6 +66,8 @@ async function test(name: string, fn: () => unknown | Promise<unknown>) {
   }
 }
 
+// In the middle of a month: the tests go hours on and back, and the app counts per calendar month
+mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-14T12:00:00Z") });
 const ROOT = process.env.OP_ROOT || process.cwd();
 const M = 1_000_000;
 
@@ -285,8 +287,6 @@ async function drawsFail(creditUsd: number) {
 const OVERLOADED = "D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.";
 const CONSTRAINT = "D1_ERROR: CHECK constraint failed: held_micros >= 0: SQLITE_CONSTRAINT";
 
-// In the middle of a month: a new one within its 13 hours tells the founder again
-mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-14T12:00:00Z") });
 await test("CompanyApps: a draw that fails for another reason than D1's trouble (a constraint, a missing column, a bug) stops the apps at once; the owner and the admins are told once; usage still goes to D1; the first draw that works starts them again", async () => {
   const realNow = Date.now;
   for (const error of [CONSTRAINT, "D1_ERROR: no such column: pool: SQLITE_ERROR", "TypeError: Cannot read properties of undefined (reading 'held')"]) {
@@ -324,7 +324,6 @@ await test("CompanyApps: a draw that fails for another reason than D1's trouble 
     }
   }
 });
-mock.timers.reset();
 
 await test("CompanyApps: D1 in trouble leaves the budget undecided for an hour at most, also across restarts; then the apps stop, the admins (not the owner) hear it once, and D1 back starts them again", async () => {
   const { c, fail, told, admins, again } = await drawsFail(100);
@@ -1007,8 +1006,6 @@ await test("storage end to end: over the budget the stop is in D1 at once, files
   }
 });
 
-// In the middle of a month: the day before the 1st is the last month's
-mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-14T12:00:00Z") });
 await test("storage of the company itself (app \"\"): priced like an app's, listed as the company; its own database only from STORAGE_BILLING_FROM, before that shown, not billed", async () => {
   for (const from of ["", "2020-01-01T00:00:00Z"]) {
     const { db, d1 } = freshDb();
@@ -1038,7 +1035,6 @@ await test("storage of the company itself (app \"\"): priced like an app's, list
     }
   }
 });
-mock.timers.reset();
 
 await test("CompanyApps with USAGE_MARKUP_FROM: the wallet pays and books the part above the included $10 at cost + 10% (calls not twice); unset, at cost", async () => {
   for (const markup of [false, true]) {
