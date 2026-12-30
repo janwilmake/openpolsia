@@ -351,7 +351,7 @@ if (!CHROME) {
   console.log("skip the browser half: no Chrome here (set CHROME)");
 } else {
   const port = 9800 + Math.floor(Math.random() * 190);
-  const chrome = spawn(CHROME, ["--headless=new", "--disable-gpu", "--no-first-run", "--no-sandbox", `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), "approvals-"))}`, "about:blank"], { stdio: "ignore" });
+  const chrome = spawn(CHROME, ["--headless=new", "--use-mock-keychain", "--disable-gpu", "--no-first-run", "--no-sandbox", `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), "approvals-"))}`, "about:blank"], { stdio: "ignore" });
   try {
     let target: any;
     for (let i = 0; i < 150 && !target; i++) {

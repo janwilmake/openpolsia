@@ -398,5 +398,24 @@ await split("a reply with a Finnish prefix and a header", "VS: P", `${HI}\n\nLä
 await plain("an instruction with an address in brackets and a number", "To do", "Email Bob <bob@shop.example> with these 2 points:\n- the price\n- the date");
 for (const mine of ["Here is the text I wrote:", "Dit is de tekst die ik schreef:"]) await plain(`the founder's own text: ${mine}`, "To do", `${mine}\n\nWe open on Friday.`);
 
+await test("listMail in parts (skip): every email once, newest first, also ones of the same moment; the waiting ones too", async () => {
+  const all = (await tools.listMail.execute({ limit: 10_000 })).emails.map((e: any) => e.id);
+  for (const i of [1, 2, 3]) sql.exec("INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES (?, 's', 'b', 'cy@example.com', 'acme@openpolsia.app', 'external', 1, ?)", `same${i}`, new Date().toISOString().slice(0, 10) + "T00:00:00.000Z");
+  const inParts = async (o: Record<string, unknown>) => {
+    const ids: string[] = [];
+    for (let skip = 0; skip < 1000; skip += 2) {
+      const part = (await tools.listMail.execute({ ...o, limit: 2, skip })).emails;
+      if (!part.length) break;
+      ids.push(...part.map((e: any) => e.id));
+    }
+    return ids;
+  };
+  const ids = await inParts({});
+  assert.equal(new Set(ids).size, ids.length, "none twice");
+  assert.deepEqual([...ids].sort(), [...all, "same1", "same2", "same3"].sort(), "none missing");
+  assert.deepEqual(ids, (await tools.listMail.execute({ limit: 10_000 })).emails.map((e: any) => e.id), "as in one list");
+  assert.deepEqual((await inParts({ needsReply: true })).sort(), ["same1", "same2", "same3"]);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
