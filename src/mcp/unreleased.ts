@@ -307,7 +307,7 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["WebP; 5 MB each) or one video of up to 20 minutes (6 hours with X Premium).", "WebP; 5 MB each), no video."],
     ["WebP; 1 MB each) or one video of up to 10 minutes.", "WebP; 1 MB each), no video."],
     // What X costs (x-price.ts)
-    ["- X costs money from 1 February 2027, from the wallet: $0.0165 a post (each of a thread), $0.22 with a link or a quote, $0.011 a reply to who mentions the account, $0.0055 to read a post or mention, $0.011 for the name of who wrote it (once per new person). Say the card's `costs` before their yes.\n", ""],
+    ["- X costs money from 1 February 2027, from the wallet: $0.0165 a post (each of a thread), $0.22 with a link or a quote, $0.011 a reply to who mentions the account, $0.0055 to read a post or mention, $0.011 for the name of who wrote it (once per person, again after 29 days). Say the card's `costs` before their yes.\n", ""],
     ["3,000, JPEG, PNG or GIF images or one video of 3 seconds to 30 minutes.", "3,000, JPEG, PNG or GIF images, no video."],
     ["- Threads 500, JPEG or PNG images, videos of up to 5 minutes.", "- Threads 500, JPEG or PNG images, MP4 or MOV videos."],
     ["one image (JPEG) or video (3 seconds to 15 minutes).", "one image (JPEG) or video (MP4, MOV)."],

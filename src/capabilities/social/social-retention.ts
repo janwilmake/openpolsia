@@ -13,7 +13,10 @@
 //    numbers (social_post_stats), and the quotes of a message in an answer
 //    card (inbox.ts replySocial: payload original, originalUrl, to; the
 //    founder's own answer stays). A message already older than that when
-//    it comes in isn't stored at all (inbox.ts storeInboxMessages). The
+//    it comes in isn't stored at all (inbox.ts storeInboxMessages). A name
+//    X gave (bought apart, x-known.ts) counts from the moment X gave it, not
+//    from the message or card it was copied to: social_x_name, and its copies
+//    on messages, post cards (_parents) and answer cards. The
 //    daily cron (inbox.ts pruneSocialInboxes) and every ingest prune.
 // 2. An account disconnected (disconnectSocial, a member leaving, Unipile's
 //    disconnect, WhatsApp turned off or the phone closed, Meta's deauthorize
@@ -54,16 +57,18 @@ import { alertOwner } from "../../platform/owner-alert";
 import { escapeHtml, type Env } from "../../platform/types";
 import { companyDo } from "../../platform/company-region";
 
+const DAY_MS = 86400_000;
 /** The most days data read from a network is kept */
 export const SOCIAL_KEEP_DAYS = 30;
 /** Pruned when this old: the daily cron's day of slack keeps everything
  *  under SOCIAL_KEEP_DAYS also for a company where nothing new comes in */
 export const PRUNE_AFTER_DAYS = SOCIAL_KEEP_DAYS - 1;
+/** Network data from before this (ISO) isn't kept */
+export const keptSince = (now = Date.now()) => new Date(now - PRUNE_AFTER_DAYS * DAY_MS).toISOString();
 /** An account disconnected: what we keep of it gone within this */
 export const SOCIAL_FORGET_WITHIN_MS = 24 * 3600_000;
 /** A forget still not done after this: the admins hear of it (they have the rest of the day) */
 export const ALERT_AFTER_MS = 6 * 3600_000;
-const DAY_MS = 86400_000;
 const PER_RUN = 100;
 /** 15 minutes after a failure, doubling, at most 2 hours: many tries within the day */
 export const forgetBackoffMs = (tries: number) => Math.min(15 * 60_000 * 2 ** Math.max(0, tries - 1), 2 * 3600_000);
@@ -73,8 +78,50 @@ export const forgetBackoffMs = (tries: number) => Math.min(15 * 60_000 * 2 ** Ma
 const hasTable = (sql: any, name: string) => [...sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", name)].length > 0;
 const count = (cursor: any) => [...cursor].length;
 /** The quotes of a message in an answer card (inbox.ts replySocial) */
-const UNQUOTE = `payload = json_remove(payload, '$.original', '$.originalUrl', '$.to')`;
+const UNQUOTE = `payload = json_remove(payload, '$.original', '$.originalUrl', '$.to', '$._named')`;
 const QUOTED = `kind = 'social_reply' AND json_valid(payload) AND (json_type(payload, '$.original') IS NOT NULL OR json_type(payload, '$.originalUrl') IS NOT NULL OR json_type(payload, '$.to') IS NOT NULL)`;
+
+/** The people on X the company bought the name of (x-known.ts), by X's id;
+ *  account_key: through which account */
+export const X_NAME_SQL = `CREATE TABLE IF NOT EXISTS social_x_name (
+  id TEXT PRIMARY KEY,
+  handle TEXT NOT NULL,
+  name TEXT,
+  at TEXT NOT NULL,
+  account_key TEXT NOT NULL
+)`;
+/** A post's link on X without its author's handle: x.com/i/status/<id> */
+const NAMELESS = (url: string) => `CASE WHEN instr(${url}, '/status/') > 0 THEN 'https://x.com/i' || substr(${url}, instr(${url}, '/status/')) ELSE ${url} END`;
+
+/** The names X gave before `before` (ISO), off the messages and cards they
+ *  were copied to; the message, the card and the link stay. (A card's from
+ *  before names carried their time: X gave it when the card was made.) */
+function unnameX(sql: any, before: string): void {
+  if (hasTable(sql, "social_message"))
+    sql.exec(
+      `UPDATE social_message SET author_name = NULL, author_handle = NULL, url = ${NAMELESS("url")}, meta = json_remove(meta, '$.named')
+       WHERE network = 'x' AND json_valid(meta) AND json_extract(meta, '$.named') < ?`,
+      before
+    );
+  if (hasTable(sql, "card")) sql.exec(
+    `UPDATE card SET payload = json_replace(json_remove(payload, '$._named'), '$.to', 'them', '$.originalUrl', ${NAMELESS("json_extract(payload, '$.originalUrl')")})
+     WHERE kind = 'social_reply' AND json_valid(payload) AND json_extract(payload, '$._named') < ?`,
+    before
+  );
+  unnameParents(sql, before);
+}
+/** The same for whose post a post card answers or quotes */
+function unnameParents(sql: any, before: string): void {
+  if (!hasTable(sql, "card")) return;
+  for (const p of ["$._parents.replyTo", "$._parents.quote"])
+    sql.exec(
+      `UPDATE card SET payload = json_replace(json_remove(payload, '${p}.namedAt'), '${p}.by', '', '${p}.url', ${NAMELESS(`json_extract(payload, '${p}.url')`)})
+       WHERE kind = 'post' AND json_valid(payload) AND json_extract(payload, '${p}.outside') = 1 AND json_extract(payload, '${p}.by') <> '' AND COALESCE(json_extract(payload, '${p}.namedAt'), created_at) < ?`,
+      before
+    );
+}
+/** Later than any name: all of them */
+const ALL = "9999";
 
 export interface SocialDataGone {
   messages: number;
@@ -87,7 +134,7 @@ export interface SocialDataGone {
  *  (those of a message going now, and every card older than that). The
  *  daily cron and each ingest. Tables not made yet: nothing to do. */
 export function pruneSocialData(sql: any, now = Date.now()): SocialDataGone {
-  const cut = new Date(now - PRUNE_AFTER_DAYS * DAY_MS).toISOString();
+  const cut = keptSince(now);
   const out: SocialDataGone = { messages: 0, stats: 0, cards: 0 };
   const messages = hasTable(sql, "social_message");
   if (hasTable(sql, "card")) {
@@ -100,6 +147,8 @@ export function pruneSocialData(sql: any, now = Date.now()): SocialDataGone {
   }
   if (messages) out.messages = count(sql.exec("DELETE FROM social_message WHERE received_at < ? RETURNING id", cut));
   if (hasTable(sql, "social_post_stats")) out.stats = count(sql.exec("DELETE FROM social_post_stats WHERE fetched_at < ? RETURNING card_id", now - PRUNE_AFTER_DAYS * DAY_MS));
+  if (hasTable(sql, "social_x_name")) sql.exec("DELETE FROM social_x_name WHERE at < ?", cut);
+  unnameX(sql, cut);
   return out;
 }
 
@@ -114,7 +163,7 @@ export interface ForgetTarget {
 /** In the company's object: what we keep of one account (or network) goes:
  *  its messages, the quotes of them in answer cards, its posts' numbers
  *  (its own channel "<network>:<key>", and the bare network's, read again
- *  when asked). How many of each. */
+ *  when asked), and the names X gave it. How many of each. */
 export function forgetSocialData(sql: any, t: ForgetTarget): SocialDataGone {
   const out: SocialDataGone = { messages: 0, stats: 0, cards: 0 };
   const key = String(t.accountKey || "");
@@ -141,6 +190,9 @@ export function forgetSocialData(sql: any, t: ForgetTarget): SocialDataGone {
     for (const ch of channels) out.stats += count(sql.exec("DELETE FROM social_post_stats WHERE network = ? RETURNING card_id", ch));
     if (!key) out.stats += count(sql.exec("DELETE FROM social_post_stats WHERE substr(network, 1, ?) = ? RETURNING card_id", network.length + 1, network + ":"));
   }
+  if (key && hasTable(sql, "social_x_name")) sql.exec("DELETE FROM social_x_name WHERE account_key = ?", key);
+  // Which account a post card's name came through isn't on it: all go (it is only shown)
+  if (network === "x") unnameParents(sql, ALL);
   return out;
 }
 
@@ -151,6 +203,8 @@ export function forgetAllSocialData(sql: any): SocialDataGone {
   if (hasTable(sql, "card")) out.cards = count(sql.exec(`UPDATE card SET ${UNQUOTE} WHERE ${QUOTED} RETURNING id`));
   if (hasTable(sql, "social_message")) out.messages = count(sql.exec("DELETE FROM social_message RETURNING id"));
   if (hasTable(sql, "social_post_stats")) out.stats = count(sql.exec("DELETE FROM social_post_stats RETURNING card_id"));
+  if (hasTable(sql, "social_x_name")) sql.exec("DELETE FROM social_x_name");
+  unnameParents(sql, ALL);
   return out;
 }
 

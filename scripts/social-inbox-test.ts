@@ -20,7 +20,7 @@
 //   own approval; disconnecting forgets the inbox state and the webhook.
 import { X_INBOX_NO_MONEY } from "../src/capabilities/social/x-costs";
 import { X_CHARGED } from "../src/capabilities/social/x-price";
-import { knownXNames } from "../src/capabilities/social/x-known";
+import { xNames } from "../src/capabilities/social/x-known";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -44,7 +44,7 @@ import {
 } from "../src/capabilities/social/inbox";
 import { INBOX_PROVIDERS, InboxError, registerInboxProvider } from "../src/capabilities/social/inbox-providers";
 import { loadInboxProviders } from "../src/capabilities/social/inbox-all";
-import { answerRefusal, forgetInboxAccount, pruneInboxMessages, pruneSocialInboxes, updateInboxState } from "../src/capabilities/social/inbox";
+import { answerRefusal, forgetInboxAccount, metaOf, pruneInboxMessages, pruneSocialInboxes, updateInboxState } from "../src/capabilities/social/inbox";
 import { X_SKIPPED_NOTE } from "../src/capabilities/social/inbox-x";
 import { BSKY_SKIPPED_NOTE } from "../src/capabilities/social/inbox-bluesky";
 import { TELEGRAM_ELSEWHERE_NOTE, TELEGRAM_REMOVED_NOTE, TELEGRAM_TWICE_NOTE } from "../src/capabilities/social/inbox-telegram";
@@ -122,7 +122,7 @@ const env: any = {
     idFromName: (n: string) => n,
     get: () => ({
       socialInboxIngest: async (msgs: InboxMessage[]) => storeInboxMessages(co.sql, msgs),
-      socialXNames: async (ids: string[]) => knownXNames(co.sql, ids),
+      socialXNames: async (ids: string[], bought?: any) => xNames(co.sql, ids, bought),
       socialInboxForget: async (key: string) => forgetInboxAccount(co.sql, key),
       socialInboxPrune: async () => pruneInboxMessages(co.sql),
       mcpAccountNote: async () => {}
@@ -778,6 +778,8 @@ await test("the founder approves: X replies to a post that mentioned the account
   resetDay();
   const m = msgByExt("501");
   const c = await tool("replySocial", { messageId: m.id, text: "We think it's great." });
+  assert.ok(metaOf(m).named);
+  assert.equal(JSON.parse(card(c.json.card).payload)._named, metaOf(m).named, "when X gave the name it shows: it goes with it");
   seen.length = 0;
   assert.equal((await approve(c.json.card)).status, 200);
   assert.deepEqual(JSON.parse(sent("https://api.x.com/2/tweets")[0].body), { text: "We think it's great.", reply: { in_reply_to_tweet_id: "501" } });

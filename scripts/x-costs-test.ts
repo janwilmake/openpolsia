@@ -30,8 +30,9 @@ import { postApprovalView, postPartHTML, postRuleApprovalPageHTML, postSeenOf } 
 import { xStatsDue } from "../src/capabilities/social/social-posts";
 import { mailTools } from "../src/mcp/tools/mail";
 import { cardView } from "../src/mcp/mcp-apps";
-import { knownXNames, type XName } from "../src/capabilities/social/x-known";
-import { storeInboxMessages } from "../src/capabilities/social/inbox";
+import { PRUNE_AFTER_DAYS } from "../src/capabilities/social/social-retention";
+import { xNames, type XName } from "../src/capabilities/social/x-known";
+import { pruneInboxMessages, storeInboxMessages } from "../src/capabilities/social/inbox";
 import { X_FREE_LINK_POSTS, X_FREE_LINK_POSTS_PLATFORM, X_INBOX_MONTH_FULL, X_INBOX_MONTH_MICROS, X_INBOX_NO_MONEY, X_INBOX_NO_NAMES, bookDmReads, bookPostReads, chargeXReads, postKey, xInboxRoom, xPaid, xReadRefusal } from "../src/capabilities/social/x-costs";
 import { X_ALT_MICROS, X_ANSWER_MICROS, X_CHARGED, X_DM_MICROS, X_DM_READ_MICROS, X_FROM_LABEL, X_LINK_POST_MICROS, X_NAME_READ_MICROS, X_POST_MICROS, X_POST_READ_MICROS, X_PROFILE_READ_MICROS, xAnswerCostLine, xCardCost, xCharged, xCostLine, xLinkIn, xPartCost, xPrice } from "../src/capabilities/social/x-price";
 
@@ -498,8 +499,10 @@ let waiting: number[] = [];
 let writer: (id: number) => string = () => "77";
 /** What the company knows of people on X: bob here, so these tests are about the mentions; its own store in those about names */
 const BOB: XName = { id: "77", handle: "bob", name: "Bob", at: "2027-02-01T00:00:00.000Z" };
-let namesKnown: (company: string, ids: string[]) => XName[] = () => [BOB];
-env.COMPANY_DO = { idFromName: (id: string) => id, get: (id: string) => ({ socialXNames: async (ids: string[]) => namesKnown(id, ids) }) };
+/** Mentions that waited, by id (days) */
+let daysOld: Record<number, number> = {};
+let namesKnown: (company: string, ids: string[], bought?: { names: XName[]; accountKey: string }) => XName[] = () => [BOB];
+env.COMPANY_DO = { idFromName: (id: string) => id, get: (id: string) => ({ socialXNames: async (ids: string[], bought?: any) => namesKnown(id, ids, bought) }) };
 const mentionReads: string[] = [];
 const plainFetch = globalThis.fetch;
 globalThis.fetch = (async (input: any, init: any = {}) => {
@@ -511,7 +514,7 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   const from = Number(q.get("pagination_token") || 0);
   const got = all.slice(from, from + Number(q.get("max_results")));
   return Response.json({
-    data: got.map((i) => ({ id: String(i), text: "@acme hi", author_id: writer(i), created_at: iso() })),
+    data: got.map((i) => ({ id: String(i), text: "@acme hi", author_id: writer(i), created_at: new Date(Date.now() - (daysOld[i] || 0) * DAY).toISOString() })),
     meta: { result_count: got.length, ...(got.length ? { newest_id: String(got[0]), oldest_id: String(got.at(-1)) } : {}), ...(all.length > from + got.length ? { next_token: String(from + got.length) } : {}) }
   });
 }) as typeof fetch;
@@ -751,6 +754,8 @@ const forget = () => {
     storeInboxMessages(companies[c].sql, []);
     companies[c].sql.exec("DELETE FROM social_message");
     companies[c].sql.exec("DELETE FROM card");
+    xNames(companies[c].sql, ["1"]);
+    companies[c].sql.exec("DELETE FROM social_x_name");
   }
 };
 const nameRows = () => rows().filter((r) => String(r.ref).startsWith("x_name:"));
@@ -758,13 +763,13 @@ const nameRows = () => rows().filter((r) => String(r.ref).startsWith("x_name:"))
 const named = (name: string, fn: () => Promise<unknown>) =>
   test(name, async () => {
     const was = namesKnown;
-    namesKnown = (c, ids) => knownXNames(companies[c].sql, ids);
+    namesKnown = (c, ids, bought) => xNames(companies[c].sql, ids, bought);
     forget();
     fresh();
     try {
       await fn();
     } finally {
-      [namesKnown, writer] = [was, () => "77"];
+      [namesKnown, writer, daysOld] = [was, () => "77", {}];
       forget();
       goto(START + 9 * 3600_000);
     }
@@ -845,6 +850,88 @@ await named("no name for the wallet that is empty: reading stops as before, X is
   assert.equal(nameReads.length, 0);
   assert.ok(Object.values(a.who).every((h) => h === null));
   assert.equal(cap("x_inbox:c1"), X_INBOX_MONTH_MICROS);
+});
+
+await named("messages too old to keep (after a long stop): not stored, so no name is bought for them; those we keep get theirs", async () => {
+  waiting = range(101, 106);
+  writer = (id) => String(id);
+  daysOld = { 101: 30, 102: 30, 103: 29.1, 104: 30, 105: 30, 106: 28 };
+  const a = await stored("100");
+  assert.equal(a.cursor, "106");
+  assert.deepEqual(nameReads, [["106"]]);
+  assert.deepEqual(nameRows().map((r) => r.ref), ["x_name:1:106:2027-02-01"]);
+  assert.equal(([...companies.c1.sql.exec("SELECT COUNT(*) AS n FROM social_message")][0] as any).n, 1);
+});
+
+await named("a name bought is known for 29 days, also when its message goes sooner (it was old, or the inbox was full): not paid again on day 2 or 28; on day 29 it is", async () => {
+  waiting = [101];
+  daysOld = { 101: 28 };
+  let at = (await stored("100")).cursor;
+  const paid: [number, number, number][] = [[2, 102, 1], [28.9, 103, 1], [29.1, 104, 2]];
+  for (const [day, id, times] of paid) {
+    goto(START + 9 * 3600_000 + day * DAY);
+    pruneInboxMessages(companies.c1.sql);
+    companies.c1.sql.exec("DELETE FROM social_message");
+    waiting.push(id);
+    const p = await stored(at);
+    assert.deepEqual(p.who, { [id]: "bob" }, `day ${day}`);
+    assert.deepEqual([nameReads.length, nameRows().length], [times, times], `day ${day}`);
+    at = p.cursor;
+  }
+});
+
+await named("our database fails while the names are asked or counted, or the company's store while they are kept: the poll goes on, the mentions paid for come", async () => {
+  const DB0 = env.DB;
+  let broken = false;
+  env.DB = new Proxy(DB0, { get: (t: any, k) => (k === "prepare" ? (q: string) => {
+    if (broken && /daily_cap/.test(q)) throw new Error("D1_ERROR");
+    return t.prepare(q);
+  } : typeof t[k] === "function" ? t[k].bind(t) : t[k]) });
+  const real = namesKnown;
+  try {
+    // Asking what the month has left
+    namesKnown = (c, ids, bought) => {
+      broken = true;
+      return real(c, ids, bought);
+    };
+    waiting = [101];
+    const a = await stored("100");
+    assert.deepEqual([a.who, a.cursor, nameReads.length, spent()], [{ 101: null }, "101", 0, X_POST_READ_MICROS]);
+    // Counting what the names cost
+    broken = false;
+    namesKnown = real;
+    usersAnswer = () => {
+      broken = true;
+      return Response.json({ data: [{ id: "77", username: "bob", name: "Bob" }] });
+    };
+    waiting.push(102);
+    assert.deepEqual((await stored(a.cursor)).who, { 102: "bob" });
+    broken = false;
+    // Keeping them
+    forget();
+    fresh();
+    namesKnown = (c, ids, bought) => {
+      if (bought) throw new Error("reset");
+      return real(c, ids);
+    };
+    waiting = [201];
+    assert.deepEqual((await stored("200")).who, { 201: "bob" });
+  } finally {
+    env.DB = DB0;
+  }
+});
+
+await named("a mention stored without a name and read again with it: name, handle and link are filled in, and it is no edit and no news", async () => {
+  usersAnswer = () => new Response("{}", { status: 503 });
+  waiting = [101];
+  assert.deepEqual((await stored("100")).who, { 101: null });
+  usersAnswer = null;
+  const again = (await xInbox.poll!(env, (await founderAccount(DB, "c1", "x"))!, "100")) as any;
+  assert.deepEqual(storeInboxMessages(companies.c1.sql, again.messages), []);
+  const m = [...companies.c1.sql.exec("SELECT author_name, author_handle, url, edited_at FROM social_message")][0] as any;
+  assert.deepEqual({ ...m }, { author_name: "Person 77", author_handle: "bob", url: "https://x.com/bob/status/101", edited_at: null });
+  // Other words are an edit, as before
+  assert.deepEqual(storeInboxMessages(companies.c1.sql, [{ ...again.messages[0], body: "@acme hello" }]).map((x) => x.edited), [true]);
 });
 
 await named("X fails, refuses or doesn't answer the names, or doesn't show someone: the messages come, those names aren't paid nor held from the month", async () => {
@@ -938,12 +1025,20 @@ await test("every page, skill and notice with X's prices says the code's prices 
   const files: [string, string, number[]][] = [
     ["public/docs.html", read("public/docs.html"), [X_POST_MICROS, X_LINK_POST_MICROS, X_ANSWER_MICROS, X_POST_READ_MICROS, X_PROFILE_READ_MICROS, X_DM_READ_MICROS, X_NAME_READ_MICROS]],
     ["public/pricing.html", read("public/pricing.html"), [X_POST_MICROS, X_LINK_POST_MICROS, X_POST_READ_MICROS, X_NAME_READ_MICROS]],
-    ["skills/grow/social.md", read("skills/grow/social.md"), [X_POST_MICROS, X_LINK_POST_MICROS, X_ANSWER_MICROS, X_POST_READ_MICROS]],
-    ["the notice", notice, [X_POST_MICROS, X_LINK_POST_MICROS, X_ANSWER_MICROS, X_POST_READ_MICROS, X_DM_READ_MICROS]]
+    ["skills/grow/social.md", read("skills/grow/social.md"), [X_POST_MICROS, X_LINK_POST_MICROS, X_ANSWER_MICROS, X_POST_READ_MICROS, X_NAME_READ_MICROS]],
+    ["/mcp/latest's skill", read("src/mcp/unreleased.ts"), [X_POST_MICROS, X_LINK_POST_MICROS, X_ANSWER_MICROS, X_POST_READ_MICROS, X_NAME_READ_MICROS]],
+    ["the notice", notice, [X_POST_MICROS, X_LINK_POST_MICROS, X_ANSWER_MICROS, X_POST_READ_MICROS, X_DM_READ_MICROS, X_NAME_READ_MICROS]]
   ];
   for (const [f, t, prices] of files) {
     assert.ok(t.includes(X_FROM_LABEL), `${f}: ${X_FROM_LABEL}`);
     for (const p of prices) assert.ok(t.includes(xPrice(p)), `${f}: ${xPrice(p)}`);
+  }
+  // The name's price at its own words ($0.011 is also an answer's), and how long one is paid for (PRUNE_AFTER_DAYS)
+  const name = xPrice(X_NAME_READ_MICROS).replace(/[$.]/g, "\\$&");
+  for (const [f, t] of files) {
+    assert.match(t, new RegExp(`(?:name of who wrote (?:it|a mention)[^$]*${name}|${name} for the name of who wrote it)(?!\\d)`), f);
+    if (f !== "public/pricing.html") assert.match(t, new RegExp(`name of who wrote[^\\n]*\\b${PRUNE_AFTER_DAYS} days`), f);
+    assert.doesNotMatch(t, /once per new person/, f);
   }
   for (const [f, t] of [["docs", read("public/docs.html")], ["notice", notice], ["terms", read("public/terms-2027-02-01-e.html").replaceAll("US$", "$")]]) assert.match(t, new RegExp(`at most \\$${X_INBOX_MONTH_MICROS / 1e6} a\\s+month`), f);
   assert.ok(read("public/docs.html").includes(`at most ${X_FREE_LINK_POSTS} posts with a link a day`));

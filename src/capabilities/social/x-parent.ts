@@ -24,7 +24,7 @@ import { channelNetwork } from "../../platform/cards";
 import { NETWORK_LABEL, X_API, X_HANDLE, accountLabel, call, channelAccount, reconnectLine, type AccountRow } from "./social";
 import { X_READS_PER_DAY, mentionsOnPurpose, readXNames, withToken, xPeopleProblem } from "./x-read";
 import { bookPostReads, xReadRefusal } from "./x-costs";
-import { knownXNames, type XName } from "./x-known";
+import { knownXNames, learnXNames, type XName } from "./x-known";
 import { X_NAME_READ_MICROS } from "./x-price";
 import { PARENT_KEYS, PARENT_VERB, excerpt, parentChannels, parentState, parentsOf, xPostRef, xPostUrl, type ParentCard, type PostParent, type PostParents } from "./post-parent";
 
@@ -94,7 +94,11 @@ async function fromX(env: Env, companyId: string, row: AccountRow, key: (typeof 
     const quoted = post.quoted ? await readPost(env, companyId, row, post.quoted) : null;
     if (!quoted || "error" in quoted || quoted.author !== row.account_id) return { error: `${cantAnswer(who ? `${at(who.handle)}'s` : "someone else's", at(row.handle))} What works: quote it instead (quote in place of replyTo), or reply in the X app.` };
   }
-  if (!own && !who && !(await xReadRefusal(env, companyId, 1, X_NAME_READ_MICROS))) who = (await readXNames(env, row, companyId, [post.author])).names[0];
+  if (!own && !who && !(await xReadRefusal(env, companyId, 1, X_NAME_READ_MICROS))) {
+    const { names } = await readXNames(env, row, companyId, [post.author]);
+    learnXNames(sql, names, row.account_key);
+    who = names[0];
+  }
   const by = at(own ? row.handle : who?.handle);
   return { id: ref.id, url: xPostUrl(ref.id, by.slice(1)), by, text: excerpt(post.text), account: row.account_id, author: post.author, ...(who ? { namedAt: who.at } : {}), ...(own ? {} : { outside: true }), ...(key === "replyTo" && own && !asked ? { unsure: true } : {}) };
 }

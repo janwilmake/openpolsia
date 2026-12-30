@@ -34,7 +34,7 @@ export interface PostParent {
   account?: string;
   /** Whose post it is (X's id), when known */
   author?: string;
-  /** When X gave that person's name (x-known.ts): not asked again while it is known */
+  /** When X gave that person's name (x-known.ts): it goes 29 days later (social-retention.ts) */
   namedAt?: string;
   /** X's docs don't say it takes this reply: it may refuse it (x-parent.ts) */
   unsure?: true;

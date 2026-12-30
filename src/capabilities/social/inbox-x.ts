@@ -28,6 +28,7 @@ import { inboxState, metaOf, setInboxNote, type InboxMessage, type SocialMessage
 import { X_API, X_HANDLE, accessToken, call, markReconnect, type AccountRow } from "./social";
 import { xReplyPost } from "./social-x";
 import { X_INBOX_MONTH_FULL, X_INBOX_NO_MONEY, X_INBOX_NO_NAMES, bookPostReads, xInboxRoom } from "./x-costs";
+import { keptSince } from "./social-retention";
 import type { XName } from "./x-known";
 import { X_NAME_READ_MICROS, X_POST_READ_MICROS } from "./x-price";
 import { mentionsOnPurpose, readXNames } from "./x-read";
@@ -117,19 +118,20 @@ const fitNotes = (notes: (string | null | undefined)[]): string | null => [...ne
  *  first when not all can be paid. True: some weren't asked for the money. */
 async function nameAuthors(env: Env, row: AccountRow, msgs: InboxMessage[]): Promise<boolean> {
   const newest = [...msgs].reverse().sort((a, b) => (a.receivedAt > b.receivedAt ? -1 : a.receivedAt < b.receivedAt ? 1 : 0));
-  const ids = [...new Set(newest.filter((m) => !m.authorHandle).map((m) => m.authorId))].slice(0, 100);
+  // (One too old to keep isn't stored, inbox.ts storeInboxMessages: no name is bought for it)
+  const oldest = keptSince();
+  const ids = [...new Set(newest.filter((m) => !m.authorHandle && Date.parse(m.receivedAt) >= Date.parse(oldest)).map((m) => m.authorId))].slice(0, 100);
   if (!ids.length) return false;
-  let known: XName[] = [];
-  if (env.COMPANY_DO) {
-    // Tried twice (a deploy resets the object). Not known what is known: nothing is asked, so nobody is paid for twice
-    const ask = () => (companyDo(env, row.company_id) as unknown as { socialXNames(ids: string[]): Promise<XName[]> }).socialXNames(ids);
-    try {
-      known = await ask().catch(ask);
-    } catch (e) {
-      console.log("x names not looked up", String((e as Error)?.name || "error").slice(0, 60));
-      return false;
-    }
-  }
+  // The company's own (x-known.ts), tried twice (a deploy resets the object)
+  const names = async (people: string[], bought?: { names: XName[]; accountKey: string }): Promise<XName[]> => {
+    if (!env.COMPANY_DO) return [];
+    const ask = () => (companyDo(env, row.company_id) as unknown as { socialXNames(ids: string[], bought?: { names: XName[]; accountKey: string }): Promise<XName[]> }).socialXNames(people, bought);
+    return ask().catch(ask);
+  };
+  const failed = (what: string) => (e: unknown) => console.log(`x names not ${what}`, String((e as Error)?.name || "error").slice(0, 60));
+  // Not known what is known: nothing is asked, so nobody is paid for twice
+  const known = await names(ids).catch(failed("looked up"));
+  if (!known) return false;
   const have = new Map(known.map((n) => [n.id, n]));
   const ask = ids.filter((id) => !have.has(id));
   let short = false;
@@ -137,12 +139,14 @@ async function nameAuthors(env: Env, row: AccountRow, msgs: InboxMessage[]): Pro
     // All, or half as many until it can be paid
     const sizes: number[] = [];
     for (let n = ask.length; n >= 1; n = Math.floor(n / 2)) sizes.push(n);
-    const room = await xInboxRoom(env, row.company_id, X_NAME_READ_MICROS, sizes);
-    short = room.size < ask.length;
-    if (room.size) {
+    // The database's trouble here never loses the messages, paid for already: they come without a name
+    const room = await xInboxRoom(env, row.company_id, X_NAME_READ_MICROS, sizes).catch(failed("paid"));
+    short = !!room && room.size < ask.length;
+    if (room?.size) {
       const got = await readXNames(env, row, row.company_id, ask.slice(0, room.size));
-      await room.done(got.micros);
       for (const n of got.names) have.set(n.id, n);
+      if (got.names.length) await names([], { names: got.names, accountKey: row.account_key }).catch(failed("kept"));
+      await room.done(got.micros).catch(failed("counted"));
     }
   }
   for (const m of msgs) {
