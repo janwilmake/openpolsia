@@ -585,7 +585,7 @@ export const CLIENTS: ClientGuide[] = [
       <p class="note">ChatGPT on the web doesn't use this list: see the <a href="/chatgpt">ChatGPT guide</a>.</p>`,
     works: [
       ["Tools", "Websites and apps, files, Git repos, email, your own domain, analytics, approvals. Codex deploys from your folder, reads the logs and tests the app", "yes"],
-      ["Payments, keys, buying", "Codex tells us it is an app from chatgpt.com, so it can get the same limits as ChatGPT: no stripeRead, stripeWrite, wallet or walletSettings, no adding API keys, no buying a domain, a phone number or ads. Use Claude or another AI for those", "part"],
+      ["Payments, keys, buying", "As in Claude: Stripe, your wallet, adding API keys, buying a domain, a phone number or ads", "yes"],
       ["Where", "The CLI, the IDE extension and the ChatGPT desktop app, from one config file", "yes"],
       ["Views (MCP Apps)", "The overview and approvals also come as text, so they work without views", "no"]
     ],
@@ -601,7 +601,7 @@ export const CLIENTS: ClientGuide[] = [
       ["Where does Codex keep its MCP servers?", "In <code>~/.codex/config.toml</code>, one <code>[mcp_servers.name]</code> table per server. The CLI, the IDE extension and the ChatGPT desktop app share that file, so you add a server once. For one project only: <code>.codex/config.toml</code> in that project, which Codex reads when you trust the project."],
       ["The server doesn't show up or won't connect. What now?", "Run <code>codex mcp list</code>: is it there, and enabled? Not signed in: <code>codex mcp login</code> and its name. In the extension or the desktop app, restart after adding it, then <strong>Authenticate</strong>. A local server that starts slowly gets 10 seconds; set <code>startup_timeout_sec</code> higher in its table."],
       ["How do I remove a server, or turn it off?", "<code>codex mcp remove</code> and its name. To keep it but turn it off, set <code>enabled = false</code> in its table in <code>config.toml</code>."],
-      ["Does Codex get every OpenPolsia tool?", 'Maybe not. Codex tells us it is an app from chatgpt.com, so it can get the limits we keep for ChatGPT: no reading or changing things in Stripe, no wallet, no adding API keys, no buying. Setting up payments works. Do the rest from <a href="/claude">Claude</a> or <a href="/agents">another AI</a>; your company is the same there. The full list is in the <a href="/chatgpt">ChatGPT guide</a>.'],
+      ["Does Codex get every OpenPolsia tool?", 'Yes, when you add the server yourself as on this page: also Stripe, the wallet, adding API keys and buying. ChatGPT itself has fewer tools: see the <a href="/chatgpt">ChatGPT guide</a>.'],
       ["Are the views there?", "No views in Codex: the overview and approvals come as text with the same content."]
     ]
   },

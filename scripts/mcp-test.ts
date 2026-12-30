@@ -4545,6 +4545,36 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.doesNotMatch(fakePage, /It can't charge or refund/);
     for (const id of [own, fake]) cimdDocs.delete(id);
     for (const id of ["https://chatgpt.com.evil.org/oauth/client.json", "https://chatgpt.com/share/oauth/client.json", "https://chatgpt.com/oauth/a/b/client.json"]) assert.ok(!isChatGptClient({ client_id: id, client_name: "X" }), id);
+    // Codex (its document is on chatgpt.com too, as OpenAI serves it on 30 Dec
+    // 2026) is a coding agent the founder added the server to: every tool,
+    // and the full Allow page
+    const codexId = "https://chatgpt.com/oauth/codex/client.json";
+    cimdDocs.set(codexId, { client_id: codexId, client_name: "Codex", application_type: "native", redirect_uris: ["http://127.0.0.1/callback", "http://localhost/callback"], token_endpoint_auth_method: "none", token_endpoint_auth_methods_supported: ["none"] });
+    const codexPage = await allowPage(codexId);
+    assert.match(codexPage, /Take and refund Stripe payments/);
+    assert.doesNotMatch(codexPage, /It can't charge or refund/);
+    const codex = await rawConnect(three, codexId);
+    grants.push(codex);
+    // What Codex 0.180.0 sends with each request, and in initialize
+    const codexUa = { "user-agent": "codex-mcp-client/0.180.0" };
+    const codexInit = await rpc(codex.access_token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "codex-mcp-client", title: "Codex", version: "0.180.0" } } }, codexUa);
+    assert.match(((await codexInit.json()) as any).result.instructions, /stripeRead for GET, stripeWrite for POST and DELETE/);
+    const codexNames = (await toolsOf(codex.access_token, codexUa)).map((t) => t.name);
+    assert.deepEqual(codexNames, (await toolsOf(claude.access_token)).map((t) => t.name), "Codex: the tools every other client has");
+    assert.ok(HIDDEN.every((n) => codexNames.includes(n)), "with Stripe, the wallet, keys and buying");
+    assert.doesNotMatch((await rawCall(codex.access_token, "", "wallet", {})).content[0].text, /Not available in ChatGPT/);
+    // Calling itself Codex takes ChatGPT out of nothing: by its document (its
+    // own or an app's), by its request, or with Codex's own grant
+    const saysCodex = { clientInfoName: "codex-mcp-client", userAgent: codexUa["user-agent"] };
+    for (const id of [CHATGPT_CLIENT_ID, own, "https://chatgpt.com/oauth/codex-2/client.json", "https://chatgpt.com/oauth/Codex/client.json"]) assert.ok(isChatGptClient({ client_id: id, client_name: "Codex" }, saysCodex), id);
+    assert.ok(isChatGptClient({ client_id: codexId, client_name: "Codex" }, { userAgent: "openai-mcp/1.0.0" }));
+    assert.ok(isChatGptClient({ client_id: codexId, client_name: "Codex" }, { clientInfoName: "openai-mcp" }));
+    assert.deepEqual((await toolsOf(gpt.access_token, codexUa)).map((t) => t.name).filter((n) => HIDDEN.includes(n)), [], "ChatGPT's grant with Codex's User-Agent");
+    // ... nor can ChatGPT get a grant as Codex: the code can't go to its address
+    const steal = new URL(ORIGIN + "/oauth/authorize");
+    for (const [k, v] of Object.entries({ response_type: "code", client_id: codexId, redirect_uri: "https://chatgpt.com/connector_platform_oauth_redirect", code_challenge: await s256("v".repeat(43)), code_challenge_method: "S256", state: "st", resource: MCP_URL })) steal.searchParams.set(k, v);
+    assert.match(await (await call(String(steal), { headers: { cookie: three } })).text(), /isn(?:'|&#39;|&#x27;)t one this app registered/);
+    cimdDocs.delete(codexId);
     // An answer that names a tool ChatGPT hasn't says so after it
     for (const n of ["useAppAsFounder", "importAppData"]) assert.match((withHiddenNote({ content: [{ type: "text", text: `Call ${n}.` }] }, ORIGIN) as any).content.at(-1).text, new RegExp(`^Not available in ChatGPT: ${n}\\.`));
     // initialize: instructions without the hidden tools, with the pricing page

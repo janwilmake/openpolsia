@@ -9,7 +9,7 @@
 // (adding keys; buying domains, phone numbers and ads): tools/list leaves them out, a call gets chatGptRefusal,
 // and the instructions and the plan-limit answers point to the brand's
 // pricing page instead of a billing link. Every other client (Claude,
-// Cursor, ...) is unchanged, and both brands have the same tools.
+// Cursor, Codex, ...) is unchanged, and both brands have the same tools.
 //
 // Which connection is ChatGPT's: isChatGptClient, the one rule. Hiding only
 // takes tools away, so a client that wrongly claims to be ChatGPT only loses
@@ -131,8 +131,13 @@ export function clientOf(g: { client_id: string; client_name: string | null }): 
 }
 
 /** A metadata document on ChatGPT's own site: client.json, or an app's own
- *  (https://chatgpt.com/oauth/<id>/client.json). */
-const isChatGptDocument = (clientId: string): boolean => /^https:\/\/chatgpt\.com\/oauth\/(?:[A-Za-z0-9_-]+\/)?client\.json$/.test(clientId);
+ *  (https://chatgpt.com/oauth/<id>/client.json). Not Codex's, which OpenAI
+ *  hosts there too (/oauth/codex/client.json): that is a server a founder
+ *  added to their own coding agent, not our listing in ChatGPT. ChatGPT can't
+ *  sign in with it: its only callbacks are on the founder's own computer. The
+ *  name "Codex" says nothing here, and a request that says it is ChatGPT's
+ *  is still held to its rules (isChatGptClient). */
+const isChatGptDocument = (clientId: string): boolean => /^https:\/\/chatgpt\.com\/oauth\/(?!codex\/)(?:[A-Za-z0-9_-]+\/)?client\.json$/.test(clientId);
 
 /** May the Allow page say what ChatGPT can't do? Only when the grant is
  *  surely held to it: a document on chatgpt.com, or a name fixed at
