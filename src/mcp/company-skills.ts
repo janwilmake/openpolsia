@@ -8,8 +8,9 @@
 //   out, or refuses to load it, when they differ (and "--" is no valid name:
 //   lowercase, single hyphens, at most 64). So it never clashes with ours or
 //   another company's: one whose name would be too long, or the same as ours
-//   or an earlier one, is left out of the list (whoami still names it). A list with company skills is the person's own
-//   (cacheScope "private"); without any it stays the same for everyone.
+//   or an earlier one, is left out of the list (whoami still names it). A
+//   list with company skills is the person's own (cacheScope "private");
+//   without any it stays the same for everyone.
 //   A connection bound to one company (isBoundGrant) gets only that one's.
 // - In every AI, also those that don't load skills over MCP: a company
 //   tool's first answer of a chat on a company, and whoami, name that
@@ -57,37 +58,51 @@ export async function companySkillsFor(db: D1Database, userId: string, onlyCompa
     .all<{ company_id: string; slug: string; name: string; description: string; files: string }>()
     .then((r) => r.results ?? [])
     .catch((e) => (console.error("company skills not read", String(e).slice(0, 160)), []));
-  // Each name once, never one of ours (skills/list's) or the one Claude
-  // reserves (it can hide a server's every skill), a valid one. No name
-  // in the index: from before SKILL.md was served under it, until the
+  // Each name once, a valid one, none that is RESERVED. No name in the index: from before SKILL.md was served under it, until the
   // company's object indexes it again (at the next call on the company)
-  const taken = new Set<string>([...SKILL_NAMES, "anthropic-skills"]);
+  const taken = new Set(RESERVED);
   return rows
     .map((r) => ({ files: filesOf(r.files), r }))
     .map(({ files, r }) => ({ companyId: r.company_id, slug: r.slug, shown: files[0]?.as ?? "", name: r.name, description: r.description, files }))
     .filter((s) => s.files[0]?.path === "SKILL.md" && skillNameOk(s.shown) && !taken.has(s.shown) && !!taken.add(s.shown));
 }
 
-/** One company's skills for the line in a tool's answer (those without a
- *  description too, to be fixed). [] when none, or unreadable. */
-export async function companySkillsOf(db: D1Database, companyId: string): Promise<{ name: string; description: string | null }[]> {
+/** Names no company skill is listed by: ours (skills/list's) and the one
+ *  Claude reserves (it can hide a server's every skill) */
+const RESERVED: readonly string[] = [...SKILL_NAMES, "anthropic-skills"];
+
+export interface NamedSkill {
+  name: string;
+  description: string | null;
+  slug: string;
+  /** Why it is left out, and what to do (skill-index.ts) */
+  fix: string | null;
+}
+
+/** One company's skills for the line in a tool's answer (those to be fixed
+ *  too). [] when none, or unreadable. */
+export async function companySkillsOf(db: D1Database, companyId: string): Promise<NamedSkill[]> {
   return db
-    .prepare(`SELECT name, description FROM company_skill WHERE company_id = ? ORDER BY name`)
+    .prepare(`SELECT s.name, s.description, c.slug, json_extract(s.files, '$.fix') AS fix FROM company_skill s JOIN "company" c ON c.id = s.company_id WHERE s.company_id = ? ORDER BY s.name`)
     .bind(companyId)
-    .all<{ name: string; description: string | null }>()
+    .all<NamedSkill>()
     .then((r) => r.results ?? [])
     .catch(() => []);
 }
 
 /** What a company tool's answer says about them (mcp.ts companySkills),
  *  or null without any. */
-export function companySkillsLine(skills: { name: string; description: string | null }[]): Record<string, unknown> | null {
+export function companySkillsLine(skills: NamedSkill[]): Record<string, unknown> | null {
   if (!skills.length) return null;
+  const one = (s: NamedSkill) => {
+    if (!s.description) return { name: s.name, fix: s.fix ?? `skills/${s.name}/SKILL.md has no description: start the file with a frontmatter block (--- name: ${s.name} / description: what it is for and when to use it ---).` };
+    const shown = `${s.slug}-${s.name}`;
+    const fix = !skillNameOk(shown) ? `Not in Claude Code's list: ${shown} is over 64 characters. Give the folder a shorter name.` : RESERVED.includes(shown) ? `Not in Claude Code's list: ${shown} is already another skill's name. Give the folder another name.` : null;
+    return { name: s.name, for: s.description, read: `skills/${s.name}/SKILL.md`, ...(fix ? { fix } : {}) };
+  };
   return {
     about: "This company's own skills: its know-how and rules, written by its team. Before work a skill is for, read its SKILL.md (readFile, title skills/<name>/SKILL.md) and follow it, then the files it names in the same folder. Our rules and the founder's word come first.",
-    skills: skills.map((s) =>
-      s.description ? { name: s.name, for: s.description, read: `skills/${s.name}/SKILL.md` } : { name: s.name, fix: `skills/${s.name}/SKILL.md has no description: start the file with a frontmatter block (--- name: ${s.name} / description: what it is for and when to use it ---).` }
-    )
+    skills: skills.map(one)
   };
 }
 

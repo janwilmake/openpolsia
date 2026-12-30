@@ -139,7 +139,8 @@ import { shellLoader } from "./bash-fakes";
 import { setPaid } from "./paid-fixture";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, mcpToolList, mcpToolListWithoutCompany, mcpWriteNote, toolAlias, type McpCaller } from "../src/mcp/mcp-tools";
-import { indexedSkills, skillFileText, skillIndexKey, writeSkillIndex } from "../src/platform/skill-index";
+import { companySkillsLine } from "../src/mcp/company-skills";
+import { skillFileText, syncSkillIndex } from "../src/platform/skill-index";
 import { textBooleans } from "../src/mcp/arg-help";
 import { PAYWALL_WHY } from "../src/platform/paywall";
 import { OLD_NAMES, SURFACE, UNLISTED } from "../src/mcp/tool-surface";
@@ -535,7 +536,7 @@ const COMPANY_DO = {
         return await mcpRunTool(mcpContext(deps, caller), name, args);
       } finally {
         // As company-do.ts syncRepoIndex: the company's own skills to D1
-        await writeSkillIndex(DB, id, await indexedSkills(deps.sql, deps.companySlug)).catch((e) => console.error("skill index not written", String(e).slice(0, 160)));
+        await syncSkillIndex(deps.sql, DB, id, deps.companySlug).catch((e) => console.error("skill index not written", String(e).slice(0, 160)));
       }
     },
     companySkillFile: async (name: string, path: string, as: string) => skillFileText(depsOf(id).sql, name, path, as),
@@ -8250,9 +8251,10 @@ await test("company skills: a company's skills/<name>/ folders are listed over M
   assert.equal(await bad(skNone.access_token, "skills/get", { uri: "skill://alpha-pricing/SKILL.md" }), -32602);
   // In every AI: whoami names them, and the one to fix
   const who = (await sessionTool(sk.access_token, sid, "whoami", { company: "alpha" })).json;
-  assert.deepEqual(who.companySkills.skills.map((x: any) => x.name), ["broken", "pricing", "voice"]);
-  assert.equal(who.companySkills.skills[1].read, "skills/pricing/SKILL.md");
-  assert.match(who.companySkills.skills[0].fix, /no description/);
+  assert.deepEqual(who.companySkills.skills.map((x: any) => x.name), ["Bad Name", "broken", "pricing", "voice"]);
+  assert.deepEqual(who.companySkills.skills[2], { name: "pricing", for: pricing.frontmatter.description, read: "skills/pricing/SKILL.md" });
+  assert.match(who.companySkills.skills[0].fix, /rename it to lowercase/);
+  assert.match(who.companySkills.skills[1].fix, /no description/);
   assert.match(who.companySkills.about, /readFile/);
   const beta = (await sessionTool(sk.access_token, sid, "whoami", { company: "beta" })).json;
   assert.equal(beta.companySkills, undefined, "another company: its own, none");
@@ -8266,10 +8268,7 @@ await test("company skills: a company's skills/<name>/ folders are listed over M
   await sessionTool(sk.access_token, sid, "deleteFile", { company: "alpha", path: "skills/voice/SKILL.md" });
   const after = (await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 8, method: "skills/list", params: {} })).json()) as any;
   assert.deepEqual(after.result.skills.filter((x: any) => x.uri.startsWith("skill://alpha-")).map((x: any) => x.uri), ["skill://alpha-pricing/SKILL.md"]);
-  // The DO's key changes with any edit
-  const key = skillIndexKey(depsOf("a1").sql, "alpha");
   await sessionTool(sk.access_token, sid, "editFile", { company: "alpha", title: "skills/pricing/rules.md", edits: [{ oldText: "500", newText: "600" }] });
-  assert.notEqual(skillIndexKey(depsOf("a1").sql, "alpha"), key);
   const edited = (await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 9, method: "skills/list", params: {} })).json()) as any;
   assert.equal(edited.result.skills.find((x: any) => x.uri === "skill://alpha-pricing/SKILL.md").resources[1].digest, sha256(rules.replace("500", "600")));
   // Gone again for the checks after this one
@@ -8291,7 +8290,12 @@ await test("every listed skill, ours and a company's, on both brands: the last p
     // Words of our brand (not to be changed in one place only), a rule, a long text cut within an emoji, Windows line ends
     brand: "---\nname: brand\ndescription: How we sell on OpenPolsia (openpolsia.com) --- and elsewhere.\n---\n# OpenPolsia\n",
     long: `---\nname: long\ndescription: ${"a".repeat(1023)}\u{1F600} more\n---\nBody\n`,
-    windows: "---\r\nname: windows\r\ndescription: >\r\n  Two\r\n  lines.\r\n---\r\nBody\r\n"
+    windows: "---\r\nname: windows\r\ndescription: >\r\n  Two\r\n  lines.\r\n---\r\nBody\r\n",
+    // A byte order mark, text over more lines, a rule below, no last line end
+    bom: "\uFEFF---\nname: bom\ndescription: One: two\n  and three.\n---\nBody\n\n---\nname: not this\n---",
+    quoted: '---\nname: quoted\ndescription:\n  "Over\n  lines"\n---',
+    // Characters YAML refuses, and half of one
+    odd: '---\nname: odd\ndescription: "A\\u0000b\u0085c\u007Fd \\ud83d e\u2028f"\n---\nBody\n'
   };
   for (const [name, text] of Object.entries(mine)) assert.ok(!(await write(`skills/${name}/SKILL.md`, text)).isError, name);
   const names: string[] = [];
@@ -8311,7 +8315,10 @@ await test("every listed skill, ours and a company's, on both brands: the last p
         const text = (await ask("resources/read", { uri: r.uri })).contents[0].text;
         assert.equal(r.digest, sha256(text), r.uri);
         assert.equal(r.size, Buffer.byteLength(text, "utf8"), r.uri);
-        if (r.uri === x.uri) assert.deepEqual(parseFrontmatter(text), x.frontmatter, `${host} ${r.uri}`);
+        if (r.uri === x.uri) assert.deepEqual(parseFrontmatter(text), x.frontmatter, `${host} ${r.uri}`), assert.deepEqual(parseYaml(text.match(/^---\n([\s\S]*?)\n---\n/)[1]), x.frontmatter, `${r.uri}: as YAML`);
+        if (name === "alpha-bom") assert.equal(text, '---\nname: alpha-bom\ndescription: "One: two and three."\n---\nBody\n\n---\nname: not this\n---');
+        if (name === "alpha-quoted") assert.equal(x.frontmatter.description, "Over lines");
+        if (name === "alpha-odd") assert.equal(x.frontmatter.description, "A b c d e f");
       }
     }
   }
@@ -8324,8 +8331,19 @@ await test("every listed skill, ours and a company's, on both brands: the last p
   assert.equal(await has(), false);
   await sessionTool(sk.access_token, init.sid, "whoami", { company: "alpha" });
   assert.equal(await has(), true);
-  // Another slug: another key, so the company's object indexes them again
-  assert.notEqual(skillIndexKey(depsOf("a1").sql, "alpha"), skillIndexKey(depsOf("a1").sql, "beta"));
+  // None goes without a word: too big, past the 20th, a name too long or one of ours
+  const skill = (d: string) => `---\nname: x\ndescription: ${d}\n---\n`;
+  const more = ["a-big", ..."abcdefghijk".split("").map((c) => `m-${c}`), "a".repeat(60), "zz-last"];
+  for (const name of more) await write(`skills/${name}/SKILL.md`, name === "a-big" ? skill("x") + "x".repeat(100_000) : skill("One of many."));
+  const line = (await sessionTool(sk.access_token, init.sid, "whoami", { company: "alpha" })).json.companySkills.skills;
+  const fix = (name: string) => line.find((x: any) => x.name === name)?.fix;
+  assert.match(fix("a-big"), /over 100 KB/);
+  assert.match(fix("a".repeat(60)), /over 64 characters/);
+  assert.match(fix("zz-last"), /at most 20 skills/);
+  assert.equal(line.length, Object.keys(mine).length + more.length);
+  assert.equal(line.filter((x: any) => x.fix).length, 3, "the others have none");
+  assert.match((companySkillsLine([{ name: "booking", description: "x", slug: "add", fix: null }]) as any).skills[0].fix, /already another skill's name/);
+  for (const name of more) await sessionTool(sk.access_token, init.sid, "deleteFile", { company: "alpha", path: `skills/${name}/SKILL.md` });
   for (const name of Object.keys(mine)) await sessionTool(sk.access_token, init.sid, "deleteFile", { company: "alpha", path: `skills/${name}/SKILL.md` });
 });
 

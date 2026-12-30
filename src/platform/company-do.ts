@@ -172,7 +172,7 @@ export class CompanyDO extends DurableObject<Env> {
       // (never written and none: nothing to do, as most companies)
       if (gate !== (this.skillGate ?? ""))
         await (await late())
-          .syncSkillIndex(this.ctx.storage, this.env.DB, companyId, slug)
+          .syncSkillIndex(this.ctx.storage.sql, this.env.DB, companyId, slug)
           .then(() => this.ctx.storage.put("skillGate", (this.skillGate = gate)))
           .catch((e) => console.error("skill index not written", String(e).slice(0, 200)));
       // Its apps in the public index of App Provenance (provenance-index.ts,
@@ -2196,7 +2196,7 @@ export class CompanyDO extends DurableObject<Env> {
       if (destroyedId && this.env.DB && (await this.ctx.storage.get("provenanceIndex")) !== undefined)
         await (await late()).writeProvenanceIndex(this.env.DB, destroyedId, []).catch((e) => console.error("provenance index not cleared", String(e).slice(0, 200)));
       // Its skills' rows, only if it ever had an index (most companies never do)
-      if (destroyedId && this.env.DB && (await this.ctx.storage.get("skillIndex")) !== undefined)
+      if (destroyedId && this.env.DB && (await this.ctx.storage.get("skillGate")) !== undefined)
         await (await late()).writeSkillIndex(this.env.DB, destroyedId, []).catch((e) => console.error("skill index not cleared", String(e).slice(0, 200)));
       // Its apps' objects are wiped on their own: with more than one
       // invocation reaches, the list of them stays until the alarm has
