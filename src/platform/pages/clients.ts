@@ -557,9 +557,9 @@ export const CLIENTS: ClientGuide[] = [
     logo: { si: "codex" },
     colors: ["#8aa8ff", "#3346c4", "#0b1238"],
     ui: UI.codex,
-    title: "OpenPolsia for Codex: MCP server setup",
-    description: "Add OpenPolsia to Codex with two commands; the CLI, the IDE extension and the ChatGPT desktop app share it. Hosting, domain, email and Stripe.",
-    h1: "Turn what Codex builds into a running company",
+    title: "Codex MCP: add a server with codex mcp add | OpenPolsia",
+    description: "Add an MCP server to Codex: codex mcp add in the CLI, Add server in the IDE extension and desktop app, or config.toml. Step by step, with OpenPolsia.",
+    h1: "Add OpenPolsia to Codex as an MCP server",
     bullets: ["Two commands; CLI, IDE and desktop app share it", "Deploys from your folder and tests the app", "Hosting, domain, email and Stripe"],
     hint: "Free to start. One config for the CLI, the IDE extension and the ChatGPT desktop app.",
     hero: { ask: "Put this folder live as my company's website.", slug: "quietdesk", domain: "quietdesk.co" },
@@ -567,13 +567,16 @@ export const CLIENTS: ClientGuide[] = [
     connects: "codex mcp add, or config.toml",
     auth: "OAuth (codex mcp login)",
     apps: "no",
-    connect: { text: "Run both in your terminal; the second opens the sign-in.", label: "Terminal", box: `codex mcp add OpenPolsia --url "${urlFor("codex")}"\ncodex mcp login OpenPolsia` },
+    connect: { text: "Run the first line in your terminal: Codex opens the sign-in. If it doesn't, run the second.", label: "Terminal", box: `codex mcp add OpenPolsia --url "${urlFor("codex")}"\ncodex mcp login OpenPolsia` },
     ask: { prompt: "Put this folder live as my company's website and give me the preview link.", reply: "Preview is up at quietdesk.openpolsia.app. Two pages had a broken link; fixed and redeployed. Ready to go live.", tools: ["deployApp", "testApp", "promoteApp"] },
     steps: `<ol>
-        <li>Run <code>codex mcp add</code> from step 1.</li>
-        <li>Run <code>codex mcp login OpenPolsia</code>. ${signIn}</li>
+        <li>Run <code>codex mcp add</code> from step 1. Codex sees that the server has a sign-in and opens it in your browser. ${signIn}</li>
+        <li>No browser window? Run <code>codex mcp login OpenPolsia</code>. On a machine without a browser, add <code>--no-browser</code>: open the link it prints, sign in, and paste the address you end up on back into the terminal.</li>
+        <li>Check it: <code>codex mcp list</code> shows every server, and <code>/mcp</code> inside Codex shows the active ones.</li>
       </ol>`,
-    more: `<p>Or in <code>~/.codex/config.toml</code>. The Codex CLI, the IDE extension and the ChatGPT desktop app share this file; in the extension and the app, choose <strong>Authenticate</strong>.</p>
+    more: `<p><strong>In the IDE extension</strong>: the gear menu → <strong>MCP servers → Add server</strong>. A name, <strong>Streamable HTTP</strong>, the URL from step 1. Save, <strong>Restart extension</strong>, then <strong>Authenticate</strong>.</p>
+      <p><strong>In the ChatGPT desktop app</strong>: <strong>Settings → MCP servers → Add server</strong>, the same fields. Save, <strong>Restart</strong>, then <strong>Authenticate</strong>.</p>
+      <p><strong>Or in the file</strong> that all three share:</p>
       ${copyBox("~/.codex/config.toml", "[mcp_servers.OpenPolsia]\nurl = \"" + urlFor("codex") + "\"")}`,
     works: [
       ["Tools", "Every tool. Codex deploys from your folder, reads the logs and tests the app", "yes"],
@@ -588,8 +591,10 @@ export const CLIENTS: ClientGuide[] = [
     ],
     usesSub: "Codex works in your repo; ask it to ship, sell and set up email from the same session.",
     faq: [
-      ["Do the CLI and the IDE extension need separate setup?", "No. They share <code>~/.codex/config.toml</code> with the ChatGPT desktop app; sign in once per app with <strong>Authenticate</strong>."],
-      ["How do I sign in from the CLI?", "<code>codex mcp login OpenPolsia</code> opens the browser. Sign in with Google and allow the connection."],
+      ["How do I add any other MCP server to Codex?", 'A remote server: <code>codex mcp add my-server --url https://example.com/mcp</code>. A local one: the command that starts it, after two dashes, such as <code>codex mcp add context7 -- npx -y @upstash/context7-mcp</code>. Does the server want a key? Put it in an environment variable and add <code>--bearer-token-env-var MY_KEY</code> (remote) or <code>--env MY_KEY=...</code> (local, before the dashes). All options: <a href="https://learn.chatgpt.com/docs/extend/mcp?surface=cli" target="_blank" rel="noopener">OpenAI\'s own guide</a>.'],
+      ["Where does Codex keep its MCP servers?", "In <code>~/.codex/config.toml</code>, one <code>[mcp_servers.name]</code> table per server. The CLI, the IDE extension and the ChatGPT desktop app share that file, so you add a server once. For one project only: <code>.codex/config.toml</code> in that project, which Codex reads when you trust the project."],
+      ["The server doesn't show up or won't connect. What now?", "Run <code>codex mcp list</code>: is it there, and enabled? Not signed in: <code>codex mcp login</code> and its name. In the extension or the desktop app, restart after adding it, then <strong>Authenticate</strong>. A local server that starts slowly gets 10 seconds; set <code>startup_timeout_sec</code> higher in its table."],
+      ["How do I remove a server, or turn it off?", "<code>codex mcp remove</code> and its name. To keep it but turn it off, set <code>enabled = false</code> in its table in <code>config.toml</code>."],
       ["Are the views there?", "No views in Codex: the overview and approvals come as text with the same content."]
     ]
   },
