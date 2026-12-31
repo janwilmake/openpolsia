@@ -28,7 +28,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/janwilmake/openpolsia.git",
+    "url": "git+https://github.com/firmkit-ai/firmkit.git",
     "directory": "packages/firmkit-move"
   },
   "license": "MIT",
@@ -38,5 +38,5 @@
   "devDependencies": {
     "miniflare": "^5.20261207.0"
   },
-  "homepage": "https://github.com/janwilmake/openpolsia/tree/main/packages/firmkit-move#readme"
+  "homepage": "https://github.com/firmkit-ai/firmkit/tree/main/packages/firmkit-move#readme"
 }

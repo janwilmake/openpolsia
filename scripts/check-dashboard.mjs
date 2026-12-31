@@ -1270,7 +1270,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       cofMain.includes("Shares, by agreement.") &&
       cofMain.includes('href="/call"') &&
       cofMain.includes('href="https://x.com/janwilmake"') &&
-      cofMain.includes('href="https://github.com/janwilmake/openpolsia"') &&
+      cofMain.includes('href="https://github.com/firmkit-ai/firmkit"') &&
       cofMain.includes('href="/blog/we-built-cloudflare-on-top-of-cloudflare"') &&
       !/@|mailto:/.test(cofMain) &&
       !/\bhours?\b/i.test(cofMain)

@@ -370,7 +370,7 @@ await test("landing: one promise, the AIs, the website field (then the interview
   assert.equal(photo.status, 200);
   assert.equal(photo.headers.get("content-type"), "image/webp");
   assert.ok((await photo.arrayBuffer()).byteLength < 20_000);
-  assert.doesNotMatch(withoutSeoTags(fk).replaceAll("github.com/janwilmake/openpolsia", ""), /open ?polsia/i);
+  assert.doesNotMatch(withoutSeoTags(fk), /open ?polsia/i);
   // Its canonical on openpolsia.com, like every host's (site-seo.ts)
   assert.ok(fk.includes('<link rel="canonical" href="https://openpolsia.com/" />') && fk.includes('<meta property="og:url" content="https://openpolsia.com/" />'));
 });
@@ -1281,7 +1281,7 @@ await test("landing: an address per language with canonical and hreflang; the ro
   const html = await nl.text();
   assert.ok(html.includes(`>${LANGS.nl.landing.start}<svg`) && html.includes('canonical" href="https://openpolsia.com/nl"'));
   for (const l of LANG_CODES) assert.ok(html.includes(`hreflang="${langTag(l)}" href="${ORIGIN}${landingPath(l)}" />`), `firmkit.ai > ${l}`);
-  assert.doesNotMatch(withoutSeoTags(html).replaceAll("github.com/janwilmake/openpolsia", ""), /open ?polsia/i);
+  assert.doesNotMatch(withoutSeoTags(html), /open ?polsia/i);
   const bot = await new Browser("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", ORIGIN, "nl").get("/");
   assert.equal(bot.status, 200);
   assert.ok((await bot.text()).includes('<html lang="en">'));

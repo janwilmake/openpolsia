@@ -14,7 +14,7 @@
 // (sitemapXml, robotsTxt) on SEO_HOME (site-seo.ts); founders' apps have
 // their own (app-seo.ts).
 
-import { BRANDS, brandOfHost, brandText } from "../brand";
+import { REPO_URL, brandOfHost, brandText } from "../brand";
 import { LANG_CODES, landingPath } from "../strings";
 import { CAPABILITIES, NETWORK_STATUS, type Capability } from "./capabilities";
 import { CLIENTS, USES, type ClientGuide, type Support } from "./clients";
@@ -121,7 +121,7 @@ function useCards(list: { id: keyof typeof USES; prompt: string }[]): string {
     .join("")}</div>`;
 }
 
-const SHARED_FAQ: [string, string][] = [["Is OpenPolsia open source?", 'Yes: AGPL-3.0, <a href="https://github.com/janwilmake/openpolsia">on GitHub</a>.']];
+const SHARED_FAQ: [string, string][] = [["Is OpenPolsia open source?", `Yes: AGPL-3.0, <a href="${REPO_URL}">on GitHub</a>.`]];
 
 const trademark = (name: string, maker: string, formerly?: string) =>
   `${name} is a product of ${formerly ? `${maker}, formerly ${formerly}` : maker.replace(/\.$/, "")}. Named here only to say OpenPolsia works with it; OpenPolsia is not affiliated with or endorsed by ${maker.replace(/\.$/, "")}.`;
@@ -518,7 +518,7 @@ ${claudeTeams ? `- Claude Team or Enterprise: let your colleagues into your comp
 - Compared with Polsia, NanoCorp, Foundable, Cofounder, Lovable and Base44: ${SEO_HOME}/alternatives
 - Security: ${SEO_HOME}/security
 - Moving from Cloudflare: ${SEO_HOME}/cloudflare
-- Source: ${BRANDS.openpolsia.repo}
+- Source: ${REPO_URL}
 `;
 }
 

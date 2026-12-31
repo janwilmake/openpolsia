@@ -26,7 +26,7 @@ The order that works: on Firmkit, `deployApp` the worker's code first (with its 
    Without npm (a version that isn't published yet): the kit is one file without imports. Copy it into the worker and import it from there:
 
    ```sh
-   curl -fsSL https://raw.githubusercontent.com/janwilmake/openpolsia/main/packages/firmkit-move/index.js -o src/firmkit-move.js
+   curl -fsSL https://raw.githubusercontent.com/firmkit-ai/firmkit/main/packages/firmkit-move/index.js -o src/firmkit-move.js
    # or from a local checkout: cp <openpolsia>/packages/firmkit-move/index.js src/firmkit-move.js
    ```
 

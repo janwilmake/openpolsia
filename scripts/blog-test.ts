@@ -247,7 +247,7 @@ await test("every diagram renders alone, with unique ids", () => {
 
 await test("every link to the repo in a post points to a file or folder that exists", () => {
   for (const p of POSTS) {
-    for (const m of p.body.matchAll(/https:\/\/github\.com\/janwilmake\/openpolsia\/(?:blob|tree)\/main\/([^)"#\s]+)/g)) {
+    for (const m of p.body.matchAll(/https:\/\/github\.com\/firmkit-ai\/firmkit\/(?:blob|tree)\/main\/([^)"#\s]+)/g)) {
       assert.ok(existsSync(join(ROOT, m[1])), `${p.slug}: ${m[1]}`);
     }
   }
