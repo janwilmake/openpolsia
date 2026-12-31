@@ -885,7 +885,7 @@ export const CLIENTS: ClientGuide[] = [
         <li>OpenPolsia is now in the list, with an <strong>Authenticate</strong> button. Click it. ${signIn}</li>
       </ol>`,
     more: `<p><strong>In the terminal</strong>, with the Cline CLI:</p>
-      ${copyBox("Terminal", "cline mcp add OpenPolsia " + urlFor("cline") + " --transport http --yes")}
+      ${copyBox("Terminal", "cline mcp add OpenPolsia \"" + urlFor("cline") + "\" --transport http --yes")}
       <p>Then run <code>cline mcp</code>, choose <strong>Authorize OAuth</strong> and pick OpenPolsia: your browser opens.</p>
       <p><strong>In Cline Desktop</strong>: <strong>Customize → MCP → Add MCP Server</strong>, type <strong>Remote</strong>, the same URL. Then <strong>Connect</strong> to sign in.</p>
       <p><strong>Or in the file</strong> that all three share:</p>
@@ -1391,7 +1391,7 @@ export const CLIENTS: ClientGuide[] = [
       </ol>`,
     more: `<p><strong>The recipe</strong>: <a href="https://poke.com/r/JrxyMR-AX-t">Start a Business</a> adds OpenPolsia and walks you through your first company. Poke first warns that it hasn't verified the recipe.</p>
       <p><strong>From a terminal</strong>:</p>
-      ${copyBox("Terminal", "npx poke@latest mcp add " + urlFor("poke") + " -n OpenPolsia")}
+      ${copyBox("Terminal", "npx poke@latest mcp add \"" + urlFor("poke") + "\" -n OpenPolsia")}
       <p class="note">Other ways to use it on your phone: <a href="/phone">your phone</a>.</p>`,
     works: [
       ["Tools", "Every tool, by text", "yes"],

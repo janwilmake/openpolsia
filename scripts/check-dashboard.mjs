@@ -1239,6 +1239,9 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     cl.includes("<title>Cline MCP: how to add a remote MCP server | OpenPolsia</title>") &&
       ["Add Remote Server", "cline mcp add OpenPolsia", "~/.cline/data/settings/cline_mcp_settings.json", "@modelcontextprotocol/server-filesystem", "won't connect. What now?", "15 January 2027", "https://docs.cline.bot/mcp/mcp-overview", "https://docs.cline.bot/joining-replit"].every((x) => cl.includes(x))
   );
+  // An address with "?ref=" outside quotes stops in zsh, the Mac's default shell: "no matches found"
+  const bare = Object.entries(m.GUIDE_PAGES).filter(([, h]) => /mcp add [^"<\n]*https:\/\/[^\s"<]*\?ref=/.test(h.replace(/&quot;/g, '"')));
+  check("every page's mcp add command has its address in quotes", bare.length === 0, bare.map(([p]) => p).join(", "));
   // Email on an own domain asks for more than a card (paywall.ts mail_domain): the guides say so
   for (const p of ["/email", "/can-claude-build-a-website", "/can-chatgpt-build-a-website", "/can-grok-build-a-website"])
     check(`${p}: email on your domain names the top-up or auto-recharge`, !/\(with a saved card\)|Yes, with a saved card;/.test(m.GUIDE_PAGES[p]) && m.GUIDE_PAGES[p].includes("with a saved card and auto-recharge or a monthly top-up"));

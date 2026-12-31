@@ -499,6 +499,7 @@ td a{color:var(--forest)}
 .faq details[open] summary:after{content:"−"}
 .faq details p{color:var(--muted);padding-bottom:16px;font-size:15.5px}
 .faq a{color:var(--forest)}
+.faq code{overflow-wrap:anywhere}
 /* client cards */
 .clients{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px;margin-top:28px}
 .cl{display:flex;align-items:center;gap:12px;padding:14px;border-radius:16px;background:var(--card);border:1px solid var(--rule);text-decoration:none;transition:border-color .15s ease,transform .15s ease}
