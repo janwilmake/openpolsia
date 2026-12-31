@@ -871,7 +871,7 @@ export const CLIENTS: ClientGuide[] = [
     description: "Add a remote MCP server to Cline: Customize, MCP, Add Remote Server, or cline mcp add in the terminal. Step by step, with OpenPolsia as the example.",
     h1: "Add OpenPolsia to Cline as a remote MCP server",
     bullets: ["A short form, or one command", "VS Code, the CLI and the desktop app share it", "Hosting, your own domain, email and Stripe"],
-    hint: "Free to start. New Cline accounts are closed: you need your own model provider or a local model.",
+    hint: "Free to start. New to Cline? Its accounts are closed, so you need your own model provider or a local model.",
     hero: { ask: "Deploy this app as my company's website and test it.", slug: "notecraft", domain: "notecraft.io" },
     line: "Customize → MCP → Add Remote Server, or cline mcp add.",
     connects: "Add Remote Server, or cline mcp add",
@@ -894,7 +894,7 @@ export const CLIENTS: ClientGuide[] = [
     works: [
       ["Tools", "Every tool, in the VS Code extension, the CLI and the desktop app", "yes"],
       ["Sign-in", "OAuth: Authenticate in VS Code, cline mcp → Authorize OAuth in the CLI, Connect in the desktop app", "yes"],
-      ["Your model", "New Cline accounts are closed. Cline credits and ClinePass you already have stop on 15 January 2027. Then, or if you are new, you need your own model provider or a local model", "part"],
+      ["Your model", "Your own model provider or a local model. Cline credits and ClinePass you already have work until 15 January 2027; new Cline accounts are closed", "part"],
       ["Views (MCP Apps)", "Not in Cline: the overview and approvals come as text", "no"],
       ["Enterprise", "An admin can block remote servers that people add themselves; then the admin has to add OpenPolsia for everyone", "part"]
     ],
