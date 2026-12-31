@@ -39,7 +39,7 @@ await test("template.md's own script gets the files of this version, as they are
   assert.deepEqual(pins.map((p) => p.name).sort(), Object.keys(S).filter((n) => /^template-/.test(n)).sort(), "every template file has its numbers");
   for (const { name, sha } of pins) assert.equal(sha, sum(S[name]), `${name} changed: commit it, then its number and that commit in template.md`);
   // The commit it names has exactly these files. (CI has one commit only: get that one too; without a network it can't be seen)
-  const commit = command.match(/openpolsia\/([0-9a-f]{40})\/skills\/edit-video\/\$1\.md"/)![1];
+  const commit = command.match(/firmkit-ai\/firmkit\/([0-9a-f]{40})\/skills\/edit-video\/\$1\.md"/)![1];
   const git = (...a: string[]) => spawnSync("git", a, { cwd: join(import.meta.dirname, ".."), maxBuffer: 1e7 });
   if (git("cat-file", "-e", `${commit}^{commit}`).status !== 0) git("fetch", "--no-tags", "--depth", "1", "origin", commit);
   if (git("cat-file", "-e", `${commit}^{commit}`).status !== 0) console.log(`(commit ${commit} can't be had here: whether it has these files isn't checked)`);

@@ -440,7 +440,7 @@ await test("importAppData durable-object: without exportUrl the steps (the kit's
   try {
     const setup = (await t.c.apps.importAppData({ ...base, exportUrl: undefined })) as any;
     assert.equal(setup.class, "Room");
-    assert.match(setup.setup[0], /^In the old worker's repo: npm i firmkit-move \(or without npm: curl -fsSL https:\/\/raw\.githubusercontent\.com\/janwilmake\/openpolsia\/main\/packages\/firmkit-move\/index\.js -o src\/firmkit-move\.js.*\)\. Wire it in its entry file: import \{ withFirmkitMove, firmkitObject \} from "firmkit-move"; export default withFirmkitMove\(/);
+    assert.match(setup.setup[0], /^In the old worker's repo: npm i firmkit-move \(or without npm: curl -fsSL https:\/\/raw\.githubusercontent\.com\/firmkit-ai\/firmkit\/main\/packages\/firmkit-move\/index\.js -o src\/firmkit-move\.js.*\)\. Wire it in its entry file: import \{ withFirmkitMove, firmkitObject \} from "firmkit-move"; export default withFirmkitMove\(/);
     assert.match(setup.setup[0], /firmkitObject\(this\.ctx, this\.env, request\) first in the fetch of class Room/);
     assert.ok(setup.setup.some((s: string) => /FIRMKIT_FREEZE/.test(s) && /onlyChanged/.test(s)));
     assert.match(setup.secrets, /uploadSecretLink \{"names"/);

@@ -6,7 +6,7 @@ Firmkit runs other people's Cloudflare Workers inside one Cloudflare Worker. Eac
 
 On 8 December we moved 25 of my own hostnames onto it, one at a time, with a request every few seconds. **23 didn't drop a single request.** Once it's running, a sandboxed app is within about 1 ms of a plain Worker. [Starting it](#the-first-visit-was-slow) is the hard part.
 
-How it works, what broke, and the numbers. [All open source](https://github.com/janwilmake/openpolsia).
+How it works, what broke, and the numbers. [All open source](https://github.com/firmkit-ai/firmkit).
 
 ## Isn't this just a wrapper?
 
@@ -51,7 +51,7 @@ Version one sent every request through the company's one Durable Object. It was 
 | 10–60 s | waits at most 0.25 s for the check (1.5 s for an app with a database), then used anyway |
 | older, or none | waits up to 10 s; only then a 503 |
 
-A deploy, rollback or new secret reaches every visitor in about 2 seconds. Usage, logs and CPU time go back in batches after the response ([app-edge.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/app-edge.ts)).
+A deploy, rollback or new secret reaches every visitor in about 2 seconds. Usage, logs and CPU time go back in batches after the response ([app-edge.ts](https://github.com/firmkit-ai/firmkit/blob/main/src/capabilities/hosting/app-edge.ts)).
 
 **Apps with a database run as Durable Objects.** Each object of an app (`App "main"`, `Room "room-42"`) is an **AppHost** of ours, holding one facet: the app's own class.
 
@@ -70,7 +70,7 @@ if (this.startedFrom !== null && this.startedFrom !== spec.loaderId) {
 this.startedFrom = spec.loaderId;
 return facets.get("obj", () => ({ class: worker.getDurableObjectClass(spec.cls) }));
 ```
-Source: [src/capabilities/hosting/app-host.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/app-host.ts)
+Source: [src/capabilities/hosting/app-host.ts](https://github.com/firmkit-ai/firmkit/blob/main/src/capabilities/hosting/app-host.ts)
 
 `loaderId` covers the code, the plan, the runtime and the secrets, so a deploy or a new secret restarts the facet. Only our code can reach an AppHost, and each one refuses requests for any other company.
 
@@ -78,7 +78,7 @@ One database handles **1,100–1,200 requests a second**. Overload shows up as w
 
 ### What facets taught us
 
-Memory, `blockConcurrencyWhile`, KV next to SQL, RPC and hibernating WebSockets all work ([facet-check](https://github.com/janwilmake/openpolsia/blob/main/prototypes/facet-check/RESULTS.md)). Three things surprised us:
+Memory, `blockConcurrencyWhile`, KV next to SQL, RPC and hibernating WebSockets all work ([facet-check](https://github.com/firmkit-ai/firmkit/blob/main/prototypes/facet-check/RESULTS.md)). Three things surprised us:
 
 **1. Facets can't set alarms.** So the AppHost sets its own alarm and calls the app's `alarm(info)` with the retry count:
 
@@ -88,7 +88,7 @@ __put(s, "setAlarm", (time) => alarm("set", time));
 __put(s, "getAlarm", () => alarm("get"));
 __put(s, "deleteAlarm", () => alarm("delete"));
 ```
-Source: [src/capabilities/hosting/app-runtime.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/app-runtime.ts)
+Source: [src/capabilities/hosting/app-runtime.ts](https://github.com/firmkit-ai/firmkit/blob/main/src/capabilities/hosting/app-runtime.ts)
 
 **2. A facet's subrequest budget lasts its whole life.** Its 1,001st outgoing call throws `Too many subrequests by single Worker invocation`, counted across any number of requests. A busy queue stalled about every 900 batches. Now a spent facet restarts once it's idle, unless it holds WebSockets.
 
@@ -98,14 +98,14 @@ Source: [src/capabilities/hosting/app-runtime.ts](https://github.com/janwilmake/
 
 A Worker repo deploys as it is, with its crons, queues, KV and D1. Each of those turned out to be a Durable Object with a table and an alarm.
 
-- **App database:** one object per database, in its own [AppHost](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/app-host.ts).
-- **[KV](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/app-runtime.ts):** one object per namespace, a row per key, in under 300 lines.
+- **App database:** one object per database, in its own [AppHost](https://github.com/firmkit-ai/firmkit/blob/main/src/capabilities/hosting/app-host.ts).
+- **[KV](https://github.com/firmkit-ai/firmkit/blob/main/src/capabilities/hosting/app-runtime.ts):** one object per namespace, a row per key, in under 300 lines.
 - **How KV works inside:** `list({prefix})` is a key-range scan, expiry is a column, and values over 1 MB span rows, since a row holds 2 MB. With one copy, reads see writes at once, but every read travels to that object.
 - **Queues:** one object per queue, about 600 lines with shards. The alarm writes a lease before it runs the app's `queue()`, so a restart counts as a failed attempt, not a lost message. Retries, delays, dead letters and 4 days of retention all work.
-- **[Crons](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/app-crons.ts):** the company's alarm hands each due run to a [runner object](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/app-cron-runner.ts). A run gets up to 15 minutes, with up to 3 overlapping and 1,000 crons per company. Missed runs don't pile up.
+- **[Crons](https://github.com/firmkit-ai/firmkit/blob/main/src/capabilities/hosting/app-crons.ts):** the company's alarm hands each due run to a [runner object](https://github.com/firmkit-ai/firmkit/blob/main/src/capabilities/hosting/app-cron-runner.ts). A run gets up to 15 minutes, with up to 3 overlapping and 1,000 crons per company. Missed runs don't pile up.
 - **Facet alarms:** forwarded by the AppHost, and queue alarms too.
-- **[D1](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/app-runtime.ts):** D1's API on one object's SQLite per binding.
-- **How we test D1:** a [workerd test](https://github.com/janwilmake/openpolsia/blob/main/scripts/d1-workerd-test.ts) runs 52 steps on our D1 and on Miniflare's real D1 and needs the same results, types, `changes`, `last_row_id` and errors. A real D1 imported through the move kit [comes back row for row](https://github.com/janwilmake/openpolsia/blob/main/scripts/app-d1-test.ts). There are no read replicas [yet](https://github.com/janwilmake/openpolsia/blob/main/research/d1-replicas.md).
+- **[D1](https://github.com/firmkit-ai/firmkit/blob/main/src/capabilities/hosting/app-runtime.ts):** D1's API on one object's SQLite per binding.
+- **How we test D1:** a [workerd test](https://github.com/firmkit-ai/firmkit/blob/main/scripts/d1-workerd-test.ts) runs 52 steps on our D1 and on Miniflare's real D1 and needs the same results, types, `changes`, `last_row_id` and errors. A real D1 imported through the move kit [comes back row for row](https://github.com/firmkit-ai/firmkit/blob/main/scripts/app-d1-test.ts). There are no read replicas [yet](https://github.com/firmkit-ai/firmkit/blob/main/research/d1-replicas.md).
 - **The company:** one object holds its apps, documents, email, tasks, trash, usage and analytics, and builds the edge record. The mail quota is one `UPDATE … WHERE n < limit`, so two sends can't both take the last place.
 
 R2 files, named Durable Objects, vars and secrets complete the set. Limits follow Cloudflare's wherever Cloudflare has one.
@@ -124,7 +124,7 @@ We load-tested in production, for $0.79 of usage. One queue object delivers one 
 
 Cloudflare Queues handles about 5,000 msg/s per queue, so our queues shard themselves:
 
-A shard that falls behind tells shard 0. Shard 0 then doubles the width, at most every 10 s, up to 8 (or `max_concurrency`, at most 32), and halves it after 3 quiet minutes ([queues.md](https://github.com/janwilmake/openpolsia/blob/main/research/queues.md), [benchmark](https://github.com/janwilmake/openpolsia/tree/main/prototypes/queue-bench)).
+A shard that falls behind tells shard 0. Shard 0 then doubles the width, at most every 10 s, up to 8 (or `max_concurrency`, at most 32), and halves it after 3 quiet minutes ([queues.md](https://github.com/firmkit-ai/firmkit/blob/main/research/queues.md), [benchmark](https://github.com/firmkit-ai/firmkit/tree/main/prototypes/queue-bench)).
 
 ### What an object can't be
 
@@ -137,13 +137,13 @@ A Durable Object is a tiny single-threaded server with strongly consistent SQLit
 
 Data that spans companies (accounts, wallets, Stripe, domains) lives in one D1 database. It's the one thing every company shares, and [it showed](#reliability-what-we-claim-and-what-we-don-t).
 
-**Caches need help too.** A dynamically loaded Worker gets no Cache API, so we hand each sandbox its own `caches`, with the company and app in every key ([app-cache.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/app-cache.ts)).
+**Caches need help too.** A dynamically loaded Worker gets no Cache API, so we hand each sandbox its own `caches`, with the company and app in every key ([app-cache.ts](https://github.com/firmkit-ai/firmkit/blob/main/src/capabilities/hosting/app-cache.ts)).
 
 ## Frozen runtimes
 
 Our wrapper runs inside every sandbox, where a change could break an app nobody watches. So, like `compatibility_date`, each app version runs on the **runtime it was deployed with**.
 
-Each runtime is a frozen file, and a check enforces it. We're at `r46.js`; most apps still run on `r44.js`. Once every app had moved to r44, we dropped the older ones. **A platform deploy changes nothing in a running app's own code.** Its KV namespaces and D1 databases run only our code, and may go on to a later runtime with the same classes ([runtimes/](https://github.com/janwilmake/openpolsia/tree/main/src/capabilities/hosting/runtimes)).
+Each runtime is a frozen file, and a check enforces it. We're at `r46.js`; most apps still run on `r44.js`. Once every app had moved to r44, we dropped the older ones. **A platform deploy changes nothing in a running app's own code.** Its KV namespaces and D1 databases run only our code, and may go on to a later runtime with the same classes ([runtimes/](https://github.com/firmkit-ai/firmkit/tree/main/src/capabilities/hosting/runtimes)).
 
 ## How fast it is
 
@@ -157,7 +157,7 @@ The baseline is a plain Worker returning 11 bytes, measured from a laptop about 
 - **About 1 ms** over a plain Worker at the median, across about 132,000 sandboxed requests with no errors.
 - **Warm database request:** about 20 ms on the server, the trip to where the object lives.
 
-The raw numbers are in [RESULTS.md](https://github.com/janwilmake/openpolsia/blob/main/prototypes/app-runtime/RESULTS.md).
+The raw numbers are in [RESULTS.md](https://github.com/firmkit-ai/firmkit/blob/main/prototypes/app-runtime/RESULTS.md).
 
 ## The first visit was slow
 
@@ -201,10 +201,10 @@ It's a small test, with nine starts at the largest size, but all nine were slow.
 
 We bill at Cloudflare's list price plus 10%, so we count usage outside the app's reach.
 
-- **CPU:** a [tail Worker](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/app-tail.ts) gets each invocation's real `cpuTime`. A CPU loop measured 895 ms, and a 1.5 s wait measured 0 ([tail-check](https://github.com/janwilmake/openpolsia/blob/main/prototypes/tail-check/RESULTS.md)).
+- **CPU:** a [tail Worker](https://github.com/firmkit-ai/firmkit/blob/main/src/capabilities/hosting/app-tail.ts) gets each invocation's real `cpuTime`. A CPU loop measured 895 ms, and a 1.5 s wait measured 0 ([tail-check](https://github.com/firmkit-ai/firmkit/blob/main/prototypes/tail-check/RESULTS.md)).
 - **Object requests and busy time:** counted by the AppHost.
-- **Rows and size:** reported from inside the sandbox, so we also check them [daily against Cloudflare's analytics](https://github.com/janwilmake/openpolsia/blob/main/src/platform/usage-reconcile.ts).
-- **Storage:** billed per MB-day, at $0.20 per GB-month for SQLite and $0.015 for R2 ([usage.ts](https://github.com/janwilmake/openpolsia/blob/main/src/platform/usage.ts)).
+- **Rows and size:** reported from inside the sandbox, so we also check them [daily against Cloudflare's analytics](https://github.com/firmkit-ai/firmkit/blob/main/src/platform/usage-reconcile.ts).
+- **Storage:** billed per MB-day, at $0.20 per GB-month for SQLite and $0.015 for R2 ([usage.ts](https://github.com/firmkit-ai/firmkit/blob/main/src/platform/usage.ts)).
 
 Cloudflare's analytics had two gaps. An edge request counts as **two** invocations, the sandbox's labelled `__unknown__`. Storage comes per namespace about every 1.5 hours. So we count both ourselves.
 
@@ -223,7 +223,7 @@ Cloudflare provides the network and the storage. We try not to be the weak link.
 
 **What broke.** On 11 December one company's large file copy, plus sums over every file once a minute, overloaded the D1 database that all companies share. Visitors of unrelated sites got errors. Now totals are kept instead of summed, one company's writes are paced, and a short database error is survived.
 
-**The sneakiest bug.** We load an app's code once and share that load with everyone who asks meanwhile. When the visitor who started it leaves, Cloudflare ends their request, and the load never finishes: no error, no `finally`. Every later visitor on that server got a 503. A shared load now gets a `waitUntil`, and the next visitor can take it over ([one-at-a-time.ts](https://github.com/janwilmake/openpolsia/blob/main/src/platform/one-at-a-time.ts)).
+**The sneakiest bug.** We load an app's code once and share that load with everyone who asks meanwhile. When the visitor who started it leaves, Cloudflare ends their request, and the load never finishes: no error, no `finally`. Every later visitor on that server got a 503. A shared load now gets a `waitUntil`, and the next visitor can take it over ([one-at-a-time.ts](https://github.com/firmkit-ai/firmkit/blob/main/src/platform/one-at-a-time.ts)).
 
 Not claimed yet:
 
@@ -237,16 +237,16 @@ Own domains are Cloudflare for SaaS, plus a lot of care.
 
 **One zone serves everyone.** Each founder's hostname is a custom hostname on our zone. A CNAME to us is enough for Cloudflare to issue the certificate, and one `*/*` route brings every request to our Worker:
 
-Hostnames live in D1, because we need them before we know the company. Each app gets a live domain and a preview that's never indexed. Its `firmkit.cloud` address then redirects to the live one ([domains.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/domains/domains.ts)).
+Hostnames live in D1, because we need them before we know the company. Each app gets a live domain and a preview that's never indexed. Its `firmkit.cloud` address then redirects to the live one ([domains.ts](https://github.com/firmkit-ai/firmkit/blob/main/src/capabilities/domains/domains.ts)).
 
 - **Nobody inherits a hostname:** one another company used before needs a fresh TXT token first.
 - **Several hostnames per app,** with or without `www`. One is the main address, and page visits end up there.
-- **Live DNS diagnosis:** we read DNS over HTTPS and give the steps in 12 providers' own field names, like GoDaddy's "Value (Points to)" ([domain-guide.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/domains/domain-guide.ts)). DNS answers are untrusted: we escape them and never follow them.
-- **Connect with Cloudflare:** one OAuth sign-in adds the records. Nothing is replaced silently, and the token is revoked within 10 minutes ([domain-cloudflare.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/domains/domain-cloudflare.ts)).
-- **Zero-downtime moves:** the certificate comes first, through a delegated `_acme-challenge` CNAME, then one `PUT` changes the record ([domain-move.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/domains/domain-move.ts)).
-- **`*` for the AI:** point `*.example.com` at us, and the AI adds subdomains itself, each its own custom hostname, because wildcard hostnames are Enterprise-only ([domain-wildcard.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/domains/domain-wildcard.ts)).
-- **[Firmkit DNS](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/domains/domain-dns-move.ts):** we copy the public records into a new zone and hand back two nameservers. The zone turning active proves ownership.
-- **[Buying](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/domains/domain-sales.ts):** Cloudflare Registrar registers it in the founder's name, at Cloudflare's price plus 10%.
+- **Live DNS diagnosis:** we read DNS over HTTPS and give the steps in 12 providers' own field names, like GoDaddy's "Value (Points to)" ([domain-guide.ts](https://github.com/firmkit-ai/firmkit/blob/main/src/capabilities/domains/domain-guide.ts)). DNS answers are untrusted: we escape them and never follow them.
+- **Connect with Cloudflare:** one OAuth sign-in adds the records. Nothing is replaced silently, and the token is revoked within 10 minutes ([domain-cloudflare.ts](https://github.com/firmkit-ai/firmkit/blob/main/src/capabilities/domains/domain-cloudflare.ts)).
+- **Zero-downtime moves:** the certificate comes first, through a delegated `_acme-challenge` CNAME, then one `PUT` changes the record ([domain-move.ts](https://github.com/firmkit-ai/firmkit/blob/main/src/capabilities/domains/domain-move.ts)).
+- **`*` for the AI:** point `*.example.com` at us, and the AI adds subdomains itself, each its own custom hostname, because wildcard hostnames are Enterprise-only ([domain-wildcard.ts](https://github.com/firmkit-ai/firmkit/blob/main/src/capabilities/domains/domain-wildcard.ts)).
+- **[Firmkit DNS](https://github.com/firmkit-ai/firmkit/blob/main/src/capabilities/domains/domain-dns-move.ts):** we copy the public records into a new zone and hand back two nameservers. The zone turning active proves ownership.
+- **[Buying](https://github.com/firmkit-ai/firmkit/blob/main/src/capabilities/domains/domain-sales.ts):** Cloudflare Registrar registers it in the founder's name, at Cloudflare's price plus 10%.
 
 ## Moving my own Workers: `firmkit-move`
 
@@ -261,12 +261,12 @@ export default withFirmkitMove(app); // app: the worker's default export as befo
 // and in each Durable Object class whose data moves, first in its fetch:
 const moved = await firmkitObject(this.ctx, this.env, request); if (moved) return moved;
 ```
-Source: [packages/firmkit-move](https://github.com/janwilmake/openpolsia/tree/main/packages/firmkit-move)
+Source: [packages/firmkit-move](https://github.com/firmkit-ai/firmkit/tree/main/packages/firmkit-move)
 
 - **`/__firmkit/export`:** each object exports its own data, page by page, and we compare counts. Then writes freeze (`POST`, `PUT`, `PATCH`, `DELETE` get a 503), and a second pass copies only the changed objects.
 - **`/__firmkit/secrets`:** secrets go server to server, never through a chat or a log.
 
-Without a token (one company, one host, at most 7 days), both routes answer 404. Exports are treated as untrusted input ([move-kit.ts](https://github.com/janwilmake/openpolsia/blob/main/src/capabilities/hosting/move-kit.ts)). The first run found an object that nothing reaches by name, and moved it by id. Large R2 and KV data moves as server-side jobs ([PR #376](https://github.com/janwilmake/openpolsia/pull/376)).
+Without a token (one company, one host, at most 7 days), both routes answer 404. Exports are treated as untrusted input ([move-kit.ts](https://github.com/firmkit-ai/firmkit/blob/main/src/capabilities/hosting/move-kit.ts)). The first run found an object that nothing reaches by name, and moved it by id. Large R2 and KV data moves as server-side jobs ([PR #376](https://github.com/firmkit-ai/firmkit/pull/376)).
 
 ## The switch, and the 522 gap
 

@@ -54,6 +54,12 @@
 
 export type BrandId = "openpolsia" | "firmkit";
 
+/** The source code on GitHub, one repo for both brands. Its address until the
+ *  move is still in the published terms and privacy versions: it redirects
+ *  here as long as nobody makes a repo at that address again. */
+export const REPO = "firmkit-ai/firmkit";
+export const REPO_URL = `https://github.com/${REPO}`;
+
 export interface Brand {
   id: BrandId;
   /** The product's name in text */
@@ -70,8 +76,6 @@ export interface Brand {
   mailDomain: string;
   /** Where companies' websites and apps are: <slug>.<appsDomain> */
   appsDomain: string;
-  /** The source code (linked in the site's footer) */
-  repo: string;
   /** The brand's GitHub organization and X account */
   github: string;
   x: string | null;
@@ -85,7 +89,6 @@ export const BRANDS: Record<BrandId, Brand> = {
     formerSiteDomains: [],
     mailDomain: "openpolsia.com",
     appsDomain: "openpolsia.app",
-    repo: "https://github.com/janwilmake/openpolsia",
     github: "https://github.com/janwilmake",
     x: null
   },
@@ -96,7 +99,6 @@ export const BRANDS: Record<BrandId, Brand> = {
     formerSiteDomains: ["firmkit.cc"],
     mailDomain: "firmkit.ai",
     appsDomain: "firmkit.cloud",
-    repo: "https://github.com/janwilmake/openpolsia",
     github: "https://github.com/firmkit-ai",
     x: "https://x.com/firmkit_ai"
   }

@@ -122,7 +122,7 @@ await test("/security on both brands: every section, the sub-processors, the con
     for (const id of ["data", "encryption", "backups", "access", "your-data", "audit", "money", "source", "report", "subprocessors"]) assert.ok(html.includes(`id="${id}"`), `${host}: #${id}`);
     for (const p of ["Cloudflare", "Stripe", "Resend", "Google", "Twilio", "Anthropic, OpenAI", "Stripe Identity", "Microsoft Advertising"]) assert.ok(html.includes(p), `${host}: ${p}`);
     for (const c of SECURITY_CONTACTS) assert.ok(html.includes(`href="${c}"`), `${host}: ${c}`);
-    assert.ok(html.includes('href="https://github.com/janwilmake/openpolsia"') && html.includes("AGPL-3.0"));
+    assert.ok(html.includes('href="https://github.com/firmkit-ai/firmkit"') && html.includes("AGPL-3.0"));
     assert.ok(html.includes('href="/status"') && html.includes('href="/dpa"') && html.includes('href="/.well-known/security.txt"'));
     if (host === "firmkit.ai") assert.ok(/Firmkit/.test(html) && !/Open ?Polsia/.test(html), "Firmkit's brand");
   }
@@ -287,7 +287,7 @@ await test("/status while the platform's D1 is read-only (DB_READ_ONLY = \"1\", 
 
 await test("footers: the landing page (both brands) and the dashboard link Security, Status, Privacy, Terms and Source", async () => {
   // The site's one footer (site-chrome.ts)
-  const links = ['<a href="/security">Security</a>', '<a href="/status">Status</a>', '<a href="/privacy">Privacy</a>', '<a href="/terms">Terms</a>', '<a href="https://github.com/janwilmake/openpolsia">AGPL-3.0 on GitHub</a>'];
+  const links = ['<a href="/security">Security</a>', '<a href="/status">Status</a>', '<a href="/privacy">Privacy</a>', '<a href="/terms">Terms</a>', '<a href="https://github.com/firmkit-ai/firmkit">AGPL-3.0 on GitHub</a>'];
   for (const host of SITES) {
     const html = await (await call(`https://${host}/`)).text();
     const footer = html.slice(html.indexOf('<footer class="sf">'), html.indexOf("</footer>"));

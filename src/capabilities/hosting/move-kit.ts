@@ -63,13 +63,14 @@
 // refused (moveKitVersionError). scripts/do-import-test.ts runs the
 // package against the real import, so a change here that the package
 // doesn't follow fails CI.
+import { REPO } from "../../platform/brand";
 
 /** How the old worker gets the kit, and its wiring (importAppData's steps) */
 export const MOVE_KIT_INSTALL = "npm i firmkit-move";
 /** The same kit from the repo, without npm (a version not published yet):
  *  one file without imports, copied into the worker */
-export const MOVE_KIT_FILE = "https://raw.githubusercontent.com/janwilmake/openpolsia/main/packages/firmkit-move/index.js";
-export const MOVE_KIT_COPY = `without npm: curl -fsSL ${MOVE_KIT_FILE} -o src/firmkit-move.js, or copy packages/firmkit-move/index.js of an openpolsia checkout there; then import from "./firmkit-move.js"`;
+export const MOVE_KIT_FILE = `https://raw.githubusercontent.com/${REPO}/main/packages/firmkit-move/index.js`;
+export const MOVE_KIT_COPY = `without npm: curl -fsSL ${MOVE_KIT_FILE} -o src/firmkit-move.js, or copy packages/firmkit-move/index.js of a checkout of that repo there; then import from "./firmkit-move.js"`;
 /** The kit's minor version with the R2 and KV routes */
 export const MOVE_KIT_STORE_MINOR = 2;
 /** The kit's minor version with the D1 route */

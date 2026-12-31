@@ -22,7 +22,7 @@ Each `<label>.openpolsia.app`, `<label>.firmkit.cloud` and `<label>.firmkit.dev`
 
 **Body** (the repo's template asks for these points; check its current checkboxes when filing):
 
-> **Organization:** Firmkit (also OpenPolsia, the same product under its first name) is an open-source platform (AGPL-3.0, https://github.com/janwilmake/openpolsia) where founders start and run small companies with their own AI assistant. Each company gets websites and apps that its AI builds and deploys.
+> **Organization:** Firmkit (also OpenPolsia, the same product under its first name) is an open-source platform (AGPL-3.0, https://github.com/firmkit-ai/firmkit) where founders start and run small companies with their own AI assistant. Each company gets websites and apps that its AI builds and deploys.
 >
 > **Why the PSL:** every name under these domains belongs to a different company, which deploys its own code:
 > - `acme.openpolsia.app` and `acme.firmkit.cloud`: the website of the company "acme" (two brands of the same platform);
