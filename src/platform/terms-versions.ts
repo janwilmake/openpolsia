@@ -69,6 +69,8 @@ import terms20270201iHTML from "../../public/terms-2027-02-01-i.html";
 import privacy20270201iHTML from "../../public/privacy-2027-02-01-i.html";
 import terms20270201jHTML from "../../public/terms-2027-02-01-j.html";
 import privacy20270201jHTML from "../../public/privacy-2027-02-01-j.html";
+import terms20270201kHTML from "../../public/terms-2027-02-01-k.html";
+import privacy20270201kHTML from "../../public/privacy-2027-02-01-k.html";
 import { AUTO_CONNECT_TERMS } from "./auto-connect-terms";
 import { ORDER_TERMS } from "./order-terms";
 import { PHONE_AI_TERMS } from "./phone-ai-terms";
@@ -88,6 +90,12 @@ export type LegalPage = "terms" | "privacy";
  *  (research/notice-mailer.md has the steps). */
 export const PREFILL_PLACEHOLDER = "2027-01-31T00:00:00Z";
 export const PREFILL_TERMS = { id: "2027-02-01-h", effectiveAt: "2026-12-28T10:51:00Z" };
+
+/** The version with "Open call" on the privacy page (RSVPs for Jan's weekly
+ *  open call, the Firmkit company's app "opencall"). Its date is right for a
+ *  release on 31 Dec 2026 (UTC); later: that day, also in the two files' "in
+ *  force from" line. Before anyone gets the page's link (research/notice-mailer.md). */
+export const OPEN_CALL_TERMS = { id: "2027-02-01-k", effectiveAt: "2026-12-31T12:00:00Z" };
 
 /** Versions written before they take effect (research/notice-mailer.md):
  *  readable at /terms/<id> and /privacy/<id> from now on, and served as
@@ -163,7 +171,12 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   // left a team. Its date: auto-connect-terms.ts, the day of /dpa and
   // /security too. An email or not: Jan decides (research/notice-mailer.md).
   { ...AUTO_CONNECT_TERMS, terms: terms20270201jHTML, privacy: privacy20270201jHTML },
-  // 2027-02-01-j and the use of X: paid from the wallet, was free. Worse for
+  // 2027-02-01-j (published 30 Dec 2026) and what we keep of who RSVPs for
+  // Jan's open call (privacy section 2 only; the terms differ in their line
+  // under the title and their privacy link). No notice: only who fills in that
+  // form.
+  { ...OPEN_CALL_TERMS, terms: terms20270201kHTML, privacy: privacy20270201kHTML },
+  // 2027-02-01-k and the use of X: paid from the wallet, was free. Worse for
   // users, so by our rule a notice at least 30 days before; Jan decided on 28
   // Dec 2026 to let it start without an email, because only his own X accounts
   // are connected. Another user connects X before then: look again
