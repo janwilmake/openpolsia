@@ -30,8 +30,11 @@ import { postApprovalView, postPartHTML, postRuleApprovalPageHTML, postSeenOf } 
 import { xStatsDue } from "../src/capabilities/social/social-posts";
 import { mailTools } from "../src/mcp/tools/mail";
 import { cardView } from "../src/mcp/mcp-apps";
-import { X_FREE_LINK_POSTS, X_FREE_LINK_POSTS_PLATFORM, X_INBOX_MONTH_FULL, X_INBOX_MONTH_MICROS, X_INBOX_NO_MONEY, bookDmReads, bookPostReads, chargeXReads, postKey, xInboxRoom, xPaid, xReadRefusal } from "../src/capabilities/social/x-costs";
-import { X_ALT_MICROS, X_ANSWER_MICROS, X_CHARGED, X_DM_MICROS, X_DM_READ_MICROS, X_FROM_LABEL, X_LINK_POST_MICROS, X_POST_MICROS, X_POST_READ_MICROS, X_PROFILE_READ_MICROS, xAnswerCostLine, xCardCost, xCharged, xCostLine, xLinkIn, xPartCost, xPrice } from "../src/capabilities/social/x-price";
+import { PRUNE_AFTER_DAYS } from "../src/capabilities/social/social-retention";
+import { xNames, type XName } from "../src/capabilities/social/x-known";
+import { pruneInboxMessages, storeInboxMessages } from "../src/capabilities/social/inbox";
+import { X_FREE_LINK_POSTS, X_FREE_LINK_POSTS_PLATFORM, X_INBOX_MONTH_FULL, X_INBOX_MONTH_MICROS, X_INBOX_NO_MONEY, X_INBOX_NO_NAMES, bookDmReads, bookPostReads, chargeXReads, postKey, xInboxRoom, xPaid, xReadRefusal } from "../src/capabilities/social/x-costs";
+import { X_ALT_MICROS, X_ANSWER_MICROS, X_CHARGED, X_DM_MICROS, X_DM_READ_MICROS, X_FROM_LABEL, X_LINK_POST_MICROS, X_NAME_READ_MICROS, X_POST_MICROS, X_POST_READ_MICROS, X_PROFILE_READ_MICROS, xAnswerCostLine, xCardCost, xCharged, xCostLine, xLinkIn, xPartCost, xPrice } from "../src/capabilities/social/x-price";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -108,6 +111,8 @@ const fresh = (micros = 20_000_000) => {
   if (micros) fund(micros);
   tweets.length = 0;
   reads.length = 0;
+  nameReads.length = 0;
+  usersAnswer = null;
   answers = [];
   shorten = true;
 };
@@ -117,6 +122,11 @@ const cap = (kind: string) => Number((main.prepare(`SELECT SUM(n) AS n FROM dail
 
 const tweets: any[] = [];
 const reads: string[] = [];
+/** The people asked by id, per request, and X's answer when it isn't the usual one */
+const nameReads: string[][] = [];
+/** Who wrote the posts read by id */
+let postAuthor = "77";
+let usersAnswer: (() => Response) | null = null;
 let answers: (() => Response)[] = [];
 /** X makes a t.co link of what looks like one */
 let shorten = true;
@@ -132,7 +142,13 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   if (url.pathname.startsWith("/2/tweets")) {
     reads.push(url.href);
     const id = url.pathname.split("/")[3];
-    return Response.json({ data: { id, text: id === "300" ? "hi @acme what do you think" : "their post", author_id: "77" }, includes: { users: [{ id: "77", username: "bob" }] } });
+    return Response.json({ data: { id, text: id === "300" ? "hi @acme what do you think" : "their post", author_id: postAuthor } });
+  }
+  if (url.pathname === "/2/users") {
+    const ids = url.searchParams.get("ids")!.split(",");
+    nameReads.push(ids);
+    // (99: a suspended account, which X answers with an error next to the others)
+    return usersAnswer?.() ?? Response.json({ data: ids.filter((id) => id !== "99").map((id) => ({ id, username: id === "77" ? "bob" : `user${id}`, name: `Person ${id}` })) });
   }
   return new Response("not mocked: " + url.href, { status: 599 });
 }) as typeof fetch;
@@ -143,8 +159,8 @@ for (const [i, c] of ["c1", "c2", "c3"].entries())
 
 await test("X's price + 10%, to the micro-dollar: a post, one with a link, an answer, a DM, alt text, the reads", () => {
   assert.deepEqual(
-    [X_POST_MICROS, X_LINK_POST_MICROS, X_ANSWER_MICROS, X_DM_MICROS, X_ALT_MICROS, X_POST_READ_MICROS, X_DM_READ_MICROS, X_PROFILE_READ_MICROS],
-    [16_500, 220_000, 11_000, 16_500, 5_500, 5_500, 11_000, 1_100]
+    [X_POST_MICROS, X_LINK_POST_MICROS, X_ANSWER_MICROS, X_DM_MICROS, X_ALT_MICROS, X_POST_READ_MICROS, X_DM_READ_MICROS, X_PROFILE_READ_MICROS, X_NAME_READ_MICROS],
+    [16_500, 220_000, 11_000, 16_500, 5_500, 5_500, 11_000, 1_100, 11_000]
   );
   assert.deepEqual([16_500, 220_000, 11_000, 236_500, 1_000_000, 0].map(xPrice), ["$0.0165", "$0.22", "$0.011", "$0.2365", "$1.00", "$0.00"]);
 });
@@ -241,11 +257,11 @@ await test("one row per post X took: a post, a link, a quote, an answer, a threa
   fresh();
   await decide(card({ text: "Look", quote: "200" }));
   assert.equal(tweets.length, 1);
-  assert.equal(spent(), 220_000 + 5_500, "the quote's link, and the post read");
+  assert.equal(spent(), 220_000 + 5_500 + 11_000, "the quote's link, the post read, and who wrote it");
   fresh();
   await decide(card({ text: "Thanks https://acme.com", replyTo: "300" }));
   assert.equal(tweets.length, 1);
-  assert.equal(spent(), 11_000 + 5_500);
+  assert.equal(spent(), 11_000 + 5_500, "the same person: their name is on the card before");
   fresh();
   await decide(card({ text: "One", thread: ["Two https://acme.com", "Three"], firstComment: "Four" }));
   assert.equal(tweets.length, 4);
@@ -460,7 +476,7 @@ await test("the inbox's reads: only from credit that is there, the size it can p
   for (;;) {
     room = await xInboxRoom(env, "c1", X_DM_READ_MICROS, [20, 10, 5, 1]);
     if (!room.size) break;
-    await bookDmReads(env, "c1", "1", Array.from({ length: room.size }, (_, i) => String(read + i)), X_DM_READ_MICROS);
+    await bookDmReads(env, "c1", "1", Array.from({ length: room.size }, (_, i) => String(read + i)));
     read += room.size;
     await room.done(room.size * X_DM_READ_MICROS);
   }
@@ -478,8 +494,15 @@ await test("the inbox's reads: only from credit that is there, the size it can p
 
 // ---------- The review of 26 December 2026 ----------
 
-/** X's mentions of the account: these ids, newest first, as X pages them */
+/** X's mentions of the account: these ids, newest first, as X pages them; who wrote each */
 let waiting: number[] = [];
+let writer: (id: number) => string = () => "77";
+/** What the company knows of people on X: bob here, so these tests are about the mentions; its own store in those about names */
+const BOB: XName = { id: "77", handle: "bob", name: "Bob", at: "2027-02-01T00:00:00.000Z" };
+/** Mentions that waited, by id (days) */
+let daysOld: Record<number, number> = {};
+let namesKnown: (company: string, ids: string[], bought?: { names: XName[]; accountKey: string }) => XName[] = () => [BOB];
+env.COMPANY_DO = { idFromName: (id: string) => id, get: (id: string) => ({ socialXNames: async (ids: string[], bought?: any) => namesKnown(id, ids, bought) }) };
 const mentionReads: string[] = [];
 const plainFetch = globalThis.fetch;
 globalThis.fetch = (async (input: any, init: any = {}) => {
@@ -491,8 +514,7 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   const from = Number(q.get("pagination_token") || 0);
   const got = all.slice(from, from + Number(q.get("max_results")));
   return Response.json({
-    data: got.map((i) => ({ id: String(i), text: "@acme hi", author_id: "77", created_at: iso() })),
-    includes: { users: [{ id: "77", username: "bob" }] },
+    data: got.map((i) => ({ id: String(i), text: "@acme hi", author_id: writer(i), created_at: new Date(Date.now() - (daysOld[i] || 0) * DAY).toISOString() })),
     meta: { result_count: got.length, ...(got.length ? { newest_id: String(got[0]), oldest_id: String(got.at(-1)) } : {}), ...(all.length > from + got.length ? { next_token: String(from + got.length) } : {}) }
   });
 }) as typeof fetch;
@@ -691,8 +713,8 @@ await test("one X account in two companies: X bills a read once a day, so it is 
   assert.equal((await inbox("100", "c1")).ids.length, 3);
   assert.equal((await inbox("100", "c2")).ids.length, 3);
   assert.equal(await bookPostReads(env, "c2", "1", ["101"], "a post's numbers"), 0);
-  await bookDmReads(env, "c1", "1", ["7"], X_DM_READ_MICROS);
-  await bookDmReads(env, "c2", "1", ["7"], X_DM_READ_MICROS);
+  await bookDmReads(env, "c1", "1", ["7"]);
+  await bookDmReads(env, "c2", "1", ["7"]);
   assert.equal(spent(), 3 * X_POST_READ_MICROS + X_DM_READ_MICROS);
   assert.deepEqual([cap("x_inbox:c1"), cap("x_inbox:c2")], [3 * X_POST_READ_MICROS, 0]);
 });
@@ -707,7 +729,7 @@ await test("it starts without an email, Jan's decision while only his own X acco
   }
 });
 
-await test("X bills what an expansion adds: only these are asked, each for a name the founder sees; a new one is a cost to decide on", () => {
+await test("X bills what an expansion adds: none is asked; a new one is a cost to decide on", () => {
   /** Every "expansions" in code (whole comment lines apart), with what it asks: a property, a set() or part of a URL */
   const asks = (code: string) => [...code.replace(/^\s*(\/\/|\/?\*).*$/gm, "").matchAll(/\bexpansions\b(?:\]?["'`]?\s*(?:[:=,]|%3D)\s*["'`]?([\w.,]+))?/gi)].map((m) => m[1] ?? "?");
   assert.deepEqual(
@@ -716,7 +738,274 @@ await test("X bills what an expansion adds: only these are asked, each for a nam
   );
   const src = join(ROOT, "src");
   const asked = (readdirSync(src, { recursive: true }) as string[]).filter((f) => /\.(ts|js|mjs)$/.test(f)).sort().flatMap((f) => asks(readFileSync(join(src, f), "utf8")).map((a) => `${f}: ${a}`));
-  assert.deepEqual(asked, ["inbox-x-dm.ts: participant_ids", "inbox-x.ts: author_id", "x-parent.ts: author_id"].map((a) => `capabilities/social/${a}`));
+  assert.deepEqual(asked, []);
+});
+
+// ---------- Who wrote it (Jan, 30 December 2026: the founder pays X's names) ----------
+
+/** The inbox with the company's own store: what it polled is kept, as inbox.ts pollOne does */
+const stored = async (cursor: string | null, c = "c1") => {
+  const got = (await xInbox.poll!(env, (await founderAccount(DB, c, "x"))!, cursor)) as any;
+  storeInboxMessages(companies[c].sql, got.messages);
+  return { cursor: got.cursor as string | null, who: Object.fromEntries(got.messages.map((m: any) => [m.externalId, m.authorHandle ?? null])), messages: got.messages as any[] };
+};
+const forget = () => {
+  for (const c of ["c1", "c2"]) {
+    storeInboxMessages(companies[c].sql, []);
+    companies[c].sql.exec("DELETE FROM social_message");
+    companies[c].sql.exec("DELETE FROM card");
+    xNames(companies[c].sql, ["1"]);
+    companies[c].sql.exec("DELETE FROM social_x_name");
+  }
+};
+const nameRows = () => rows().filter((r) => String(r.ref).startsWith("x_name:"));
+/** With the companies' real stores, on the first charged day; all back as it was after */
+const named = (name: string, fn: () => Promise<unknown>) =>
+  test(name, async () => {
+    const was = namesKnown;
+    namesKnown = (c, ids, bought) => xNames(companies[c].sql, ids, bought);
+    forget();
+    fresh();
+    try {
+      await fn();
+    } finally {
+      [namesKnown, writer, daysOld] = [was, () => "77", {}];
+      forget();
+      goto(START + 9 * 3600_000);
+    }
+  });
+
+await named("names in the inbox: X's $0.010 + 10% once per new person, asked in one request; the next message of the same person asks and pays nothing, on another day too, until 29 days on", async () => {
+  waiting = [101, 102, 103];
+  writer = (id) => (id === 103 ? "78" : "77");
+  const a = await stored("100");
+  assert.deepEqual(a.who, { 101: "bob", 102: "bob", 103: "user78" });
+  assert.equal(a.messages[0].authorName, "Person 77");
+  assert.equal(a.messages[0].url, "https://x.com/bob/status/101");
+  assert.deepEqual(nameReads, [["78", "77"]]);
+  assert.equal(spent(), 3 * X_POST_READ_MICROS + 2 * 11_000);
+  assert.deepEqual(nameRows()[0], { company_id: "c1", kind: "x_reads", amount_micros: -11_000, ref: "x_name:1:78:2027-02-01", note: "X posts and reads: the name of who wrote a message or post, 2027-02-01" });
+  assert.equal(cap("x_inbox:c1"), spent(), "within the inbox's $3 a month");
+  // The same day, and every few days: known, also when only a newer message has it
+  waiting.push(104);
+  let at = (await stored(a.cursor)).cursor;
+  for (const [day, id] of [[10, 105], [20, 106]]) {
+    goto(START + 9 * 3600_000 + day * DAY);
+    waiting.push(id);
+    const p = await stored(at);
+    assert.deepEqual(p.who, { [id]: "bob" });
+    at = p.cursor;
+  }
+  assert.equal(nameReads.length, 1);
+  assert.equal(nameRows().length, 2);
+  // We keep a name at most 30 days from when X gave it: read again, once
+  goto(START + 9 * 3600_000 + 30 * DAY);
+  waiting.push(107);
+  at = (await stored(at)).cursor;
+  waiting.push(108);
+  assert.deepEqual((await stored(at)).who, { 108: "bob" });
+  assert.equal(nameReads.length, 2);
+  assert.equal(nameRows().length, 3);
+});
+
+await named("a wallet that can pay the mentions but not the names: every mention comes, without a name, the note says why, nothing below zero; credit for some: the newest", async () => {
+  fresh(5 * X_POST_READ_MICROS);
+  waiting = range(101, 105);
+  const a = await stored("100");
+  assert.deepEqual(a.who, { 101: null, 102: null, 103: null, 104: null, 105: null });
+  assert.equal(a.messages[0].body, "@acme hi");
+  assert.equal(a.messages[0].url, "https://x.com/i/status/101");
+  assert.equal(a.cursor, "105", "read, not waiting for credit");
+  assert.equal(nameReads.length, 0, "X isn't asked");
+  assert.equal(spent(), 5 * X_POST_READ_MICROS);
+  assert.equal(inboxNote(), X_INBOX_NO_NAMES);
+  assert.ok(X_INBOX_NO_NAMES.length <= 300);
+  // Credit for one name of two
+  forget();
+  fresh(2 * X_POST_READ_MICROS + 16_500);
+  writer = (id) => String(id);
+  waiting = [201, 202];
+  const b = await stored("200");
+  assert.deepEqual(nameReads, [["202"]]);
+  assert.deepEqual(b.who, { 201: null, 202: "user202" });
+  // After a top-up the next message has its name, and the note is gone
+  fund(1_000_000);
+  waiting.push(203);
+  assert.deepEqual((await stored(b.cursor)).who, { 203: "user203" });
+  assert.equal(inboxNote(), "");
+});
+
+await named("no name for the wallet that is empty: reading stops as before, X isn't asked for anything; the month's $3 used up: the mentions read still come, without the name", async () => {
+  fresh(0);
+  waiting = [101];
+  assert.deepEqual((await stored("100")).who, {});
+  assert.equal(nameReads.length, 0);
+  assert.equal(inboxNote(), X_INBOX_NO_MONEY);
+  fresh();
+  main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES ('2027-02-31', 'x_inbox:c1', ?)`).run(X_INBOX_MONTH_MICROS - 20 * X_POST_READ_MICROS);
+  waiting = range(101, 120);
+  const a = await stored("100");
+  assert.equal(a.messages.length, 20);
+  // 20 posts fill the month
+  assert.equal(nameReads.length, 0);
+  assert.ok(Object.values(a.who).every((h) => h === null));
+  assert.equal(cap("x_inbox:c1"), X_INBOX_MONTH_MICROS);
+});
+
+await named("messages too old to keep (after a long stop): not stored, so no name is bought for them; those we keep get theirs", async () => {
+  waiting = range(101, 106);
+  writer = (id) => String(id);
+  daysOld = { 101: 30, 102: 30, 103: 29.1, 104: 30, 105: 30, 106: 28 };
+  const a = await stored("100");
+  assert.equal(a.cursor, "106");
+  assert.deepEqual(nameReads, [["106"]]);
+  assert.deepEqual(nameRows().map((r) => r.ref), ["x_name:1:106:2027-02-01"]);
+  assert.equal(([...companies.c1.sql.exec("SELECT COUNT(*) AS n FROM social_message")][0] as any).n, 1);
+});
+
+await named("a name bought is known for 29 days, also when its message goes sooner (it was old, or the inbox was full): not paid again on day 2 or 28; on day 29 it is", async () => {
+  waiting = [101];
+  daysOld = { 101: 28 };
+  let at = (await stored("100")).cursor;
+  const paid: [number, number, number][] = [[2, 102, 1], [28.9, 103, 1], [29.1, 104, 2]];
+  for (const [day, id, times] of paid) {
+    goto(START + 9 * 3600_000 + day * DAY);
+    pruneInboxMessages(companies.c1.sql);
+    companies.c1.sql.exec("DELETE FROM social_message");
+    waiting.push(id);
+    const p = await stored(at);
+    assert.deepEqual(p.who, { [id]: "bob" }, `day ${day}`);
+    assert.deepEqual([nameReads.length, nameRows().length], [times, times], `day ${day}`);
+    at = p.cursor;
+  }
+});
+
+await named("our database fails while it is asked what the names may cost, or the company's store while they are kept: the poll goes on, the mentions paid for come", async () => {
+  const DB0 = env.DB;
+  let broken = false;
+  env.DB = new Proxy(DB0, { get: (t: any, k) => (k === "prepare" ? (q: string) => {
+    if (broken && /SELECT user_id FROM "company"/.test(q)) throw new Error("D1_ERROR");
+    return t.prepare(q);
+  } : typeof t[k] === "function" ? t[k].bind(t) : t[k]) });
+  const real = namesKnown;
+  try {
+    // Asking what can be paid
+    namesKnown = (c, ids, bought) => {
+      broken = true;
+      return real(c, ids, bought);
+    };
+    waiting = [101];
+    const a = await stored("100");
+    assert.deepEqual([a.who, a.cursor, nameReads.length, spent()], [{ 101: null }, "101", 0, X_POST_READ_MICROS]);
+    // Keeping them
+    broken = false;
+    forget();
+    fresh();
+    namesKnown = (c, ids, bought) => {
+      if (bought) throw new Error("reset");
+      return real(c, ids);
+    };
+    waiting = [201];
+    assert.deepEqual((await stored("200")).who, { 201: "bob" });
+  } finally {
+    env.DB = DB0;
+  }
+});
+
+await named("a mention stored without a name and read again with it: name, handle and link are filled in, and it is no edit and no news", async () => {
+  usersAnswer = () => new Response("{}", { status: 503 });
+  waiting = [101];
+  assert.deepEqual((await stored("100")).who, { 101: null });
+  usersAnswer = null;
+  const again = (await xInbox.poll!(env, (await founderAccount(DB, "c1", "x"))!, "100")) as any;
+  assert.deepEqual(storeInboxMessages(companies.c1.sql, again.messages), []);
+  const m = [...companies.c1.sql.exec("SELECT author_name, author_handle, url, edited_at FROM social_message")][0] as any;
+  assert.deepEqual({ ...m }, { author_name: "Person 77", author_handle: "bob", url: "https://x.com/bob/status/101", edited_at: null });
+  // Other words are an edit, as before
+  assert.deepEqual(storeInboxMessages(companies.c1.sql, [{ ...again.messages[0], body: "@acme hello" }]).map((x) => x.edited), [true]);
+});
+
+await named("X fails, refuses or doesn't answer the names, or doesn't show someone: the messages come, those names aren't paid nor held from the month", async () => {
+  const fails: (() => Response)[] = [429, 500, 503, 403].map((s) => () => new Response("{}", { status: s }));
+  fails.push(() => { throw new TypeError("network"); }, () => Response.json({ errors: [{ title: "Forbidden" }] }));
+  for (const [i, bad] of fails.entries()) {
+    fresh();
+    usersAnswer = bad;
+    waiting = [101 + i];
+    const a = await stored(String(100 + i));
+    assert.deepEqual(a.who, { [101 + i]: null });
+    assert.equal(nameReads.length, 1);
+    assert.equal(nameRows().length, 0);
+    assert.equal(cap("x_inbox:c1"), X_POST_READ_MICROS);
+    assert.equal(inboxNote(), "", "not for the money");
+  }
+  fresh();
+  waiting = [201, 202];
+  writer = (id) => (id === 201 ? "99" : "78");
+  assert.deepEqual((await stored("200")).who, { 201: null, 202: "user78" });
+  assert.deepEqual(nameRows().map((r) => r.ref), ["x_name:1:78:2027-02-01"], "only who X named");
+});
+
+await named("the same name asked twice at once, by two companies with the account, or again after the inbox didn't keep it: paid once a day, as X counts", async () => {
+  await saveAccount(env, "c2", "x", { grantId: "", connectedBy: "u1", profile: { id: "1", handle: "acme" }, tokens: { access: "xat", refresh: "xrt", expiresAt: START + 900 * DAY, scopes: "tweet.read tweet.write users.read offline.access media.write" } } as any);
+  waiting = [101];
+  await Promise.all([inbox("100"), inbox("100"), inbox("100", "c2")]);
+  await inbox("100");
+  assert.equal(nameRows().length, 1);
+  assert.equal(spent(), X_POST_READ_MICROS + 11_000);
+  assert.equal(cap("x_inbox:c1") + cap("x_inbox:c2"), spent());
+});
+
+await named("the company's store doesn't answer: nobody is asked, so nobody known is paid for twice; the messages come", async () => {
+  let tries = 0;
+  namesKnown = () => {
+    tries++;
+    throw new Error("reset");
+  };
+  waiting = [101];
+  assert.deepEqual((await inbox("100")).ids, [101]);
+  assert.deepEqual([tries, nameReads.length, spent()], [2, 0, X_POST_READ_MICROS]);
+});
+
+await named("the post a card quotes or answers: a new person's name is paid once, for later cards and the inbox too; the account's own costs none; no credit for it: the card without the name; a refused answer never pays it", async () => {
+  const parent = (id: string, key = "quote") => JSON.parse(row(id).payload)._parents[key];
+  const a = card({ quote: "200" });
+  await decide(a);
+  assert.deepEqual([parent(a).by, parent(a).url], ["@bob", "https://x.com/bob/status/200"]);
+  assert.equal(nameRows().length, 1);
+  goto(START + 3 * DAY);
+  const b = card({ quote: "201" });
+  await decide(b);
+  assert.equal(parent(b).by, "@bob");
+  waiting = [101];
+  assert.deepEqual((await stored("100")).who, { 101: "bob" });
+  assert.equal(nameReads.length, 1);
+  assert.equal(nameRows().length, 1);
+  // Our own post: the handle we have
+  forget();
+  fresh();
+  postAuthor = "1";
+  const own = card({ quote: "400" });
+  await decide(own);
+  postAuthor = "77";
+  assert.deepEqual([parent(own).by, nameReads.length], ["@acme", 0]);
+  // Credit for the post read, not for the name (the post itself is refused after: no credit)
+  fresh(X_POST_READ_MICROS);
+  const poor = await socialPublisher(env, async () => "c1").parents!({ quote: "200", channels: ["x"] }, () => null, companies.c1.sql) as any;
+  assert.deepEqual([poor.parents.quote.by, poor.parents.quote.url, poor.parents.quote.text], ["", "https://x.com/i/status/200", "their post"]);
+  assert.deepEqual([nameReads.length, spent()], [0, X_POST_READ_MICROS]);
+  fresh();
+  const no = await socialPublisher(env, async () => "c1").parents!({ replyTo: "200", channels: ["x"] }, () => null, companies.c1.sql) as any;
+  assert.match(no.error, /This post is someone else's/);
+  assert.deepEqual([nameReads.length, spent()], [0, X_POST_READ_MICROS]);
+});
+
+await named("before the date names are free, also with an empty wallet", async () => {
+  goto(START - DAY);
+  fresh(0);
+  waiting = [101];
+  assert.deepEqual((await stored("100")).who, { 101: "bob" });
+  assert.deepEqual(rows(), []);
 });
 
 // ---------- The texts ----------
@@ -725,14 +1014,22 @@ await test("every page, skill and notice with X's prices says the code's prices 
   const read = (f: string) => readFileSync(join(ROOT, f), "utf8");
   const notice = read("research/notice-mailer.md").split("## The notice: x-2027-02")[1];
   const files: [string, string, number[]][] = [
-    ["public/docs.html", read("public/docs.html"), [X_POST_MICROS, X_LINK_POST_MICROS, X_ANSWER_MICROS, X_POST_READ_MICROS, X_PROFILE_READ_MICROS, X_DM_READ_MICROS]],
-    ["public/pricing.html", read("public/pricing.html"), [X_POST_MICROS, X_LINK_POST_MICROS]],
-    ["skills/grow/social.md", read("skills/grow/social.md"), [X_POST_MICROS, X_LINK_POST_MICROS, X_ANSWER_MICROS, X_POST_READ_MICROS]],
-    ["the notice", notice, [X_POST_MICROS, X_LINK_POST_MICROS, X_ANSWER_MICROS, X_POST_READ_MICROS, X_DM_READ_MICROS]]
+    ["public/docs.html", read("public/docs.html"), [X_POST_MICROS, X_LINK_POST_MICROS, X_ANSWER_MICROS, X_POST_READ_MICROS, X_PROFILE_READ_MICROS, X_DM_READ_MICROS, X_NAME_READ_MICROS]],
+    ["public/pricing.html", read("public/pricing.html"), [X_POST_MICROS, X_LINK_POST_MICROS, X_POST_READ_MICROS, X_NAME_READ_MICROS]],
+    ["skills/grow/social.md", read("skills/grow/social.md"), [X_POST_MICROS, X_LINK_POST_MICROS, X_ANSWER_MICROS, X_POST_READ_MICROS, X_NAME_READ_MICROS]],
+    ["/mcp/latest's skill", read("src/mcp/unreleased.ts"), [X_POST_MICROS, X_LINK_POST_MICROS, X_ANSWER_MICROS, X_POST_READ_MICROS, X_NAME_READ_MICROS]],
+    ["the notice", notice, [X_POST_MICROS, X_LINK_POST_MICROS, X_ANSWER_MICROS, X_POST_READ_MICROS, X_DM_READ_MICROS, X_NAME_READ_MICROS]]
   ];
   for (const [f, t, prices] of files) {
     assert.ok(t.includes(X_FROM_LABEL), `${f}: ${X_FROM_LABEL}`);
     for (const p of prices) assert.ok(t.includes(xPrice(p)), `${f}: ${xPrice(p)}`);
+  }
+  // The name's price at its own words ($0.011 is also an answer's), and how long one is paid for (PRUNE_AFTER_DAYS)
+  const name = xPrice(X_NAME_READ_MICROS).replace(/[$.]/g, "\\$&");
+  for (const [f, t] of files) {
+    assert.match(t, new RegExp(`(?:name of who wrote (?:it|a mention)[^$]*${name}|${name} for the name of who wrote it)(?!\\d)`), f);
+    if (f !== "public/pricing.html") assert.match(t, new RegExp(`name of who wrote[^\\n]*\\b${PRUNE_AFTER_DAYS} days`), f);
+    assert.doesNotMatch(t, /once per new person/, f);
   }
   for (const [f, t] of [["docs", read("public/docs.html")], ["notice", notice], ["terms", read("public/terms-2027-02-01-e.html").replaceAll("US$", "$")]]) assert.match(t, new RegExp(`at most \\$${X_INBOX_MONTH_MICROS / 1e6} a\\s+month`), f);
   assert.ok(read("public/docs.html").includes(`at most ${X_FREE_LINK_POSTS} posts with a link a day`));

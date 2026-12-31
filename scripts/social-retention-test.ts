@@ -42,6 +42,7 @@ import {
   pruneSocialData,
   sweepSocialForgets
 } from "../src/capabilities/social/social-retention";
+import { learnXNames, xNames } from "../src/capabilities/social/x-known";
 import { disconnectUnipile } from "../src/capabilities/social/unipile";
 import { postRuleOf, ruleChannels, setPostRule } from "../src/capabilities/social/post-rule";
 import { whatsappOff } from "../src/capabilities/phone/whatsapp";
@@ -234,6 +235,74 @@ await test("the daily prune: numbers 29 days old go; an answer card's quotes go 
   sql.exec("DELETE FROM social_message");
   sql.exec("DELETE FROM card");
   sql.exec("DELETE FROM social_post_stats");
+});
+
+await test("a name X gave goes 29 days after X gave it, not after the message or card it was copied to: off messages, answer cards and post cards; the rest of them stays", () => {
+  const sql = cos.c1.sql;
+  const T = Date.now();
+  const given = ago(28, T);
+  learnXNames(sql, [{ id: "77", handle: "kim", name: "Kim", at: given }], "k1");
+  const [known] = xNames(sql, ["77"]);
+  assert.equal(known.at, given);
+  storeInboxMessages(sql, [
+    msg({ network: "x", accountKey: "k1", externalId: "501", kind: "mention", authorId: "77", url: "https://x.com/kim/status/501", meta: { mentioned: true, named: known.at } }),
+    msg({ network: "x", accountKey: "k1", externalId: "502", kind: "dm", authorId: "77", meta: { named: known.at } }),
+    msg({ network: "x", accountKey: "k1", externalId: "503", authorId: "78", authorName: "Ann", authorHandle: "ann", url: "https://x.com/ann/status/503", meta: { named: ago(1, T) } }),
+    msg({ network: "mastodon", accountKey: "k2", externalId: "504", authorName: "Joe", authorHandle: "joe@m.social" })
+  ]);
+  answerCard("c1", "answer", msgs("c1", "external_id = '501'")[0].id);
+  sql.exec("UPDATE card SET payload = json_set(payload, '$._named', ?) WHERE id = 'answer'", given);
+  const post = (id: string, parent: object, created = new Date(T).toISOString()) =>
+    sql.exec("INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES (?, 'post', 'Post', '', ?, 'done', 'mcp', ?)", id, JSON.stringify({ text: "Look", quote: "https://x.com/i/status/9", _parents: { quote: parent } }), created);
+  const quoted = { id: "9", url: "https://x.com/kim/status/9", by: "@kim", text: "their post", author: "77", outside: true };
+  post("p-new", { ...quoted, namedAt: given });
+  post("p-before", quoted, ago(60, T));
+  post("p-own", { id: "8", url: "https://x.com/acme/status/8", by: "@acme", text: "ours", author: "1" }, ago(60, T));
+  const parent = (id: string) => payload("c1", id)._parents.quote;
+  const look = () => msgs("c1").sort((a, b) => (a.external_id < b.external_id ? -1 : 1)).map((m) => [m.author_name, m.author_handle, m.url]);
+
+  // The daily cron before it: nothing of these goes (but the name on a card from before names had a date)
+  pruneSocialData(sql, T + 0.9 * DAY);
+  assert.deepEqual(look()[0], ["Kim", "kim", "https://x.com/kim/status/501"]);
+  assert.deepEqual([parent("p-new").by, parent("p-before").by, parent("p-before").url], ["@kim", "", "https://x.com/i/status/9"]);
+  assert.equal(payload("c1", "answer").to, "@kim");
+  // Past it: under 30 days, also when the cron comes a day later
+  pruneSocialData(sql, T + 1.1 * DAY);
+  assert.deepEqual(look(), [
+    [null, null, "https://x.com/i/status/501"],
+    [null, null, null],
+    ["Ann", "ann", "https://x.com/ann/status/503"],
+    ["Joe", "joe@m.social", null]
+  ]);
+  assert.deepEqual(xNames(sql, ["77"]), []);
+  assert.equal([...sql.exec("SELECT 1 FROM social_x_name")].length, 0);
+  const m = msgs("c1", "external_id = '501'")[0];
+  assert.deepEqual([m.body, m.author_id, m.meta], ["What they wrote", "77", JSON.stringify({ mentioned: true })]);
+  assert.deepEqual([payload("c1", "answer").to, payload("c1", "answer").originalUrl, payload("c1", "answer").original], ["them", "https://x.com/i/status/1", "What they wrote"]);
+  assert.deepEqual(parent("p-new"), { ...quoted, by: "", url: "https://x.com/i/status/9" });
+  assert.equal(parent("p-own").by, "@acme", "the account's own stays");
+  for (const table of ["social_message", "social_x_name"]) assert.ok(![...sql.exec(`SELECT * FROM ${table}`)].some((r) => /kim/i.test(JSON.stringify(r))), table);
+  sql.exec("DELETE FROM social_message");
+  sql.exec("DELETE FROM card");
+});
+
+await test("a disconnect takes the names X gave that account along, also from post cards; another account's stay known; the trash takes all", () => {
+  const sql = cos.c1.sql;
+  const at = ago(1);
+  const setup = () => {
+    learnXNames(sql, [{ id: "77", handle: "kim", name: "Kim", at }], "k1");
+    learnXNames(sql, [{ id: "78", handle: "ann", name: null, at }], "k2");
+    sql.exec("INSERT OR REPLACE INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES ('p', 'post', 'Post', '', ?, 'done', 'mcp', ?)", JSON.stringify({ _parents: { replyTo: { by: "@kim", url: "https://x.com/kim/status/9", outside: true, namedAt: at } } }), at);
+  };
+  setup();
+  forgetInboxAccount(sql, "k1", "x");
+  assert.deepEqual(xNames(sql, ["77", "78"]).map((x) => x.handle), ["ann"]);
+  assert.deepEqual(payload("c1", "p")._parents.replyTo, { by: "", url: "https://x.com/i/status/9", outside: true });
+  setup();
+  forgetAllSocialData(sql);
+  assert.deepEqual(xNames(sql, ["77", "78"]), []);
+  assert.equal(payload("c1", "p")._parents.replyTo.by, "");
+  sql.exec("DELETE FROM card");
 });
 
 await test("the daily cron reaches every company with an inbox, also where nothing new came", async () => {

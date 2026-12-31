@@ -206,7 +206,7 @@ export function mailTools(ctx: ToolContext) {
           const clean = cleanPost(sql, payload);
           if ("error" in clean) return clean;
           const env = ctx.env;
-          const found = await socialPublisher(env, async () => ctx.companyId, (p) => docImage(sql, p), { proposed_by: cardProposer() }).parents!(clean.payload, (id) => parentCard(sql, id));
+          const found = await socialPublisher(env, async () => ctx.companyId, (p) => docImage(sql, p), { proposed_by: cardProposer() }).parents!(clean.payload, (id) => parentCard(sql, id), sql);
           if ("error" in found) return { error: `Not proposed: ${found.error}` };
           parents = found.parents;
         }

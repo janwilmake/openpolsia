@@ -1270,6 +1270,12 @@ export class CompanyDO extends DurableObject<Env> {
     await this.ensureInit();
     return (await late()).storeInboxMessages(this.ctx.storage.sql, msgs as any);
   }
+  /** The people on X whose name this company has, those just bought too (social/x-known.ts) */
+  async socialXNames(ids: string[], bought?: any) {
+    await this.regionGate();
+    await this.ensureInit();
+    return (await late()).xNames(this.ctx.storage.sql, ids, bought);
+  }
   /** key: one account's; "" with network: a whole network's (WhatsApp) */
   async socialInboxForget(key: string, network?: string) {
     await this.regionGate();

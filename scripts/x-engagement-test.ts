@@ -533,7 +533,7 @@ await test("X off (no app keys): not available", async () => {
 // ---------- Money ----------
 
 await test("money: X's price + 10% ($0.0055 the post, $0.0011 a profile), X's pay-per-use list ($0.005 a post; a profile at its lower bound, $0.001, never more than cost + 10%)", () => {
-  assert.deepEqual(X_READ_PRICES, { postUsd: 0.005, profileUsd: 0.001, dmUsd: 0.01 });
+  assert.deepEqual(X_READ_PRICES, { postUsd: 0.005, profileUsd: 0.001, dmUsd: 0.01, nameUsd: 0.01 });
   assert.equal(X_POST_READ_MICROS, 5500);
   assert.equal(X_PROFILE_READ_MICROS, 1100);
   assert.equal(xReadsMicros({ post: 1, likes: 100, reposts: 100 }), 225_500, "the most a call costs: $0.2255");

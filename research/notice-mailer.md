@@ -215,8 +215,9 @@ X charges us for every post and every read. Until now we paid that for you. From
 - A post with a link, or a quote: $0.22
 - A reply to someone who mentions you: $0.011
 - Reading a post's numbers, or a new mention: $0.0055. A new DM: $0.011
+- The name of who wrote it: $0.011, once per person, again after 29 days
 
-You see the price on each post before you approve it. If you let your AI approve its own posts (a posting rule), they go out at these prices without asking you; ask your AI to stop the rule if you don't want that. A post X refuses costs nothing. Reading your new mentions and DMs costs at most $3 a month per company, and stops when your credit is used up. Reading never charges your card by itself.
+You see the price on each post before you approve it. If you let your AI approve its own posts (a posting rule), they go out at these prices without asking you; ask your AI to stop the rule if you don't want that. A post X refuses costs nothing. Reading your new mentions and DMs, with the names, costs at most $3 a month per company, and stops when your credit is used up. Reading never charges your card by itself.
 
 The free $2 a month doesn't cover X, so posting there needs credit in your wallet: https://{{site}}/billing. Other networks stay free to post on. Don't use X? Then nothing changes for you.
 

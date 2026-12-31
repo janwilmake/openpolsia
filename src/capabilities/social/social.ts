@@ -307,7 +307,8 @@ export const X_API = {
   token: "https://api.x.com/2/oauth2/token",
   revoke: "https://api.x.com/2/oauth2/revoke",
   me: "https://api.x.com/2/users/me",
-  tweets: "https://api.x.com/2/tweets"
+  tweets: "https://api.x.com/2/tweets",
+  users: "https://api.x.com/2/users"
 };
 export const BLUESKY = {
   /** Handles to DIDs (any handle, any server) */
@@ -1578,9 +1579,9 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
       const why = own ? await own(check(network, channel, text, payloadFor(net, payload))) : postTooLong(network, text);
       return why || uploaded || !net ? why : videoProblem(network, channel, net, payload);
     },
-    parents: async (payload, cardOf) => {
+    parents: async (payload, cardOf, sql) => {
       const id = await companyId();
-      return id ? xParents(env, id, payload, by, cardOf) : { error: "No company here." };
+      return id ? xParents(env, id, payload, by, cardOf, sql) : { error: "No company here." };
     },
     cantPay: async (parts) => {
       const id = await companyId();
