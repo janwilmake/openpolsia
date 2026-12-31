@@ -23,6 +23,16 @@
 //   response header carries it); none in time: the catalog price for its
 //   inputs (app-ai.ts).
 // The log is kept without prompts or answers (NO_BODIES).
+//
+// A second gateway in the same account, AI_GATEWAY_ZDR_ID (off until that
+// secret is set), has the setting "zdr" on: by Cloudflare's docs it then
+// uses only the makers' endpoints with zero data retention
+// (https://developers.cloudflare.com/ai-gateway/features/unified-billing/#zero-data-retention-zdr).
+// EU companies' calls to models that offer it go only there (app-ai.ts
+// gatewayFor), after its settings were read (app-ai-zdr.ts zdrProblem). A setting of the
+// gateway, not of the call: Cloudflare says that catalog models, which these
+// are, don't read the per-call header. Each entry in either log says which
+// it was (metadata "zdr": "asked" or "no"). research/ai-zdr.md
 
 import { AiError, NEURON_USD, failureText } from "./app-ai";
 
@@ -35,6 +45,8 @@ export interface GatewayConfig {
   gatewayId: string;
   accountId: string;
   token: string;
+  /** The gateway with "zdr" on (AI_GATEWAY_ZDR_ID) */
+  zdr?: true;
 }
 
 export function gatewayConfig(env: { AI_GATEWAY_ID?: string; AI_GATEWAY_ACCOUNT_ID?: string; AI_GATEWAY_TOKEN?: string }): GatewayConfig | undefined {
@@ -55,8 +67,10 @@ export function openGateway(cfg: GatewayConfig, doFetch: typeof fetch, path: "ch
       "content-type": "application/json",
       ...(path === "messages" ? { "anthropic-version": "2023-06-01" } : {}),
       "cf-aig-gateway-id": cfg.gatewayId,
-      "cf-aig-metadata": JSON.stringify(metadata),
-      ...NO_BODIES
+      "cf-aig-metadata": JSON.stringify({ ...metadata, zdr: cfg.zdr ? "asked" : "no" }),
+      ...NO_BODIES,
+      // Asked per call too: ignored for catalog models as documented, and right if that changes
+      ...(cfg.zdr ? { "cf-aig-zdr": "true", "cf-aig-skip-cache": "true" } : {})
     },
     body: JSON.stringify(body),
     ...(signal ? { signal } : {})

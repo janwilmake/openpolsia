@@ -1,6 +1,7 @@
 import { sendConnectWelcomes } from "./platform/connect-welcome";
 import { sendConnectReminders } from "./platform/connect-reminder";
-import { CatalogShrunk, refreshAiCatalog } from "./capabilities/hosting/app-ai-catalog";
+import { CatalogShrunk, refreshAiCatalog } from "./capabilities/hosting/app-ai-catalog-read";
+import { zdrAlerts } from "./capabilities/hosting/app-ai-zdr-alert";
 import { countryOf, recordCountry } from "./platform/founder-country";
 import { dashboardPlace, dashboardStep, founderStepTick, PAID_STEPS, refreshStep, stepLater } from "./platform/founder-step";
 import { measureSetup } from "./platform/setup-measure";
@@ -381,7 +382,7 @@ const worker = {
     }
     if (controller.cron === DAILY_REPORT_CRON) {
       ctx.waitUntil(sendDailyReport(env));
-      // The models apps' env.AI can call, with their prices: Cloudflare's catalog (app-ai-catalog.ts)
+      // The models apps' env.AI can call, with their prices: Cloudflare's catalog (app-ai-catalog-read.ts)
       ctx.waitUntil(
         refreshAiCatalog(env)
           .then((m) => console.log("ai catalog", m.length))
@@ -390,6 +391,8 @@ const worker = {
             if (e instanceof CatalogShrunk) return alertOwner(env, null, e.subject, e.html);
           })
       );
+      // EU companies' zero data retention: its gateway set wrong (a blank secret too), a model nobody classified
+      ctx.waitUntil(zdrAlerts(env).then((all) => Promise.all(all.map((a) => alertOwner(env, a.kind, a.subject, a.html, a.everyMs)))).catch((e) => console.log("ai zdr check failed", String(e).slice(0, 120))));
       // Data read from social networks past its 30 days (social-retention.ts: messages, numbers, quotes in answer cards): also where nothing new came
       ctx.waitUntil(pruneSocialInboxes(env).catch((e) => console.log("social inbox prune failed", String(e).slice(0, 120))));
       // The public pages that changed: their <lastmod>, and IndexNow hears

@@ -7,10 +7,14 @@ export interface Env {
    *  Unified Billing (app-ai-gateway.ts), in another Cloudflare account
    *  reached over its REST API: off unless AI_GATEWAY_ID,
    *  AI_GATEWAY_ACCOUNT_ID and the secret AI_GATEWAY_TOKEN are all set. The
-   *  token: Workers AI Read (the catalog, app-ai-catalog.ts, which needs it
+   *  token: Workers AI Read (the catalog, app-ai-catalog-read.ts, which needs it
    *  for Workers AI's models too) and AI Gateway Read (each call's cost). */
   AI_GATEWAY_ID?: string;
   AI_GATEWAY_ACCOUNT_ID?: string;
+  /** The gateway in that account with "zdr" on, for EU companies' calls to
+   *  models that offer it (app-ai-gateway.ts). A secret, so it goes on and
+   *  off without a release; unset: not in use */
+  AI_GATEWAY_ZDR_ID?: string;
   AI_GATEWAY_TOKEN?: string;
   /** Our Google Cloud API key (secret), restricted to Places API (New) and
    *  PageSpeed Insights: apps' "places" (app-places.ts) and the live home

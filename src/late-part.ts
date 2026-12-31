@@ -106,3 +106,6 @@ export { monthlyCardGone, setMainCard, settleCard } from "./capabilities/payment
 export { aiReady } from "./capabilities/phone/phone-ai";
 // An event booked while its company's payments moved (stripe-connect.ts handleConnectWebhook)
 export { movedMeanwhile } from "./capabilities/payments/stripe-move";
+// env.AI (aiLate, entry.ts): the model catalog read when there is none yet, and an EU company's zero data retention
+export { refreshAiCatalog } from "./capabilities/hosting/app-ai-catalog-read";
+export { zdrFor } from "./capabilities/hosting/app-ai-zdr";

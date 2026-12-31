@@ -14,7 +14,7 @@ Every model in Cloudflare's catalog: its own (@cf/...) and, through its AI Gatew
 - Search (embeddings): @cf/baai/bge-base-en-v1.5 (English), @cf/baai/bge-m3 (many languages).
 - Speech to text: @cf/openai/whisper-large-v3-turbo (cheap), @cf/deepgram/nova-3 (tells speakers apart).
 
-A model's inputs are on its page in Cloudflare's catalog. A model we can't bill is refused with "No price known": take another. Text models stream, call tools (below) and answer out.response. max_tokens: 2,048 by default, at most 4,096 on Cloudflare's own models.
+A model's inputs are on its page in Cloudflare's catalog (other makers don't get user, metadata or store). A model we can't bill is refused with "No price known": take another. Text models stream, call tools (below) and answer out.response. max_tokens: 2,048 by default, at most 4,096 on Cloudflare's own models.
 
 ```js
 export default {

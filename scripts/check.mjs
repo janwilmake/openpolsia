@@ -61,6 +61,8 @@ const TESTS = {
   outreach: ["outreach-test"],
   "app-platform": ["app-platform-test"], // env.AI, env.BROWSER, screenshotPage (mocked Workers AI and Browser Rendering)
   "app-places": ["app-places-test"], // Google for apps (mocked): Places API (New) with the placeholder key (app-places.ts, app-places-api.ts): only its own app, only Places, the SKU from the field mask, the day, the budget's hold at Google's price + 10%, the card, the minute, the key never leaked; PageSpeed Insights after promoteApp (app-pagespeed.ts), once a day, in testApp, promoteApp and getAnalytics
+  "ai-zdr": ["ai-zdr-test"], // EU companies' calls to other makers' models (app-ai-zdr.ts): those that offer zero data retention only through the gateway that has it on, else refused and nothing sent; the others as before; the daily email; the proof script on a played gateway
+  "ai-zdr-proof": ["ai-zdr-proof"], // not a check: does Cloudflare read the gateway's zdr setting; says its cost, and with OP_ZDR_PROOF=go calls it for real (research/ai-zdr.md)
   "app-ai-api": ["app-ai-api-test"], // streaming, tools and the openai, @anthropic-ai/sdk and ai-sdk libraries on apps' AI (app-ai-api.ts): the libraries unchanged, the providers' streams played; metering when a visitor leaves or a stream breaks; the budget's holds
   "app-scripts": ["app-scripts-test"],
   "secret-levels": ["secret-levels-test", "secret-open-link-test"], // secret-open-link-test: links anyone can use once (uploadSecretLink open), who may use a signed-in one, the former site; secrets on the account, the company or one app (secrets.ts): precedence, who the account level reaches, a handover, moveSecret, masking, an app's move, the page's card

@@ -69,7 +69,9 @@ const DATA_IMAGE = /^data:image\/(jpeg|jpg|png|webp|gif);base64,([A-Za-z0-9+/]*=
 const IMAGE_MEDIA = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 
 const CHAT_KEYS = new Set(["messages", "max_tokens", "max_completion_tokens", "temperature", "top_p", "stop", "seed", "frequency_penalty", "presence_penalty", "response_format", "reasoning_effort", "verbosity", "tools", "tool_choice", "parallel_tool_calls", "stream", "stream_options", "n", "cache_control"]);
-const CHAT_DROPPED = new Set(["model", "user", "metadata", "store", "service_tier", "safety_identifier", "prompt_cache_key", "prompt_cache_retention"]);
+/** Fields never sent on: what asks a maker to keep something, says who the
+ *  user is, or changes the price (app-ai.ts drops them for images too) */
+export const CHAT_DROPPED = new Set(["model", "user", "metadata", "store", "service_tier", "safety_identifier", "prompt_cache_key", "prompt_cache_retention"]);
 /** Chat fields sent on as they are */
 const CHAT_PASSED = ["temperature", "top_p", "stop", "seed", "frequency_penalty", "presence_penalty", "response_format", "reasoning_effort", "verbosity", "tool_choice", "parallel_tool_calls"];
 

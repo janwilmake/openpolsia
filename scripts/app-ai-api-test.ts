@@ -18,7 +18,7 @@ import { z } from "zod";
 import { readFileSync } from "node:fs";
 import { NEURON_USD, aiDeps, runAppAi, type AiDeps } from "../src/capabilities/hosting/app-ai";
 import { APP_AI_KEY, aiKeyEnv, handleAppAiApi, isAppAiRequest, resolveModel, tokenNeurons } from "../src/capabilities/hosting/app-ai-api";
-import { parseGateway, parseWorkersAi } from "../src/capabilities/hosting/app-ai-catalog";
+import { parseGateway, parseWorkersAi } from "../src/capabilities/hosting/app-ai-catalog-read";
 import { UsageMeter, checkChat, checkMessages, pumpStream, type WireLimits } from "../src/capabilities/hosting/app-ai-wire";
 import { AI_HOLD_MS, USAGE_PRICES, companySink, usageBuffer } from "../src/platform/usage";
 import { fakeCompany } from "./app-fakes";
@@ -136,6 +136,7 @@ function platform(o: { frontier?: (url: string, body: any, init: RequestInit) =>
       }
     },
     gateway: { gatewayId: "gw", accountId: "acc", token: "gateway-token" },
+    region: async () => null,
     fetch: (async (url: string, init: RequestInit) => {
       if (String(url).includes("/logs/")) return Response.json({ result: { cost: o.gatewayUsd } });
       const body = JSON.parse(String(init.body));
