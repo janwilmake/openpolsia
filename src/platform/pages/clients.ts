@@ -867,33 +867,36 @@ export const CLIENTS: ClientGuide[] = [
     logo: { si: "cline" },
     colors: ["#c9b8ff", "#5b4bb7", "#140f33"],
     ui: UI.cline,
-    title: "OpenPolsia for Cline: remote MCP server setup",
-    description: "Add OpenPolsia to Cline as a remote MCP server (Streamable HTTP): hosting, your own domain, email and Stripe for what Cline builds.",
-    h1: "Give Cline a company to ship to",
-    bullets: ["A remote server: Remote Servers tab or one command", "Streamable HTTP, signed in with OAuth", "Hosting, domain, email and Stripe"],
-    hint: "Free to start. Pick Streamable HTTP as the transport.",
+    title: "Cline MCP: how to add a remote MCP server | OpenPolsia",
+    description: "Add a remote MCP server to Cline: Customize, MCP, Add Remote Server, or cline mcp add in the terminal. Step by step, with OpenPolsia as the example.",
+    h1: "Add OpenPolsia to Cline as a remote MCP server",
+    bullets: ["A short form, or one command", "VS Code, the CLI and the desktop app share it", "Hosting, your own domain, email and Stripe"],
+    hint: "Free to start. New to Cline? Its accounts are closed, so you need your own model provider or a local model.",
     hero: { ask: "Deploy this app as my company's website and test it.", slug: "notecraft", domain: "notecraft.io" },
-    line: "A remote server in the MCP Servers panel, or cline mcp add.",
-    connects: "Remote Servers tab, or cline mcp add",
-    auth: "OAuth (Authorize)",
+    line: "Customize → MCP → Add Remote Server, or cline mcp add.",
+    connects: "Add Remote Server, or cline mcp add",
+    auth: "OAuth sign-in",
     apps: "no",
-    connect: { text: "<strong>MCP Servers</strong> (toolbar) → <strong>Remote Servers</strong>: name, this URL, transport <strong>Streamable HTTP</strong>, <strong>Add Server</strong>.", label: "Server URL", box: urlFor("cline") },
+    connect: { text: "In Cline: <strong>Customize</strong> (the wrench) → <strong>MCP</strong> → <strong>Add Remote Server</strong>, and paste this URL.", label: "Server URL", box: urlFor("cline") },
     ask: { prompt: "Deploy this app as my company's website and test it.", reply: "Deployed a preview and ran the tests; one route returned 404, fixed it. All green now. Promote?", tools: ["deployApp", "testApp", "appLogs"] },
     steps: `<ol>
-        <li>Click the <strong>MCP Servers</strong> icon in Cline's toolbar, then the <strong>Remote Servers</strong> tab.</li>
-        <li>Server Name: OpenPolsia. Server URL: the one in step 1. Transport: <strong>Streamable HTTP</strong>. <strong>Add Server</strong>.</li>
-        <li>Sign in when asked. ${signIn}</li>
+        <li>In VS Code: click <strong>Customize</strong>, the wrench at the top of the Cline panel, then <strong>MCP</strong> → <strong>Add Remote Server</strong>. In versions before 4.0: the <strong>MCP Servers</strong> icon, then <strong>Remote Servers</strong>.</li>
+        <li>Server Name: OpenPolsia. Server URL: the one in step 1. Leave Transport Type on <strong>Streamable HTTP</strong>. <strong>Add Server</strong>.</li>
+        <li>OpenPolsia is now in the list, with an <strong>Authenticate</strong> button. Click it. ${signIn}</li>
       </ol>`,
-    more: `<p>The Cline CLI:</p>
-      ${copyBox("Terminal", "cline mcp add OpenPolsia " + urlFor("cline") + " --transport http --yes")}
-      <p>Then <code>cline mcp</code> → <strong>Authorize OAuth</strong>. Or edit <code>cline_mcp_settings.json</code> (Configure tab → Configure MCP Servers):</p>
-      ${copyBox("cline_mcp_settings.json", "{\n  \"mcpServers\": {\n    \"OpenPolsia\": {\n      \"type\": \"streamableHttp\",\n      \"url\": \"" + urlFor("cline") + "\"\n    }\n  }\n}")}
-      <p class="note">Leave out <code>"type"</code> and Cline uses the old SSE transport: keep <code>streamableHttp</code>.</p>`,
+    more: `<p><strong>In the terminal</strong>, with the Cline CLI:</p>
+      ${copyBox("Terminal", "cline mcp add OpenPolsia \"" + urlFor("cline") + "\" --transport http --yes")}
+      <p>Then run <code>cline mcp</code>, choose <strong>Authorize OAuth</strong> and pick OpenPolsia: your browser opens.</p>
+      <p><strong>In Cline Desktop</strong>: <strong>Customize → MCP → Add MCP Server</strong>, type <strong>Remote</strong>, the same URL. Then <strong>Connect</strong> to sign in.</p>
+      <p><strong>Or in the file</strong> that all three share:</p>
+      ${copyBox("~/.cline/data/settings/cline_mcp_settings.json", "{\n  \"mcpServers\": {\n    \"OpenPolsia\": {\n      \"type\": \"streamableHttp\",\n      \"url\": \"" + urlFor("cline") + "\"\n    }\n  }\n}")}
+      <p class="note">Keep the <code>"type"</code> line: without it, Cline uses the old SSE transport and can't connect.</p>`,
     works: [
-      ["Tools", "Every tool, in the VS Code extension and the CLI", "yes"],
-      ["Sign-in", "OAuth; in the CLI with cline mcp → Authorize OAuth", "yes"],
+      ["Tools", "Every tool, in the VS Code extension, the CLI and the desktop app", "yes"],
+      ["Sign-in", "OAuth: Authenticate in VS Code, cline mcp → Authorize OAuth in the CLI, Connect in the desktop app", "yes"],
+      ["Your model", "Your own model provider or a local model. Cline credits and ClinePass you already have work until 15 January 2027; new Cline accounts are closed", "part"],
       ["Views (MCP Apps)", "Not in Cline: the overview and approvals come as text", "no"],
-      ["Enterprise", "An admin's allowlist or blockPersonalRemoteMCPServers can block it", "part"]
+      ["Enterprise", "An admin can block remote servers that people add themselves; then the admin has to add OpenPolsia for everyone", "part"]
     ],
     uses: [
       { id: "landing", prompt: "Deploy this app as my company's website and test it." },
@@ -903,9 +906,12 @@ export const CLIENTS: ClientGuide[] = [
     ],
     usesSub: "Cline plans and edits; OpenPolsia is the hosting, payments and inbox it ships to.",
     faq: [
-      ["Which transport?", "<strong>Streamable HTTP</strong> (<code>\"type\": \"streamableHttp\"</code>). Without a type, Cline falls back to SSE."],
-      ["How do I sign in from the CLI?", "Run <code>cline mcp</code> and choose <strong>Authorize OAuth</strong>; a browser opens."],
-      ["Can my company's admin block it?", "Yes: Cline Enterprise can allowlist servers or block personal remote servers."]
+      ["How do I add any other MCP server to Cline?", 'A remote server: the same form with its URL, or <code>cline mcp add docs "https://example.com/mcp" --transport http --yes</code>. Does it want a key? Add <code>--header "Authorization: Bearer YOUR_KEY"</code>. A local server: the command that starts it, after two dashes, such as <code>cline mcp add files --yes -- npx -y @modelcontextprotocol/server-filesystem .</code>. Cline saves keys in its settings file, so keep that file private. All options: <a href="https://docs.cline.bot/mcp/mcp-overview" target="_blank" rel="noopener">Cline\'s own guide</a>.'],
+      ["Where does Cline keep its MCP servers?", "In <code>~/.cline/data/<wbr>settings/<wbr>cline_mcp_settings.json</code>. The VS Code extension, the CLI and Cline Desktop read the same file, so you add a server once. To open it from the extension: <strong>Customize → MCP → Edit Configuration</strong>."],
+      ["The server won't connect. What now?", "Look at the transport first: a server on Streamable HTTP needs <code>\"type\": \"streamableHttp\"</code>. Not signed in? <strong>Authenticate</strong> in the extension, or <code>cline mcp</code> → <strong>Authorize OAuth</strong>. Any other error: read it in the server's row in the extension and click <strong>Retry Connection</strong>. Does it connect, but do its tools time out? Open the row and set <strong>Request Timeout</strong> higher."],
+      ["How do I remove a server, or turn it off?", "In the extension, the switch in its row turns it off. To remove it, open the row and click <strong>Delete Server</strong>. In the terminal: <code>cline mcp remove</code> and its name, or <code>cline mcp</code> → <strong>Enable/disable server</strong>."],
+      ["Is Cline shutting down?", 'Cline is joining Replit. New Cline accounts are closed, and Cline credits and ClinePass stop on 15 January 2027. The extension, the CLI and the desktop app are open source and go on working with your own model provider, and your MCP servers stay. Source: <a href="https://docs.cline.bot/joining-replit" target="_blank" rel="noopener">Cline\'s announcement</a>. Want to move to something else? Your company stays the same in <a href="/agents">every AI that OpenPolsia works with</a>.'],
+      ["Can my company's admin block it?", "Yes. In Cline Enterprise, an admin can block remote servers that people add themselves (<code>blockPersonalRemoteMCPServers</code>). Then ask the admin to add OpenPolsia for everyone (<code>remoteMCPServers</code>)."]
     ]
   },
   // -------------------------------------------------------------------- Zed
@@ -1385,7 +1391,7 @@ export const CLIENTS: ClientGuide[] = [
       </ol>`,
     more: `<p><strong>The recipe</strong>: <a href="https://poke.com/r/JrxyMR-AX-t">Start a Business</a> adds OpenPolsia and walks you through your first company. Poke first warns that it hasn't verified the recipe.</p>
       <p><strong>From a terminal</strong>:</p>
-      ${copyBox("Terminal", "npx poke@latest mcp add " + urlFor("poke") + " -n OpenPolsia")}
+      ${copyBox("Terminal", "npx poke@latest mcp add \"" + urlFor("poke") + "\" -n OpenPolsia")}
       <p class="note">Other ways to use it on your phone: <a href="/phone">your phone</a>.</p>`,
     works: [
       ["Tools", "Every tool, by text", "yes"],

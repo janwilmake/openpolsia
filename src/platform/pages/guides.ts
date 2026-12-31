@@ -124,7 +124,7 @@ function useCards(list: { id: keyof typeof USES; prompt: string }[]): string {
 const SHARED_FAQ: [string, string][] = [["Is OpenPolsia open source?", 'Yes: AGPL-3.0, <a href="https://github.com/janwilmake/openpolsia">on GitHub</a>.']];
 
 const trademark = (name: string, maker: string, formerly?: string) =>
-  `${name} is a product of ${maker}${formerly ? `, formerly ${formerly}` : ""}. Named here only to say OpenPolsia works with it; OpenPolsia is not affiliated with or endorsed by ${maker}.`;
+  `${name} is a product of ${formerly ? `${maker}, formerly ${formerly}` : maker.replace(/\.$/, "")}. Named here only to say OpenPolsia works with it; OpenPolsia is not affiliated with or endorsed by ${maker.replace(/\.$/, "")}.`;
 
 /** Connect / Approve / Ask for a client; `box` replaces step 1's copy box
  *  (the landing page shows the plain URL its own button adds) */
