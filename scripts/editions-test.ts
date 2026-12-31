@@ -41,12 +41,14 @@ const all = listFor([]);
 const dir = listFor(DIR);
 const claude = { client_id: "https://claude.ai/oauth/claude-code-client-metadata", client_name: "Claude" };
 const chatgpt = { client_id: "https://chatgpt.com/oauth/client.json", client_name: "ChatGPT" };
+const codex = { client_id: "https://chatgpt.com/oauth/codex/client.json", client_name: "Codex" };
 const other = { client_id: "c1", client_name: "Cursor" };
 
 await test("which edition: by the address, then by the client", () => {
   assert.deepEqual(editionIds(MCP_PATH, claude), ["stable", "claude"], "Claude at /mcp keeps everything released it has");
   assert.deepEqual(editionIds(MCP_PATH, chatgpt), ["stable", "chatgpt"]);
   assert.deepEqual(editionIds(MCP_PATH, other), ["stable"], "/mcp: what is released (unreleased.ts, mcp-freeze-test.ts)");
+  assert.deepEqual(editionIds(MCP_PATH, codex), ["stable"], "Codex isn't ChatGPT, though its document is on chatgpt.com");
   assert.deepEqual(editionIds(CLAUDE_DIRECTORY_PATH, claude), ["stable", "claude-directory", "claude"]);
   assert.deepEqual(editionIds(CLAUDE_DIRECTORY_PATH, other), ["stable", "claude-directory"], "whoever connects there");
   assert.deepEqual(editionIds(CLAUDE_DIRECTORY_PATH, chatgpt), ["stable", "claude-directory", "chatgpt"], "ChatGPT's rules hold there too");

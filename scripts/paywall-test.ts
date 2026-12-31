@@ -228,6 +228,7 @@ await test("each paywalled tool answers with its marker on the free plan: deploy
 
 await test("clientOf (the admin reports' client): ChatGPT, else the name without its \"(...)\"", () => {
   assert.equal(clientOf({ client_id: "https://chatgpt.com/oauth/client.json", client_name: "x" }), "ChatGPT");
+  assert.equal(clientOf({ client_id: "https://chatgpt.com/oauth/codex/client.json", client_name: "Codex" }), "Codex");
   assert.equal(clientOf({ client_id: "c1", client_name: "Claude Code (openpolsia)" }), "Claude Code");
   assert.equal(clientOf({ client_id: "c1", client_name: null }), "(unknown)");
 });
