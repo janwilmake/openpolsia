@@ -183,11 +183,13 @@ async function moreOf(ctx: ToolContext, a: DraftInput, to: string, was: More & {
 const BODY = 10_000;
 const LEFT_OUT = "\n[The rest is left out: it is too long to forward here]";
 
+const unmarked = (s: unknown) => String(s).replace(/<<<+(?=\s*(END\s+)?UNTRUSTED\s+INPUT)/gi, "<<");
+
 /** An email as it goes on in another one: what the founder wrote above it, who wrote it, its text */
 function forwarded(mail: Record<string, any>, above: string): string {
-  const head = `${above ? `${above}\n\n` : ""}---------- Forwarded message ----------\nFrom: ${addressIn(mail.from_addr)}\nDate: ${mail.created_at}\nSubject: ${mail.subject}\nTo: ${addressIn(mail.to_addr)}\n\n`;
+  const head = `${above ? `${above}\n\n` : ""}---------- Forwarded message ----------\nFrom: ${addressIn(mail.from_addr)}\nDate: ${mail.created_at}\nSubject: ${unmarked(mail.subject)}\nTo: ${addressIn(mail.to_addr)}\n\n`;
   // (words like our markers would keep the founder from changing the draft)
-  const text = String(mail.body).replace(/<<<(?=\s*(END\s+)?UNTRUSTED\s+INPUT)/gi, "<<");
+  const text = unmarked(mail.body);
   return (head.length + text.length <= BODY ? head + text : (head + text).slice(0, BODY - LEFT_OUT.length) + LEFT_OUT).replace(/\u0000/g, "");
 }
 
@@ -209,9 +211,10 @@ async function forward(ctx: ToolContext, a: DraftInput, to: string): Promise<{ c
     }
   }
   const extra = await moreOf(ctx, { ...a, attachments: paths }, to, {}, false);
-  if ("error" in extra) return a.attachments || !paths?.length ? extra : { error: `${extra.error} attachments [] forwards it without its files.` };
+  if ("error" in extra) return a.attachments || !/^The files of one email|at most \d+ files/.test(extra.error) ? extra : { error: `${extra.error} attachments [] forwards it without its files.` };
   if (needsCard("customer_email", extra.more) && !showsCard(ctx)) return { error: MORE_NEEDS_CARD };
-  const subject = a.subject ?? (/^(fwd?|fw):/i.test(mail.subject) ? String(mail.subject) : `Fwd: ${mail.subject}`).slice(0, 200);
+  const spam = mailbox && [...sql.exec("SELECT 1 FROM email_more WHERE id = ? AND folder = 'spam'", String(mail.id))].length > 0;
+  const subject = a.subject ?? (/^(fwd?|fw):/i.test(mail.subject) ? unmarked(mail.subject) : `Fwd: ${unmarked(mail.subject)}`).slice(0, 200);
   const made = createCard(sql, siteOf(ctx), { kind: "email_reply", title: `Email to ${to}`, body: a.note ?? "", payload: { to, subject, body: forwarded(mail, (a.body ?? "").trim()) } });
   if ("error" in made) return made;
   // Its words are an outsider's, or may be (our own email quotes theirs):
@@ -219,7 +222,6 @@ async function forward(ctx: ToolContext, a: DraftInput, to: string): Promise<{ c
   sql.exec("UPDATE card SET origin = 'customer_email' WHERE id = ?", made.card.id);
   const out = editCard(sql, siteOf(ctx), made.card.id, { payload: { ...extra.more, forwardOf: String(mail.id) } });
   if ("error" in out) return out;
-  const spam = mailbox && [...sql.exec("SELECT 1 FROM email_more WHERE id = ? AND folder = 'spam'", String(mail.id))].length > 0;
   return { ...out, ...(spam ? { note: "This email is in spam: tell the founder." } : mailbox || a.attachments ? {} : { note: "Files that came with it aren't included: this company's email keeps none yet." }) };
 }
 const showsCard = (ctx: ToolContext) => sendsInView({ panel: ctx.mcp?.panel, editions: ctx.mcp?.editions });
@@ -300,7 +302,7 @@ export async function draftMail(ctx: ToolContext, a: DraftInput): Promise<Record
   const later = card.status === "done" && p.sendAt ? plannedState(ctx.sql, card.id) : null;
   // (as it waits now: the founder may have changed it in the mail app)
   const plan = later && later !== "sent" ? (plannedMail(ctx.sql, 200_000).find((m) => m.id === card.id) as Record<string, any> | undefined) : undefined;
-  if (plan) p = { ...p, to: plan.to.join(", "), cc: plan.cc, bcc: plan.bcc, subject: plan.subject, body: plan.body, formatted: plan.formatted, sendAt: plan.sendAt };
+  if (plan) p = { ...p, to: plan.to.join(", "), cc: plan.cc, bcc: plan.bcc, subject: plan.subject, body: plan.body, formatted: plan.formatted, sendAt: plan.sendAt, attachments: plan.files.map((f: Attached) => ({ path: f.path, name: f.name, size: f.size, v: "" })) };
   // Who decides cards (tool-roles.ts decideCard)
   const maySend = ctx.mcp?.role !== "member";
   const view = showsCard(ctx);

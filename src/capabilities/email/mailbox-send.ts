@@ -212,7 +212,8 @@ export function plannedState(sql: any, id: string): "sent" | "planned" | "failed
   sql.exec(TRY_SQL);
   if ([...sql.exec("SELECT 1 FROM email WHERE id = ? AND origin = 'sent'", id)].length) return "sent";
   const plan = planOf(sql, id);
-  return !plan ? "cancelled" : plan.at !== null ? "planned" : tryAt(sql, id) ? "unsure" : "failed";
+  // (taken back after a try without an answer: it may be out all the same)
+  return !plan ? (tryAt(sql, id) ? "unsure" : "cancelled") : plan.at !== null ? "planned" : tryAt(sql, id) ? "unsure" : "failed";
 }
 
 /** The planned answer to this email, if one waits */
