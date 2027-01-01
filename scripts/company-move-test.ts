@@ -5925,7 +5925,8 @@ await test('kind "company": the setup plan\'s clicks alone carry; before migrati
 // ---------- Several apps with the company's own Stripe account (kind "payments", app-move-job.ts groups) ----------
 
 const inTrash = (c: any, app: string) => [...c.sql.exec("SELECT 1 FROM trash WHERE kind = 'app' AND name = ?", app)].length > 0;
-const groupOf = (w: ReturnType<typeof world>) => moveGroupStatus(w.companies.c1.sql) as any;
+type Side = "c1" | "c2";
+const groupOf = (w: ReturnType<typeof world>, from: Side = "c1") => moveGroupStatus(w.companies[from].sql) as any;
 const groupMove = (w: ReturnType<typeof world>, a: Record<string, unknown> = {}) => w.move({ kind: "payments", name: "acme", ...a });
 const SHOPS = ["shop", "shop2"];
 /** Where an app's address and the account are: never the one without the other once a step ended */
@@ -5985,21 +5986,22 @@ async function dueNow(w: ReturnType<typeof world>) {
 }
 
 /** Each running job in turn, whatever it waits for */
-function fairTurn(w: ReturnType<typeof world>, i: number) {
-  const ids = [...w.companies.c1.sql.exec("SELECT id FROM app_move_job WHERE status = 'running' ORDER BY rowid")].map((r: any) => r.id);
-  if (ids.length) w.companies.c1.sql.exec("UPDATE app_move_job SET next_at = CASE id WHEN ? THEN 0 ELSE 9e15 END", ids[i % ids.length]);
+function fairTurn(w: ReturnType<typeof world>, i: number, from: Side = "c1") {
+  const sql = w.companies[from].sql;
+  const ids = [...sql.exec("SELECT id FROM app_move_job WHERE status = 'running' ORDER BY rowid")].map((r: any) => r.id);
+  if (ids.length) sql.exec("UPDATE app_move_job SET next_at = CASE id WHEN ? THEN 0 ELSE 9e15 END", ids[i % ids.length]);
 }
 
 /** The group's steps, one job's at a time, until it ended or stop */
-async function runGroup(w: ReturnType<typeof world>, o: { max?: number; stop?: (g: any) => boolean; each?: () => void | Promise<void> } = {}) {
-  const c1 = w.companies.c1;
-  const deps = { env: w.env, sql: c1.sql, companyId: "c1", src: (step: string, a: any = {}) => w.env.COMPANY_DO.get("c1").moveStep("c1", step, a) };
+async function runGroup(w: ReturnType<typeof world>, o: { from?: Side; max?: number; stop?: (g: any) => boolean; each?: () => void | Promise<void> } = {}) {
+  const from = o.from ?? "c1";
+  const deps = { env: w.env, sql: w.companies[from].sql, companyId: from, src: (step: string, a: any = {}) => w.env.COMPANY_DO.get(from).moveStep(from, step, a) };
   for (let i = 0; i < (o.max ?? 3000); i++) {
-    const g = groupOf(w);
+    const g = groupOf(w, from);
     if (!g.apps.some((x: any) => x.status === "running") || o.stop?.(g)) return g;
-    fairTurn(w, i);
+    fairTurn(w, i, from);
     await moveJobTick(deps as any);
-    await c1.hosts.settle();
+    await w.companies.c1.hosts.settle();
     await w.companies.c2.hosts.settle();
     await o.each?.();
   }
@@ -6060,6 +6062,92 @@ await groupTest(
     assert.equal(again.body.moved, true, again.text);
     assert.equal(again.body.apps.length, 2);
     assert.equal(w.q("SELECT 1 FROM company_audit WHERE company_id = 'c2'").length, 2);
+  },
+  { start: false }
+);
+
+const BACK = { from: "beta", to: "acme", name: "beta", as: "-back" };
+const BACKS = SHOPS.map((n) => `${n}-back`);
+await groupTest('payments with several apps, there and back (as: "-back"): refused under their own names (in the trash), then all of it back under the new ones: data with what was written since, the addresses, the account, its rules and keys, each event once; a switch that fails on the way back puts all of it back there first', async (w, keys) => {
+  assert.equal((await runGroup(w)).status, "done");
+  await allThere(w, keys);
+  await stripeEvent(w, "evt_there");
+  await dueNow(w);
+  for (const app of SHOPS) assert.deepEqual(await seenBy(w, "c2", app), ["evt_first", "evt_there"]);
+  const own = await groupMove(w, { ...BACK, as: undefined, dryRun: true });
+  assert.match(own.body.error, /shop: An app named "shop" is in the target company's trash/);
+  const before = accountsOf(w);
+  const dry = await groupMove(w, { ...BACK, dryRun: true });
+  assert.equal(dry.error, false, dry.text);
+  assert.match(dry.body.moves.join("\n"), /the app shop \(as shop-back\), with its data/);
+  assert.match(dry.text, /shop\.example\.net/);
+  assert.deepEqual(accountsOf(w), before);
+  assert.equal(groupOf(w, "c2"), null);
+  // The first switch fails after the account went: back in beta, then again
+  let failed = false;
+  w.stubs.set("outFinishAll", async (id, a) => {
+    if (failed) return realStep(w, id, "outFinishAll", a);
+    assert.deepEqual([...new Set(accountsOf(w).map((x) => x.company_id))], ["c1"]);
+    failed = true;
+    await stripeEvent(w, "evt_mid");
+    return { error: "busy" };
+  });
+  const out = await groupMove(w, BACK);
+  assert.equal(out.error, false, out.text);
+  assert.deepEqual(out.body.apps.map((x: any) => x.app).sort(), BACKS);
+  let undone = false;
+  const g = await runGroup(w, {
+    from: "c2",
+    each: () => {
+      const s = sides(w);
+      assert.equal(s.accounts, s.domains, "the account and the addresses on one side");
+      if (failed && s.accounts === "c2") undone = true;
+    }
+  });
+  assert.ok(failed && undone);
+  assert.equal(g.status, "done", JSON.stringify(g));
+  await stripeEvent(w, "evt_home");
+  await dueNow(w);
+  for (const app of BACKS) assert.deepEqual((await seenBy(w, "c1", app)).sort(), ["evt_first", "evt_home", "evt_mid", "evt_there"], `${app}: every event, once`);
+  assert.deepEqual([...new Set(accountsOf(w).map((x) => x.company_id))], ["c1"]);
+  assert.deepEqual(w.q("SELECT company_id, app_name FROM custom_domain"), [{ company_id: "c1", app_name: "shop-back" }]);
+  assert.deepEqual(w.q("SELECT company_id, app_name FROM domain_catchall"), [{ company_id: "c1", app_name: "shop2-back" }]);
+  assert.deepEqual(w.q("SELECT company_id, app FROM stripe_app_rule ORDER BY id"), BACKS.map((app) => ({ company_id: "c1", app })));
+  assert.deepEqual(w.q("SELECT DISTINCT company_id FROM stripe_event"), [{ company_id: "c1" }]);
+  assert.deepEqual(w.q("SELECT company_id FROM stripe_charge"), [{ company_id: "c1" }]);
+  for (const n of SHOPS) assert.ok(inTrash(w.companies.c2, n), `beta's ${n} in its trash`);
+  const again = await groupMove(w, BACK);
+  assert.equal(again.body.moved, true, again.text);
+  assert.deepEqual(again.body.apps.map((x: any) => x.app).sort(), BACKS);
+});
+
+await groupTest(
+  "payments with several apps, other names there (as): an ending that isn't one, a name too long or taken refuses it with nothing changed; under way, another ending is refused and cancel takes the copies away",
+  async (w, keys) => {
+    const no = async (re: RegExp, as: unknown) => {
+      for (const dryRun of [true, false]) {
+        const r = await groupMove(w, { as, ...(dryRun ? { dryRun } : {}) });
+        assert.ok(r.error, r.text);
+        assert.match(r.body.error, re);
+      }
+      assert.equal(jobsIn(w.companies.c1), 0);
+    };
+    for (const as of ["back", "-", "-Ba ck", "--back", "-back-", ""]) await no(/^as: for kind "payments" an ending for every app's name there/, as);
+    await no(/^as is for kinds/, 3);
+    // (shop2 with it is 21 characters, shop 20)
+    await no(/^as: with "-0123456789abcde" shop2-0123456789abcde isn't a name an app can have \(at most 20 characters\): a shorter ending\.$/, "-0123456789abcde");
+    w.companies.c2.write("apps/shop2-eu/index.html", "hi");
+    assert.equal((await w.companies.c2.apps.deploy({ name: "shop2-eu", goLive: true }, "beta")).error, undefined);
+    await no(/shop2: The target company already has an app named "shop2-eu".* Or give another ending \(as\)\./, "-eu");
+    await allBack(w, keys);
+    const out = await groupMove(w, { as: "-new" });
+    assert.equal(out.body.started, true, out.text);
+    assert.match((await groupMove(w, { as: "-other" })).body.error, /^This move began with other names there \(shop-new, shop2-new\)/);
+    assert.equal((await groupMove(w, { as: "-new" })).body.status, "running");
+    assert.equal((await groupMove(w, { cancel: true })).body.status, "cancelling");
+    assert.equal((await runGroup(w)).status, "cancelled");
+    await allBack(w, keys);
+    assert.deepEqual(w.companies.c2.apps.list("beta").map((x: any) => x.name), ["shop2-eu"]);
   },
   { start: false }
 );
