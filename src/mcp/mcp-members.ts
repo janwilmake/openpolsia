@@ -266,6 +266,7 @@ async function withoutCard(env: Env, companyId: string, c: HandoverCarries): Pro
     ? []
     : await Promise.resolve()
         .then(() => stubOf(env, companyId).appsNeedCard())
+        .then((a) => (Array.isArray(a) ? a : null))
         .catch((e) => (console.error("handover: apps not read", String(e).slice(0, 120)), null));
   const whole = (apps ?? []).filter((a) => !a.pages && a.app !== "site").map((a) => a.app);
   const what = [

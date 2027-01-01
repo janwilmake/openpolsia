@@ -23,13 +23,13 @@ When the maker says so: `manageTeam` action "invite" with role "owner" and the o
 
 1. The maker confirms the answer's link with their passkey. Then we email them a link (7 days). They sign in with Google as that email and accept: they own the company at once. Nothing changes until they accept.
 2. The answer says what moves (live payments, domains) and who pays from then on; the email and the page say it to them too. When it lists blockers, say them plainly.
-3. Companies are free: it moves at once. The new owner needs no card to accept and pays for what it uses from then on. Until they add a card, what needs one pauses (the phone, email on its domain, apps that need a card; the page and the email name what); a phone number and email on its domain are removed after 14 days without one.
+3. Companies are free: it moves at once, no card needed. From then on the new owner pays for what it uses; paid things (apps with code, phone, ads, email on its domain) wait for their card.
 4. One handover at a time. `manageTeam` action "revoke" with their email withdraws it. Someone already in the team: the same call makes it a transfer; they accept the same way.
 5. The maker stays as an admin only when the new owner ticks it on that page (ask them before they accept); else they leave the team at once. To leave later: `manageTeam` action "remove" with their own email.
 
 ## After the handover
 
-The page after accepting leads the new owner to their own AI (Claude, ChatGPT or another): connect it, then send the message it shows. Later: openpolsia.com, Add to Claude, and ask their AI to work on the company (with more than one company, the AI passes its id from `listCompanies` as `company` to every call). A domain that came along: they add a card on the billing page before its next renewal. Not set up yet, in their own name: live payments (`setupPayments`), their own domain (`setupDomain`, or `buyDomain` to buy one), their social accounts (`connectSocial`).
+That page leads the new owner to their own AI: they ask it to work on the company (with more than one company, the AI passes its id from `listCompanies` as `company` to every call). A domain that came along: they add a card for its renewals on the domains page. Not set up yet, in their own name: live payments (`setupPayments`), their own domain (`setupDomain`, or `buyDomain` to buy one), their social accounts (`connectSocial`).
 
 ## The message to send
 
