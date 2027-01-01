@@ -287,6 +287,8 @@ await test("a company that holds customer data: nothing of it for someone signed
     const out = (await runAppCompany(c.deps, { app: "admin", env: "production", creds, op: "listFiles", args: [] })) as any;
     assert.equal(out.status, 403);
     assert.match(out.error, /only uses providers with a data processing agreement/);
+    const mail = (await runAppCompany(c.deps, { app: "admin", env: "production", creds, op: "mail", args: [] })) as any;
+    assert.equal(mail.status, 403);
     const agentPass = await passFor(OWNER, { kind: "a", method: "POST" });
     assert.equal((await ask("listFiles", [], { pass: null, agentPass })).status, 200, "the founder's AI");
     // The switch unread: not decided on a guess
@@ -605,7 +607,7 @@ await test("company files: uploadFile (what is there to the trash first), listFi
   }
 });
 
-await test("every call needs at most a member's role in the MCP's matrix (tool-roles.ts): nothing an admin or owner alone may see", async () => {
+await test("every call needs at most a member's role in the MCP's matrix (tool-roles.ts): nothing an admin or owner alone may see (mail asks for the owner on top, below)", async () => {
   for (const [op, tool] of Object.entries(APP_COMPANY_TOOL)) assert.equal(toolRole(tool, {}), "member", `${op} (${tool})`);
 });
 
@@ -623,8 +625,8 @@ await test("mail: our own company's mail app reads the company's emails for the 
   put("s1", "2026-12-02T10:00:00.000Z", { origin: "sent", from: "hi@firm.example" });
   put("long", "2026-12-03T10:00:00.000Z", { body: "x".repeat(APP_COMPANY_MAIL.bodyChars + 1), replyTo: "other@x.example" });
   put("copy", "2026-12-04T10:00:00.000Z", { copyOf: "mia@home.example" });
-  const call = async (email: string, args: unknown[] = [], co = f, app: string = APP_COMPANY_MAIL.app, o: { method?: string; site?: string } = {}) =>
-    (await runAppCompany(co.deps, { app, env: "production", creds: credsOf(new Headers({ cookie: `${COMPANY_PASS.cookie}=${await passFor(email, { co, app })}`, "sec-fetch-site": o.site ?? "same-origin" }), o.method ?? "GET"), op: "mail", args })) as any;
+  const call = async (email: string, args: unknown[] = [], co = f, app: string = APP_COMPANY_MAIL.app, o: { method?: string; site?: string; env?: "preview" | "production" } = {}) =>
+    (await runAppCompany(co.deps, { app, env: o.env ?? "production", creds: credsOf(new Headers({ cookie: `${COMPANY_PASS.cookie}=${await passFor(email, { co, app, env: o.env })}`, "sec-fetch-site": o.site ?? "same-origin" }), o.method ?? "GET"), op: "mail", args })) as any;
   const one = (await call(OWNER)).data;
   assert.equal(one.emails.length, APP_COMPANY_MAIL.page);
   assert.deepEqual(one.emails.slice(0, 2).map((e: any) => [e.id, e.sent, e.cut, e.body.length, e.replyTo]), [["long", false, true, APP_COMPANY_MAIL.bodyChars, "other@x.example"], ["s1", true, false, 7, null]]);
@@ -641,9 +643,34 @@ await test("mail: our own company's mail app reads the company's emails for the 
   // Another app of the company, and another company
   assert.equal((await call(OWNER, [], f, "admin")).status, 404);
   assert.equal((await call(OWNER, [], c, "admin")).status, 404);
+  // An app with that name in another company, for that company's owner
+  other.write(`apps/${APP_COMPANY_MAIL.app}/index.js`, ADMIN_APP);
+  other.write(`apps/${APP_COMPANY_MAIL.app}/openpolsia.json`, `{"auth": true}`);
+  const theirs: any = await other.apps.deploy({ name: APP_COMPANY_MAIL.app, goLive: true }, "other");
+  assert.equal(theirs.error, undefined);
+  const denied = await call(OTHER_OWNER, [], other);
+  assert.equal(denied.status, 404);
+  assert.match(denied.error, /no mail for this app/);
+  // A preview: any member can deploy one
+  const preview = await call(OWNER, [], f, APP_COMPANY_MAIL.app, { env: "preview" });
+  assert.equal(preview.status, 404);
+  assert.match(preview.error, /no mail for this app/);
+  // By their own AI: the owner's yes, a member's and an admin's no
+  const byAi = async (email: string) => ask("mail", [], { co: f, app: APP_COMPANY_MAIL.app, pass: null, agentPass: await passFor(email, { co: f, app: APP_COMPANY_MAIL.app, kind: "a", method: "POST" }) });
+  assert.equal((await byAi(OWNER)).status, 200);
+  for (const who of [ADMIN, MEMBER]) assert.match((await byAi(who)).error, /mail needs the owner of the company/, who);
+  // Long emails: a page ends early, and nothing is skipped
+  f.sql.exec("DELETE FROM email");
+  const fit = APP_COMPANY_MAIL.pageChars / APP_COMPANY_MAIL.bodyChars;
+  for (let i = 0; i < fit + 2; i++) put(`big${i}`, `2026-12-05T10:00:${String(i).padStart(2, "0")}.000Z`, { body: "x".repeat(APP_COMPANY_MAIL.bodyChars) });
+  const big = (await call(OWNER)).data;
+  assert.equal(big.emails.length, fit);
+  const rest = (await call(OWNER, [big.cursor])).data;
+  assert.deepEqual([rest.emails.map((e: any) => e.id), rest.cursor], [["big1", "big0"], null]);
+  put("z", "2026-12-06T10:00:00.000Z", { body: "hi" });
   // Through the app itself, as the owner
   const shown = await ask("mail", [], { co: f, app: APP_COMPANY_MAIL.app, pass: await passFor(OWNER, { co: f, app: APP_COMPANY_MAIL.app }) });
-  assert.equal(shown.data.emails[0].id, "long");
+  assert.equal(shown.data.emails[0].id, "z");
 });
 
 // ---------- File links ----------

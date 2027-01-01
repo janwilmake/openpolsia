@@ -168,8 +168,10 @@ export const APP_COMPANY_TOOL: Record<AppCompanyOp, string> = {
 
 /** co.mail(): the company's own emails, for a mail app. Only the owner (the
  *  MCP's listMail: every member), and for now only in this one app of our
- *  own company. Reading only: an app sends through its own email. */
-export const APP_COMPANY_MAIL = { company: "firmkit", app: "mail", page: 50, bodyChars: 200_000 } as const;
+ *  own company, and only its live version: any member can deploy a preview,
+ *  and its code would read what the owner who opens it may see. Reading only:
+ *  an app sends through its own email. */
+export const APP_COMPANY_MAIL = { company: "firmkit", app: "mail", page: 50, bodyChars: 200_000, pageChars: 2_000_000 } as const;
 
 /** The request comes from the app's own origin: Sec-Fetch-Site, else its
  *  Origin against its Host (the helper's fromThisSite). */
@@ -284,7 +286,7 @@ export async function runAppCompany(
     write
       ? recordAudit(deps.db, { companyId: deps.companyId, kind: "user", actorId: person.userId, label: who.email, via: `app ${app}`.slice(0, 64), signedIn: "app sign-in", action: tool === "uploadFiles" ? "uploadFile" : tool, detail: path ? `path: ${path}` : null, ok })
       : Promise.resolve();
-  if (op === "mail" && (deps.companySlug !== APP_COMPANY_MAIL.company || app !== APP_COMPANY_MAIL.app)) return fail("env.COMPANY has no mail for this app.", 404);
+  if (op === "mail" && (deps.companySlug !== APP_COMPANY_MAIL.company || app !== APP_COMPANY_MAIL.app || env !== "production")) return fail("env.COMPANY has no mail for this app.", 404);
   const need = op === "mail" ? "owner" : toolRole(tool, {});
   const role: Role = need === "member" || need === "admin" || need === "owner" ? need : "owner";
   if (!atLeast(person.role, role)) {
@@ -417,35 +419,40 @@ export async function runAppCompany(
 }
 
 /** The company's emails, newest first, a page at a time. As they are
- *  stored: someone else's words, for a person to read (an app that hands them
- *  to an AI marks them itself). Not the copies of a colleague's own mailbox
+ *  stored: someone else's words. The app shows them as text, never as HTML,
+ *  and marks them itself when it hands them to an AI. Not the copies of a colleague's own mailbox
  *  (copied-mail.ts). */
 function readMail(sql: any, before: { at: string; id: string } | null): { emails: Record<string, unknown>[]; cursor: string | null } {
-  const rows = [
-    ...sql.exec(
-      `SELECT id, subject, substr(body, 1, ?) AS body, length(body) AS chars, from_addr, to_addr, reply_to, origin, created_at FROM email
-       WHERE copy_of IS NULL ${before ? "AND (created_at, id) < (?, ?)" : ""} ORDER BY created_at DESC, id DESC LIMIT ?`,
-      APP_COMPANY_MAIL.bodyChars,
-      ...(before ? [before.at, before.id] : []),
-      APP_COMPANY_MAIL.page + 1
-    )
-  ] as Record<string, any>[];
-  const page = rows.slice(0, APP_COMPANY_MAIL.page);
-  const last = page.at(-1);
-  return {
-    emails: page.map((e) => ({
+  const emails: Record<string, unknown>[] = [];
+  let chars = 0;
+  let last: Record<string, any> | null = null;
+  let more = false;
+  for (const e of sql.exec(
+    `SELECT id, subject, body, from_addr, to_addr, reply_to, origin, created_at FROM email
+     WHERE copy_of IS NULL ${before ? "AND (created_at, id) < (?, ?)" : ""} ORDER BY created_at DESC, id DESC LIMIT ?`,
+    ...(before ? [before.at, before.id] : []),
+    APP_COMPANY_MAIL.page + 1
+  ) as Iterable<Record<string, any>>) {
+    if (emails.length >= APP_COMPANY_MAIL.page || chars >= APP_COMPANY_MAIL.pageChars) {
+      more = true;
+      break;
+    }
+    const body = String(e.body).slice(0, APP_COMPANY_MAIL.bodyChars);
+    chars += body.length;
+    last = e;
+    emails.push({
       id: String(e.id),
       sent: e.origin === "sent",
       from: String(e.from_addr),
       to: String(e.to_addr),
       replyTo: e.reply_to ?? null,
       subject: String(e.subject),
-      body: String(e.body),
-      cut: Number(e.chars) > APP_COMPANY_MAIL.bodyChars,
+      body,
+      cut: String(e.body).length > body.length,
       at: String(e.created_at)
-    })),
-    cursor: rows.length > page.length && last ? `${last.created_at}|${last.id}` : null
-  };
+    });
+  }
+  return { emails, cursor: more && last ? `${last.created_at}|${last.id}` : null };
 }
 
 /** writeFile's and editFile's answer for an app: what was written and what went to the trash. */
