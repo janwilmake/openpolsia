@@ -6,7 +6,7 @@
 import OpenAI from "openai";
 import Anthropic from "@anthropic-ai/sdk";
 
-const MODELS = ["anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.5", "openai/gpt-6-luna", "openai/gpt-5.5", "google/gemini-3.5-flash-lite", "google/gemini-3.1-pro", "@cf/mistralai/mistral-small-3.1-24b-instruct", "@cf/openai/gpt-oss-120b"];
+const MODELS = ["anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.5", "openai/gpt-6-luna", "openai/gpt-5.5", "openai/gpt-6.2-sol", "google/gemini-3.5-flash-lite", "google/gemini-3.1-pro", "@cf/mistralai/mistral-small-3.1-24b-instruct", "@cf/openai/gpt-oss-120b"];
 const schema = { type: "object", properties: { city: { type: "string" } }, required: ["city"] };
 const tools = [{ type: "function", function: { name: "get_weather", description: "The weather in a city now", parameters: schema } }];
 const question = "Use the tool: what is the weather in Breda? One sentence.";

@@ -37,7 +37,7 @@ import { AI_DEFAULT_MAX_TOKENS, AI_HOLD_USD, AI_MAX_INPUT_CHARS, AI_MAX_TOKENS, 
 import { AI_ALIASES, type AiModelInfo } from "./app-ai-catalog";
 import { UNIFIED_BILLING_FEE, errorMessage, gatewayCrossCheck, openGateway, upstreamError } from "./app-ai-gateway";
 import { textMostUsd, tokenPrices, tokensUsd } from "./app-ai-price";
-import { UsageMeter, chatUsage, checkChat, checkMessages, fromMessages, pumpStream, type TokenUse, type WireCall, type WireFormat, type WireLimits, type WireProvider, type WireShape } from "./app-ai-wire";
+import { UsageMeter, chatUsage, checkChat, checkMessages, fromMessages, fromResponses, pumpStream, type GptTools, type TokenUse, type WireCall, type WireFormat, type WireLimits, type WireProvider, type WireShape } from "./app-ai-wire";
 import { chatOfResponses, responseOfChat } from "./app-ai-responses";
 
 type Obj = Record<string, any>;
@@ -98,12 +98,25 @@ function providerOf(m: AiModelInfo): WireProvider {
   return m.maker === "anthropic" || m.maker === "openai" || m.maker === "google" ? m.maker : "gateway";
 }
 
+/** How a GPT model takes tools (app-ai-wire.ts GptTools). The catalog doesn't
+ *  say, so by name, as OpenAI's docs and its refusals had it on 1 Jan 2027
+ *  (https://developers.openai.com/api/docs/guides/reasoning). A new model is
+ *  taken for one like GPT-6 Luna. */
+export function gptTools(id: string): GptTools {
+  const name = id.slice(id.lastIndexOf("/") + 1);
+  // GPT-6 Astra and up, GPT-6.1 Sol and up (GPT-6 Sol and GPT-6.1 Terra do take "none")
+  if (/^gpt-6(\.\d+)?-astra\b|^gpt-6\.\d+-sol\b/.test(name)) return "responses";
+  // From before "none": GPT-4, GPT-5 (GPT-5.1 and up take it), o3 and the like
+  if (/^(gpt-4|gpt-5(-|$)|o\d)/.test(name)) return "plain";
+  return "none";
+}
+
 /** The gateway's models think before they answer: a max_tokens under 1,024
  *  is raised to it (only what is used is billed). */
 const GATEWAY_LIMITS = { maxChars: 400_000, defaultTokens: 4096, minTokens: 1024, maxTokens: 16_384 };
 
 function limitsOf(m: AiModelInfo, defaultTokens?: number): WireLimits {
-  if (m.via === "gateway") return { provider: providerOf(m), images: true, ...GATEWAY_LIMITS, defaultTokens: defaultTokens ?? GATEWAY_LIMITS.defaultTokens };
+  if (m.via === "gateway") return { provider: providerOf(m), ...(m.maker === "openai" ? { gptTools: gptTools(m.id) } : {}), images: true, ...GATEWAY_LIMITS, defaultTokens: defaultTokens ?? GATEWAY_LIMITS.defaultTokens };
   return { provider: "workers-ai", images: true, maxChars: AI_MAX_INPUT_CHARS, defaultTokens: defaultTokens ?? AI_DEFAULT_MAX_TOKENS, minTokens: 1, maxTokens: AI_MAX_TOKENS };
 }
 
@@ -145,7 +158,7 @@ export async function runWire(deps: AiDeps, caller: { companyId: string; tier: A
         throw workersAiError(model, e);
       }
     } else {
-      const res = await openGateway(m.gateway!, doFetch, provider === "anthropic" ? "messages" : "chat/completions", { model, ...call.body }, { companyId: caller.companyId, app: caller.app || "" }, abort.signal).catch(() => {
+      const res = await openGateway(m.gateway!, doFetch, provider === "anthropic" ? "messages" : call.viaResponses ? "responses" : "chat/completions", { model, ...call.body }, { companyId: caller.companyId, app: caller.app || "" }, abort.signal).catch(() => {
         logAiFailure(caller, model, "");
         throw upstreamError(model, 0, "");
       });
@@ -194,6 +207,7 @@ export async function runWire(deps: AiDeps, caller: { companyId: string; tier: A
       shape,
       wantsUsage: call.wantsUsage,
       promptEstimate: call.inTokens,
+      viaResponses: call.viaResponses,
       abort: () => abort.abort(),
       // Cut off before its count: what was counted, at least the prompt (r.use)
       settle: (r) => settle(r.use, r.neurons ?? null, r.exact && !r.cut)
@@ -217,10 +231,15 @@ export async function runWire(deps: AiDeps, caller: { companyId: string; tier: A
   const meter = new UsageMeter(provider);
   meter.add(out);
   const use = meter.use(call.inTokens);
+  // (a 200 that says it failed: what it counted, else the prompt)
+  if (call.viaResponses && (out.status === "failed" || !Array.isArray(out.output))) {
+    await settle(use, null, false);
+    throw new AiError("AI: the answer couldn't be read.", 502, "model_failed");
+  }
   if (!meter.exact) use.output = Math.max(use.output, estimateTokens(JSON.stringify(out)));
   await settle(use, provider === "workers-ai" ? meter.neurons ?? (out.meta as Obj | undefined)?.neurons ?? headerNeurons : null);
   if (shape === "messages") return { json: { ...out, model } };
-  const chat = provider === "anthropic" ? fromMessages(model, out) : wholeChat(model, out);
+  const chat = provider === "anthropic" ? fromMessages(model, out) : call.viaResponses ? fromResponses(model, out) : wholeChat(model, out);
   chat.usage = chatUsage(use);
   return { json: shape === "responses" ? responseOfChat(chat) : chat };
 }

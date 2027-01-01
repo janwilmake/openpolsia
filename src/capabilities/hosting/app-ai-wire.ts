@@ -7,7 +7,9 @@
 // What goes upstream: chat completions for GPT, Gemini and the Workers AI
 // models; Messages for Claude (the only format Cloudflare documents for it),
 // so a chat call to Claude is translated here both ways (toMessages,
-// fromMessages, ClaudeChunks).
+// fromMessages, ClaudeChunks). Tools on a GPT that takes them only on
+// OpenAI's Responses API go there, translated the same way (toResponses,
+// fromResponses, ResponsesChunks).
 //
 // Only what we can meter passes: function tools only (they run in the app;
 // a provider's own tools, such as web search, cost extra per use and run
@@ -41,10 +43,21 @@ export interface WireCall {
   maxOut: number;
   /** It names a cache_control: Claude may write the prompt to its cache */
   caches?: boolean;
+  /** The body is for OpenAI's Responses API, and so is the answer */
+  viaResponses?: boolean;
 }
+
+/** How a GPT model takes function tools:
+ *  - "none": in chat completions, only with reasoning_effort "none";
+ *  - "plain": in chat completions, and it refuses "none" (or the setting);
+ *  - "responses": on the Responses API only. Its chat completions refuse
+ *    tools next to reasoning, and the model refuses "none". */
+export type GptTools = "none" | "plain" | "responses";
 
 export interface WireLimits {
   provider: WireProvider;
+  /** OpenAI's models: how this one takes tools (without: "none") */
+  gptTools?: GptTools;
   /** Reads images */
   images: boolean;
   maxChars: number;
@@ -228,10 +241,11 @@ export function checkChat(raw: unknown, l: WireLimits): WireCall | Bad {
     if ((k === "temperature" || k === "top_p") && (l.provider === "anthropic" || l.provider === "openai")) continue;
     body[k] = raw[k];
   }
-  // OpenAI's chat completions call functions only without reasoning, and
+  // Most GPTs' chat completions call functions only without reasoning, and
   // these models reason unless told not to
   // (https://developers.openai.com/api/docs/models/gpt-6-luna)
-  if (l.provider === "openai" && tools) {
+  const gptTools = l.provider === "openai" && tools ? l.gptTools ?? "none" : null;
+  if (gptTools === "none") {
     if (body.reasoning_effort !== undefined && body.reasoning_effort !== "none") return { error: "GPT takes tools only without reasoning here: leave out the reasoning effort, or use Claude or Gemini to think and call tools." };
     body.reasoning_effort = "none";
   }
@@ -247,6 +261,10 @@ export function checkChat(raw: unknown, l: WireLimits): WireCall | Bad {
     // conversation is read back from its cache at a tenth of the price.
     // The others do this by themselves, so there it is left out
     return done({ ...m, ...(isObj(raw.cache_control) ? { cache_control: raw.cache_control } : {}), ...(stream ? { stream } : {}) });
+  }
+  if (gptTools === "responses") {
+    const r = toResponses(body, maxOut);
+    return "error" in r ? (r as Bad) : { ...done({ ...r, ...(stream ? { stream } : {}) }), viaResponses: true };
   }
   body[l.provider === "openai" ? "max_completion_tokens" : "max_tokens"] = maxOut;
   if (stream) {
@@ -369,6 +387,109 @@ class ClaudeChunks {
         return [this.chunk({ tool_calls: [{ index: this.call, function: { arguments: "{}" } }] })];
       case "message_delta":
         return e.delta?.stop_reason ? [this.chunk({}, FINISH[e.delta.stop_reason] || "stop")] : [];
+      default:
+        return [];
+    }
+  }
+}
+
+// ---------- GPT's tools on the Responses API: chat completions there and back ----------
+
+function toResponses(chat: Obj, maxOut: number): Obj | Bad {
+  for (const k of ["stop", "seed", "frequency_penalty", "presence_penalty"]) if (chat[k] !== undefined) return { error: `${k} isn't available for this model with tools: leave it out.` };
+  const input: Obj[] = [];
+  for (const m of chat.messages as Obj[]) {
+    if (m.role === "tool") {
+      input.push({ type: "function_call_output", call_id: m.tool_call_id, output: m.content });
+      continue;
+    }
+    const content = Array.isArray(m.content) ? m.content.map((p: Obj) => (p.type === "text" ? { type: "input_text", text: p.text } : { type: "input_image", image_url: p.image_url.url, detail: p.image_url.detail ?? "auto" })) : m.content;
+    if (m.role !== "assistant" || content) input.push({ role: m.role, content });
+    // (without ids of their own: nothing is kept there to refer to)
+    for (const c of m.tool_calls || []) input.push({ type: "function_call", call_id: c.id, name: c.function.name, arguments: c.function.arguments });
+  }
+  const text: Obj = {};
+  const rf = chat.response_format;
+  if (isObj(rf)) text.format = rf.type === "json_schema" && isObj(rf.json_schema) ? { type: "json_schema", ...rf.json_schema } : rf;
+  if (chat.verbosity !== undefined) text.verbosity = chat.verbosity;
+  const choice = chat.tool_choice;
+  // These always reason: "none" is the least they do, as for Claude (toMessages)
+  const effort = ["none", "minimal"].includes(chat.reasoning_effort) ? "low" : chat.reasoning_effort;
+  return {
+    input,
+    // (strict is the default there, not in chat completions)
+    tools: chat.tools.map((t: Obj) => ({ type: "function", strict: false, ...t.function })),
+    ...(choice !== undefined ? { tool_choice: isObj(choice) && isObj(choice.function) ? { type: "function", name: choice.function.name } : choice } : {}),
+    ...(chat.parallel_tool_calls !== undefined ? { parallel_tool_calls: chat.parallel_tool_calls } : {}),
+    ...(effort !== undefined ? { reasoning: { effort } } : {}),
+    ...(Object.keys(text).length ? { text } : {}),
+    max_output_tokens: maxOut,
+    // OpenAI keeps answers there for 30 days unless told not to
+    store: false
+  };
+}
+
+/** Why an answer of the Responses API ended, as chat completions say it. */
+const responsesFinish = (r: Obj, calls: boolean): string => (r.status === "incomplete" ? (r.incomplete_details?.reason === "content_filter" ? "content_filter" : "length") : calls ? "tool_calls" : "stop");
+
+/** A whole answer of the Responses API as a chat completion. */
+export function fromResponses(model: string, out: Obj): Obj {
+  const items: Obj[] = Array.isArray(out.output) ? out.output : [];
+  const parts: Obj[] = items.filter((i) => i?.type === "message").flatMap((i) => (Array.isArray(i.content) ? i.content : []));
+  const text = parts.filter((p) => p?.type === "output_text").map((p) => String(p.text ?? "")).join("");
+  const refusal = parts.filter((p) => p?.type === "refusal").map((p) => String(p.refusal ?? "")).join("");
+  const calls = items.filter((i) => i?.type === "function_call").map((i) => ({ id: i.call_id, type: "function", function: { name: i.name, arguments: i.arguments || "{}" } }));
+  return {
+    id: String(out.id || ""),
+    object: "chat.completion",
+    created: out.created_at || now(),
+    model,
+    choices: [{ index: 0, message: { role: "assistant", content: text || (calls.length || refusal ? null : ""), ...(refusal ? { refusal } : {}), ...(calls.length ? { tool_calls: calls } : {}) }, finish_reason: responsesFinish(out, calls.length > 0), logprobs: null }]
+  };
+}
+
+/** The Responses API's events as OpenAI's chat completion chunks, the usage
+ *  in the last one. */
+class ResponsesChunks {
+  private id = "";
+  private created = now();
+  /** The calls by their place in the output: their number, arguments seen */
+  private calls = new Map<number, { index: number; args: boolean }>();
+  private chunk(delta: Obj, finish: string | null = null): Obj {
+    return { id: this.id, created: this.created, choices: [{ index: 0, delta, finish_reason: finish }] };
+  }
+  event(e: Obj): Obj[] {
+    const call = this.calls.get(e.output_index);
+    switch (e.type) {
+      case "response.created":
+        this.id = String(e.response?.id || "");
+        this.created = e.response?.created_at || this.created;
+        return [this.chunk({ role: "assistant", content: "" })];
+      case "response.output_text.delta":
+        return [this.chunk({ content: String(e.delta ?? "") })];
+      case "response.refusal.delta":
+        return [this.chunk({ refusal: String(e.delta ?? "") })];
+      case "response.output_item.added": {
+        if (e.item?.type !== "function_call") return [];
+        const index = this.calls.size;
+        this.calls.set(e.output_index, { index, args: false });
+        return [this.chunk({ tool_calls: [{ index, id: e.item.call_id, type: "function", function: { name: e.item.name, arguments: "" } }] })];
+      }
+      case "response.function_call_arguments.delta":
+        if (!call || !e.delta) return [];
+        call.args = true;
+        return [this.chunk({ tool_calls: [{ index: call.index, function: { arguments: e.delta } }] })];
+      case "response.output_item.done":
+        // Arguments that didn't come in pieces
+        if (!call || call.args) return [];
+        call.args = true;
+        return [this.chunk({ tool_calls: [{ index: call.index, function: { arguments: e.item?.arguments || "{}" } }] })];
+      case "response.completed":
+      case "response.incomplete":
+        return [{ ...this.chunk({}, responsesFinish(e.response ?? {}, this.calls.size > 0)), ...(isObj(e.response?.usage) ? { usage: e.response.usage } : {}) }];
+      case "response.failed":
+      case "error":
+        return [{ error: e.response?.error ?? e, ...(isObj(e.response?.usage) ? { usage: e.response.usage } : {}) }];
       default:
         return [];
     }
@@ -500,7 +621,7 @@ export class UsageMeter {
         this.neurons = count(u.neurons) ?? this.neurons;
         this.output = Math.max(this.output ?? 0, output);
         this.read = count(u.prompt_tokens_details?.cached_tokens, u.input_tokens_details?.cached_tokens) ?? 0;
-        this.write = count(u.prompt_tokens_details?.cache_write_tokens) ?? 0;
+        this.write = count(u.prompt_tokens_details?.cache_write_tokens, u.input_tokens_details?.cache_write_tokens) ?? 0;
         if (this.provider !== "workers-ai") this.ended = true;
       } else if (this.provider === "workers-ai") {
         // Workers AI: what this chunk added
@@ -645,6 +766,8 @@ export interface PumpJob {
   shape: WireShape;
   wantsUsage: boolean;
   promptEstimate: number;
+  /** The provider's stream is the Responses API's (WireCall.viaResponses) */
+  viaResponses?: boolean;
   /** Ends the call upstream */
   abort(): void;
   /** Once, when the stream is over: what it used, whether that is the
@@ -661,6 +784,7 @@ export function pumpStream(job: PumpJob): { stream: ReadableStream<Uint8Array>; 
   const lim = { ...STREAM_LIMITS, ...job.limits };
   const meter = new UsageMeter(job.provider);
   const mapper = new Mapper(job.shape, job.provider, job.model, job.wantsUsage);
+  const responses = job.viaResponses ? new ResponsesChunks() : null;
   const encoder = new TextEncoder();
   let queue: Uint8Array[] = [];
   let queued = 0;
@@ -726,12 +850,14 @@ export function pumpStream(job: PumpJob): { stream: ReadableStream<Uint8Array>; 
           o = JSON.parse(e.data);
         } catch {}
         if (o?.type === "message_stop") finished = true;
-        if (o?.error) {
-          broken = true;
-          return;
+        for (const x of responses ? (o ? responses.event(o) : []) : [o]) {
+          meter.add(x);
+          if (x?.error) {
+            broken = true;
+            return;
+          }
+          send(mapper.event(e, x));
         }
-        meter.add(o);
-        send(mapper.event(e, o));
       }
     };
     try {
