@@ -27,6 +27,7 @@ import { LIVE_SALES_SQL } from "./finances";
 import { USAGE_METRICS, dayOf, monthOf, type UsageMetric } from "../../platform/usage";
 import { usdPerUnit } from "../ads/ads-fx";
 import { decimalsOf } from "./money";
+import { RESEARCH_KIND, RESEARCH_LABEL } from "../research/research-price";
 import { X_READS_KIND, X_READS_LABEL } from "../social/x-price";
 
 /** Colors in the palette; past them companies are "Other". */
@@ -121,6 +122,8 @@ function lineOf(r: Row): { label: string; sub: string | null } {
       return { label: "App users' domains", sub: null };
     case X_READS_KIND:
       return { label: X_READS_LABEL, sub: null };
+    case RESEARCH_KIND:
+      return { label: RESEARCH_LABEL, sub: null };
     default:
       return { label: "Other", sub: null };
   }

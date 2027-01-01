@@ -65,6 +65,9 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   // The company's own Linux computer (tools/computer.ts), for now only for
   // companies of the platform's own founder
   computer: { whole: true },
+  // Public pages, posts and ads of other businesses (capabilities/research),
+  // for now only for companies of the platform's own founder
+  research: { whole: true },
   // An invite link for a friend, without an email address (invite-link.ts),
   // and a Claude organisation's people in by themselves (claude-org.ts): at
   // /mcp only on the company's page, whoever it is on for (EMA_COMPANIES)

@@ -414,6 +414,8 @@ const MASKED_ARGS: Record<string, string[]> = {
   bash: ["command"],
   bashWrite: ["command"],
   computer: ["command"],
+  // Whose page was looked at: may be a person's (capabilities/research)
+  research: ["find", "args"],
   // The company's details: a person's name, contact and address (company-identity.ts)
   // parent: the caller's own structure (company-tree.ts), not for the activity
   updateCompany: ["identity", "postalAddress", "parent"],

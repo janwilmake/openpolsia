@@ -122,6 +122,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   useApp: destructive("Use an App", false, true),
   // Any command, with the web; a result can replace a file (its earlier version to the trash)
   computer: destructive("Use the Company's Computer", false, true),
+  // Reads public pages elsewhere; costs cents, changes nothing (capabilities/research)
+  research: read("Research Other Businesses", true),
   promoteApp: destructive("Put App Live", true, true),
   rollbackApp: destructive("Roll Back App", false, true),
   deleteApp: destructive("Delete App", true, true),
