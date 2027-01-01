@@ -1274,6 +1274,9 @@ await test("a company whose email is paused (its bounces, app-mail.ts): nothing 
     t.c.co.prepare(`INSERT INTO app_mail_state VALUES (?, '{}')`).run(key);
     for (const to of ["new@x.example", "sub@x.example"]) assert.match(String(r(await t.send(to)).error), /this company's email is paused/, `${key} ${to}`);
     assert.match(String(r(await sendVia(t, "met@x.example")).error), /this company's email is paused/, key);
+    recordContact(t.c.sql, "marked@x.example", "invoice");
+    assert.match(String(r(await t.send("marked@x.example")).error), /this company's email is paused/, `${key}: an invoice marked as paid`);
+    assert.match(String(r(await sendCompanyEmail(t.c.sender, { to: "guest@x.example", subject: "Our call", body: "Hi" }, { callGuest: true })).error), /this company's email is paused/, `${key}: a call's guest`);
   }
   assert.equal(places(t), 0);
   t.wrote("known@x.example");

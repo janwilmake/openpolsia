@@ -13,6 +13,7 @@ import {
 import { mailNumbers, mailNumbersForAi, mailNumbersLine, mailRecordOverview } from "../src/capabilities/email/mail-numbers";
 import { CompanyDO } from "../src/platform/company-do";
 import { APP_MAIL_SQL, COMPANY_MAIL_PAUSE, CompanyAppMail } from "../src/capabilities/email/app-mail";
+import { CARD_TABLE_SQL } from "../src/platform/cards";
 import { forgetPaidAccounts } from "../src/platform/paid-limits";
 
 let passed = 0;
@@ -351,13 +352,12 @@ await test("the company's own email pauses itself to people who never wrote: 3 p
     const mail = new CompanyAppMail({ sql } as any);
     const told: unknown[][] = [];
     const waits: Promise<unknown>[] = [];
-    const self: any = Object.assign(Object.create(CompanyDO.prototype), {
+    const self: any = Object.assign(Object.create(CompanyDO.prototype, { apps: { value: { mail } } }), {
       env: {},
       ctx: { storage: { sql, get: async () => "c1" }, waitUntil: (p: Promise<unknown>) => void waits.push(p) },
       regionGate: async () => {},
       ensureInit: async () => {},
       copyMailSoon: () => {},
-      apps: { mail },
       appMailPausedAlert: async (...a: unknown[]) => void told.push(a)
     });
     let n = 0;
@@ -368,7 +368,7 @@ await test("the company's own email pauses itself to people who never wrote: 3 p
       if (what) await self.companyMailEvent({ resendId, what, at: Date.now() });
       return resendId;
     };
-    return { sql, mail, told, self, mailed, paused: () => mail.paused("company_paused")?.reason ?? null };
+    return { sql, mail, told, self, waits, mailed, paused: () => mail.paused("company_paused")?.reason ?? null };
   };
   assert.deepEqual([COMPANY_MAIL_PAUSE.bounces, COMPANY_MAIL_PAUSE.bounceRate, COMPANY_MAIL_PAUSE.complaints, COMPANY_MAIL_PAUSE.windowDays], [3, 0.04, 1, 7]);
 
@@ -404,6 +404,37 @@ await test("the company's own email pauses itself to people who never wrote: 3 p
   c = company();
   await c.mailed("spam@x.example", "complained", { kind: "reply", ago: 9 });
   assert.match(String(c.paused()), /^1 person marked/);
+  // Lifting only its own pause keeps what its apps' email got back
+  c.sql.exec("INSERT INTO app_mail_event (at, kind, address) VALUES (?, 'bounce', 'app@x.example')", Date.now());
+  c.mail.unpause();
+  assert.equal(c.sql.exec("SELECT 1 FROM app_mail_event").toArray().length, 1);
+  c.mail.pause("apps.", Date.now(), true);
+  c.mail.unpause();
+  assert.equal(c.sql.exec("SELECT 1 FROM app_mail_event").toArray().length, 0);
+  // In the trash: counted, not paused (nobody could be told)
+  c = company();
+  c.sql.exec("CREATE TABLE company_trashed (id INTEGER)");
+  await c.mailed("spam@x.example", "complained");
+  assert.deepEqual([c.paused(), c.told.length], [null, 0]);
+  // What the founder and the owner are told, each pause once
+  c = company();
+  delete c.self.appMailPausedAlert;
+  const alerts = new DatabaseSync(":memory:");
+  alerts.exec("CREATE TABLE alert_log (kind TEXT PRIMARY KEY, last_sent TEXT)");
+  c.self.env = { DB: { prepare: (q: string) => ({ bind: (...a: any[]) => ({ first: async () => alerts.prepare(q).get(...a) ?? null }) }) } };
+  c.self.storedSlug = async () => "acme";
+  c.sql.exec(CARD_TABLE_SQL);
+  for (let i = 0; i < 2; i++) {
+    await c.mailed(`spam${i}@x.example`, "complained");
+    await Promise.all(c.waits);
+    c.mail.unpause();
+    await new Promise((done) => setTimeout(done, 5));
+  }
+  assert.equal(alerts.prepare("SELECT COUNT(*) AS n FROM alert_log").get()!.n, 2);
+  const cards = c.sql.exec("SELECT title, body FROM card").toArray();
+  assert.equal(cards.length, 2);
+  assert.equal(cards[0].title, "Your company's email to new people is paused");
+  assert.match(cards[0].body, /stopped: 1 person marked an email from your company as spam\. Answers to people who wrote, and email to buyers, still go, and so do your apps' email and newsletters\./);
   // Already paused for its apps: nothing to tell
   c = company();
   c.mail.pause("apps.", Date.now(), true);

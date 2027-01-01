@@ -37,8 +37,8 @@
 // - The company's own email (sendMail, replies) has a smaller pause
 //   (COMPANY_MAIL_PAUSE), long before the breaker: what bounced or was
 //   marked as spam of it stops its email to people who never wrote
-//   (sign-ups, subscribers, contactedVia). Answers and its apps' email
-//   (sign-in links, receipts) go on. Same card, alert and way back.
+//   (sign-ups, subscribers, contactedVia). Answers, email to buyers and its
+//   apps' email (sign-in links, receipts) go on. Same card, alert and way back.
 // - The company's suppression list: hard bounces, complaints, addresses
 //   Resend suppressed, and unsubscribes (List-Unsubscribe one-click on
 //   every app email, UNSUBSCRIBE_PATH). Checked before every send.
@@ -182,9 +182,9 @@ export const APP_MAIL_PAUSE = {
 };
 
 /** When the company's own email (sendMail, replies: mail_sent) stops to
- *  people who never wrote. Few such emails go out (ELSEWHERE_LIMITS,
- *  UNPROVEN_LIMITS), so it takes few to see a bad list; rates are of the
- *  different people mailed in those days. */
+ *  people who never wrote. Most such email has small daily limits (ELSEWHERE_LIMITS,
+ *  UNPROVEN_LIMITS), so it takes few to see a bad list; rates are of all
+ *  different people it mailed in those days, answers too. */
 export const COMPANY_MAIL_PAUSE = {
   windowDays: 7,
   /** People whose address bounced hard: this many, and this share */
@@ -1037,7 +1037,7 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
   }
   // How well the company's email arrives (mail-record.ts). A bounce or a
   // complaint can pause the company (COMPANY_MAIL_PAUSE), before the breaker
-  // below looks: tried again when it failed. Only counted: not
+  // below looks: tried again when its object can't be reached. Only counted: not
   const mailOf = companyMailTag(d.tags);
   const what = type === "email.delivered" ? "delivered" : countedBounce ? "bounced" : complaint ? "complained" : null;
   if (mailOf && what && resendId) {
@@ -1369,9 +1369,11 @@ export class CompanyAppMail {
    *  the counted bounces and complaints so far are forgiven, the suppression
    *  lists stay. */
   unpause(): { ok: true; wasPaused: boolean } {
-    const was = !!this.paused() || !!this.paused("company_paused");
+    const apps = !!this.paused();
+    const was = apps || !!this.paused("company_paused");
     this.sql.exec("DELETE FROM app_mail_state WHERE key IN ('paused', 'company_paused')");
-    this.sql.exec("DELETE FROM app_mail_event");
+    // (Only its own email was paused: what its apps' email got back still counts)
+    if (apps || !was) this.sql.exec("DELETE FROM app_mail_event");
     forgiveCompanyMail(this.sql);
     return { ok: true, wasPaused: was };
   }
