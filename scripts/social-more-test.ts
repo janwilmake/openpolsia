@@ -715,10 +715,11 @@ await test("Pinterest in its sandbox (PINTEREST_SANDBOX, Trial access): sign-in,
   freshDay();
   const S = "https://api-sandbox.pinterest.com/v5";
   let sandboxBoards: unknown[] = [];
-  routes[`${S}/oauth/token`] = () => Response.json({ access_token: "pin-sandbox-1", refresh_token: "pin-sandbox-r1", expires_in: 2592000, scope: "boards:read,pins:write,user_accounts:read" });
+  // (the Pin takes only the renewed token: the renewal goes to the sandbox too)
+  routes[`${S}/oauth/token`] = (s) => Response.json({ access_token: /grant_type=refresh_token/.test(s.body) ? "pin-sandbox-2" : "pin-sandbox-1", refresh_token: "pin-sandbox-r1", expires_in: 2592000, scope: "boards:read,pins:write,user_accounts:read" });
   routes[`${S}/user_account`] = () => Response.json({ username: "acmeshop", id: "549755885175" });
   routes[`${S}/boards`] = (s) => Response.json(new URL(s.url).searchParams.get("bookmark") === "b/2" ? { items: sandboxBoards, bookmark: null } : { items: [], bookmark: "b/2" });
-  routes[`${S}/pins`] = (s) => (s.headers.authorization === "Bearer pin-sandbox-1" ? Response.json({ id: "813744226420795999" }, { status: 201 }) : new Response("", { status: 401 }));
+  routes[`${S}/pins`] = (s) => (s.headers.authorization === "Bearer pin-sandbox-2" ? Response.json({ id: "813744226420795999" }, { status: 201 }) : new Response("", { status: 401 }));
   env.PINTEREST_SANDBOX = "1";
   const before = seen.length;
   try {
@@ -734,8 +735,8 @@ await test("Pinterest in its sandbox (PINTEREST_SANDBOX, Trial access): sign-in,
     assert.equal(JSON.parse(sent(`${S}/pins`).at(-1)!.body).board_id, "2001");
     assert.match(card(id).result, /pin\/813744226420795999\//);
     assert.ok(!seen.slice(before).some((s) => s.url.startsWith("https://api.pinterest.com/")), "nothing at production");
-    await tool("disconnectSocial", { network: "pinterest" });
   } finally {
+    await tool("disconnectSocial", { network: "pinterest" });
     delete env.PINTEREST_SANDBOX;
   }
 });

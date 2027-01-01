@@ -79,7 +79,9 @@ export async function pinterestSignIn(env: Env, code: string, redirectUri: strin
   // (a page can be empty and still have a bookmark to the next)
   for (let page = 0, bookmark = ""; page < BOARD_PAGES && boards.length < 100; page++) {
     const b = await call(api(env, `boards?page_size=100${bookmark && `&bookmark=${encodeURIComponent(bookmark)}`}`), auth);
-    if (b.status !== 200 || !Array.isArray(b.json?.items)) return { error: `Pinterest didn't list your boards (${b.status || "no answer"}).` };
+    const ok = b.status === 200 && Array.isArray(b.json?.items);
+    if (!ok && boards.length) break;
+    if (!ok) return { error: `Pinterest didn't list your boards (${b.status || "no answer"}).` };
     for (const x of b.json.items) {
       const id = typeof x?.id === "string" ? x.id : "";
       if (!ID.test(id)) continue;
@@ -88,7 +90,7 @@ export async function pinterestSignIn(env: Env, code: string, redirectUri: strin
     bookmark = typeof b.json.bookmark === "string" ? b.json.bookmark : "";
     if (!bookmark) break;
   }
-  if (!boards.length) return { error: sandbox(env) ? "Pinterest hasn't given our app full access yet, so no Pins can be made for now." : "This Pinterest account has no board: make one on Pinterest, then connect again." };
+  if (!boards.length) return { error: sandbox(env) ? "Pinterest hasn't given our app full access yet, and its sandbox has no board for this account: no Pins can be made for now." : "This Pinterest account has no board: make one on Pinterest, then connect again." };
   return { boards: boards.slice(0, 100), user: { id: userId, handle: username, ownerId: userId }, tokens };
 }
 
