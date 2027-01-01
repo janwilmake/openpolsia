@@ -17,7 +17,7 @@ import type { McpCallAnswer } from "./mcp-tools";
 import type { Edition, EditionTool } from "./editions";
 
 /** The listed tools this edition has none of (tool-surface.ts) */
-export const DIRECTORY_LISTED_OUT = ["connectSocial", "socialMedia", "socialInbox", "replySocial", "changePost", "connectUnipile", "useAppAsFounder", "useApp", "adsStatus", "adCampaign", "adBalance"] as const;
+export const DIRECTORY_LISTED_OUT = ["connectSocial", "socialMedia", "socialInbox", "replySocial", "changePost", "connectUnipile", "useAppAsFounder", "useApp", "adsStatus", "adCampaign", "adBalance", "research"] as const;
 
 /** The working tools behind them, also under their old names: a chat or a
  *  skill that still calls one gets the refusal */
@@ -27,7 +27,9 @@ export const DIRECTORY_HIDDEN_TOOLS = [
   // The founder's posting rule (decideApproval postingRule)
   "postRule",
   "ads", "adsStatus", "adCampaign", "adBalance",
-  "callApp", "useAppAsFounder", "useApp"
+  "callApp", "useAppAsFounder", "useApp",
+  // Reads the same networks (and isn't released: unreleased.ts)
+  "research"
 ];
 const SOCIAL_TOOLS = DIRECTORY_HIDDEN_TOOLS.slice(0, DIRECTORY_HIDDEN_TOOLS.indexOf("ads"));
 const APP_TOOLS = ["callApp", "useAppAsFounder", "useApp"];
@@ -44,6 +46,7 @@ export function directoryHides(tool: string, args: Record<string, unknown> = {})
 export function directoryRefusal(origin: string, tool = ""): string {
   const site = `The founder can do it on the website: ${origin}/dashboard.`;
   if (APP_TOOLS.includes(tool)) return "Not in this version: working in an app as the founder. They can do it in the app itself, signed in.";
+  if (tool === "research") return "Not in this version: research on other businesses' pages.";
   if (tool === "phone") return `Not in this version: WhatsApp. ${site}`;
   if (tool === "connectionToken") return `Not in this version: an API token (it would be for the whole of ${origin}/mcp). ${site}`;
   if (tool === "decideCard") return `Not decided here: posts, social messages and ads aren't in this version. ${site}`;
