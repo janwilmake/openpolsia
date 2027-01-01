@@ -87,7 +87,7 @@ shasum -a 256 public/terms-2027-02-01-f.html public/privacy-2027-02-01-f.html
 
   1. First the data agreement with ScrapeCreators, signed by both sides: it holds the Standard Contractual Clauses that section 5 names for data outside the EU.
   2. The handover without a card (PR 1106) is live, as the terms now say it.
-  3. Released on another UTC day than 5 Jan 2027: set `SOCIAL_LOOKUP_TERMS.effectiveAt` to now, in UTC, and the day in the "in force from" line of the two `-l` files (notices-test fails when they differ). Push, wait for green, ship.
+  3. The date is 1 Jan 2027, 16:00 UTC. Released on a later UTC day (from 01:00 Dutch time): set `SOCIAL_LOOKUP_TERMS.effectiveAt` to now, in UTC, and the day in the "in force from" line of the two `-l` files (notices-test fails when they differ). Push, wait for green, ship.
   4. Once live: `node ~/.openpolsia/deploy/scripts/publish-terms.mjs 2027-02-01-l 2027-02-01-e` publishes -l, then -e again in place.
   5. It covers our own look at founders' pages only. Reading pages for founders, as a feature, needs its own text and terms first.
 

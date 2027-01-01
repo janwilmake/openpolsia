@@ -100,10 +100,10 @@ export const PREFILL_TERMS = { id: "2027-02-01-h", effectiveAt: "2026-12-28T10:5
 export const OPEN_CALL_TERMS = { id: "2027-02-01-k", effectiveAt: "2026-12-31T12:00:00Z" };
 
 /** The version whose privacy page names ScrapeCreators, which we use to read
- *  founders' public business pages on Instagram and Facebook. Its date is a
- *  guess at the release: set it to that day, also in the two files' "in force
+ *  founders' public business pages on Instagram and Facebook. Its date is
+ *  the release day, in UTC: released later, set it again, also in the two files' "in force
  *  from" line (research/notice-mailer.md). */
-export const SOCIAL_LOOKUP_TERMS = { id: "2027-02-01-l", effectiveAt: "2027-01-05T12:00:00Z" };
+export const SOCIAL_LOOKUP_TERMS = { id: "2027-02-01-l", effectiveAt: "2027-01-01T16:00:00Z" };
 
 /** Versions written before they take effect (research/notice-mailer.md):
  *  readable at /terms/<id> and /privacy/<id> from now on, and served as
