@@ -230,7 +230,7 @@ export interface ThreadLine {
   files: number;
   /** The newest email that is asked for itself (its folder, the words, the
    *  address), one from outside before one of ours */
-  match: { id: string; from: string };
+  match: { id: string; from: string; folder: MailFolder };
 }
 
 /** The words of a search, each as it may be written (SQLite's lower() knows a
@@ -277,12 +277,12 @@ export function mailThreads(
     const lastIn = [...mails].reverse().find((e) => e.origin !== "sent") ?? mails[mails.length - 1];
     const match = rows(
       sql,
-      `SELECT e.id, e.from_addr FROM email e JOIN email_more m ON m.id = e.id WHERE m.thread = ? AND ${asked} ORDER BY e.origin IS 'sent', e.created_at DESC, e.rowid DESC LIMIT 1`,
+      `SELECT e.id, e.from_addr, m.folder FROM email e JOIN email_more m ON m.id = e.id WHERE m.thread = ? AND ${asked} ORDER BY e.origin IS 'sent', e.created_at DESC, e.rowid DESC LIMIT 1`,
       t.id, ...askedFor
     )[0];
     return {
       id: String(t.id),
-      match: { id: String(match.id), from: String(match.from_addr) },
+      match: { id: String(match.id), from: String(match.from_addr), folder: match.folder ?? "inbox" },
       subject: String(mails[0].subject),
       people: [...new Set(mails.map((e) => String(e.origin === "sent" ? e.to_addr : e.from_addr)))].slice(0, 20),
       at: String(t.at),

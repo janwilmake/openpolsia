@@ -54,7 +54,7 @@ export function searchMail(ctx: ToolContext, a: MailSearch & { needsReply?: bool
       emails: t.count,
       ...(t.unread ? { unread: t.unread } : {}),
       ...(t.files ? { files: t.files } : {}),
-      folder: t.folder
+      folder: t.match.folder
     })),
     ...(found.cursor ? { cursor: found.cursor } : {})
   };
