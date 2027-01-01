@@ -72,7 +72,7 @@ return facets.get("obj", () => ({ class: worker.getDurableObjectClass(spec.cls) 
 ```
 Source: [src/capabilities/hosting/app-host.ts](https://github.com/firmkit-ai/firmkit/blob/main/src/capabilities/hosting/app-host.ts)
 
-`loaderId` covers the code, the plan, the runtime and the secrets, so a deploy or a new secret restarts the facet. Only our code can reach an AppHost, and each one refuses requests for any other company.
+`loaderId` covers the code, the plan, the runtime and the secrets, so a deploy or a new secret restarts the facet. The AppHost also keeps it in its storage: a facet with work left outlives an idle AppHost, and the next one has to stop it. Only our code can reach an AppHost, and each one refuses requests for any other company.
 
 One database handles **1,100–1,200 requests a second**. Overload shows up as waiting, not errors (we tried 400 in flight). A hundred databases scaled linearly until our laptop ran out.
 
