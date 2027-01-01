@@ -29,6 +29,7 @@ import { handleMcpFileLink, makeFileLink, FILE_LINK_PATH } from "../src/mcp/mcp-
 import type { McpDeps } from "../src/mcp/mcp-tools";
 import { readFileSync } from "node:fs";
 import { fileObjects } from "./file-index-fakes";
+import { threadMail } from "../src/capabilities/email/mailbox";
 import { noteFiles } from "../src/capabilities/email/mail-files";
 import { APP_COMPANY_TOOL } from "../src/capabilities/hosting/app-company-run";
 import { toolRole } from "../src/platform/tool-roles";
@@ -730,6 +731,8 @@ await test("mail: our own company's mail app reads the company's emails for the 
     assert.equal((await press(OWNER, { app: "admin" })).status, 404);
     assert.equal((await press(OWNER, { env: "preview" })).status, 404);
     assert.match((await press(OWNER)).error, /subject/, "the owner: as far as the email itself");
+    // (stored the way mail is: with its thread)
+    threadMail(f.sql, "z", {});
     // Moving and read: the owner, in the live mail app
     const move = async (email: string, args: unknown[], op = "moveMail", app: string = APP_COMPANY_MAIL.app) =>
       (await runAppCompany(f.deps, { app, env: "production", creds: credsOf(new Headers({ cookie: `${COMPANY_PASS.cookie}=${await passFor(email, { co: f, app })}`, "sec-fetch-site": "same-origin" }), "POST"), op, args })) as any;
