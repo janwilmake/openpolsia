@@ -508,6 +508,10 @@ export interface CompanyMail {
   body: string;
   from?: string;
   files?: { name: string; data: Uint8Array }[];
+  /** Its formatted version, made by us (mailbox-send.ts) */
+  html?: string;
+  /** When it goes out, ISO (Resend keeps it until then) */
+  sendAt?: string;
 }
 export interface CompanyMailOptions {
   headers?: Record<string, string>;

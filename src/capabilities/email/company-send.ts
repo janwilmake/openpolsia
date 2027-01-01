@@ -21,6 +21,7 @@ import { COMPANY_MAIL_KIND, countCompanyMailSent, optOutExtras, recipientGate } 
 import { copyRefusal, repliedCopy } from "./copied-mail";
 import { answerHeaders, threadMail } from "./mailbox";
 import { fileName } from "./mail-files";
+import { keepHtml } from "./mail-html";
 import {
   DAILY_EMAIL_LIMIT,
   MAILBOX_COMPANY,
@@ -164,6 +165,8 @@ export async function postCompanyEmail(from: MailSender, mail: CompanyMail, opts
     body = extras.body;
     headers = { ...(headers || {}), ...extras.headers };
   }
+  // (with the line to stop: as text only)
+  const html = optOut ? undefined : mail.html;
   const mailbox = from.companySlug === MAILBOX_COMPANY;
   if (mailbox && opts.inReplyToEmailId && !opts.headers) {
     try {
@@ -186,10 +189,12 @@ export async function postCompanyEmail(from: MailSender, mail: CompanyMail, opts
       body,
       fromAddr,
       to,
-      new Date().toISOString()
+      // (a planned one: when it goes out)
+      mail.sendAt ?? new Date().toISOString()
     );
     try {
-      if (mailbox) threadMail(sql, emailId, { resendId, answers: opts.inReplyToEmailId, toAll: people.to, cc: people.cc, bcc: people.bcc });
+      if (mailbox) threadMail(sql, emailId, { resendId, answers: opts.inReplyToEmailId, toAll: people.to, cc: people.cc, bcc: people.bcc, sendAt: mail.sendAt });
+      if (mailbox && html) keepHtml(sql, emailId, html);
     } catch (e) {
       console.error("email not put in a thread", String(e).slice(0, 200));
     }
@@ -209,6 +214,8 @@ export async function postCompanyEmail(from: MailSender, mail: CompanyMail, opts
     ...(people.bcc.length ? { bcc: people.bcc } : {}),
     subject: mail.subject,
     text: body,
+    ...(html ? { html } : {}),
+    ...(mail.sendAt ? { scheduled_at: mail.sendAt } : {}),
     ...(attachments.length ? { attachments } : {}),
     ...(replyTo ? { reply_to: replyTo } : {}),
     ...(headers && Object.keys(headers).length ? { headers } : {}),
@@ -239,6 +246,6 @@ export async function postCompanyEmail(from: MailSender, mail: CompanyMail, opts
 
   const resendId = sent.id;
   // (one email, whose events have one id: to several it counts as one)
-  recordSent(sql, { resendId, kind, domain, to });
+  recordSent(sql, { resendId, kind, domain, to }, mail.sendAt ? Date.parse(mail.sendAt) : undefined);
   return { sent: true, resend_id: resendId, email_id: await store(resendId), ...note };
 }

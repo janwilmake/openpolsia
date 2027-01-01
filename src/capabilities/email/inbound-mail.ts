@@ -85,6 +85,7 @@ import { mailBody, textOfHtml } from "../../platform/ideas/mime";
 import { OUTBOUND_EVENT_TYPES, appMailOff, breakerTripped, handleOutboundEvent } from "./app-mail";
 import { outreachDoor } from "./outreach";
 import { receivedFiles, type ReceivedFile } from "./mail-files";
+import { HTML_CHARS } from "./mail-html";
 import { copyOf, copyRecipients, headerAddresses, type CopyInfo } from "./copied-mail";
 import { FORWARD_HEADER, forwardToOwner } from "./owner-mail";
 import { addressKey } from "./mail";
@@ -115,6 +116,8 @@ export interface InboundMail {
   attachments?: string[];
   /** Resend: its files, also the pictures in its text (Cloudflare's route: not kept) */
   files?: ReceivedFile[];
+  /** Resend: its formatted version, kept only for a company with a mail app */
+  html?: string;
   /** The inbox keeps its files (mailbox.ts) */
   filesKept?: boolean;
   headers: HeaderGetter;
@@ -588,7 +591,7 @@ export async function handleInboundMail(
         ...(mail.receivedId ? { received_id: mail.receivedId } : {}),
         // Its thread, and who else got it (mailbox.ts)
         ...(mailbox
-          ? { more: { refs: `${mail.references} ${mail.headers.get("in-reply-to") || ""}`, toAll: headerAddresses(mail.headers.get("to")), cc: headerAddresses(mail.headers.get("cc")), files: mail.files } }
+          ? { more: { refs: `${mail.references} ${mail.headers.get("in-reply-to") || ""}`, toAll: headerAddresses(mail.headers.get("to")), cc: headerAddresses(mail.headers.get("cc")), files: mail.files, html: mail.html } }
           : {})
       })
     })
@@ -776,6 +779,7 @@ export function fromResend(e: ResendReceivedEmail, to: string): InboundMail {
     text: text.trim().slice(0, 200_000),
     ...(files.length ? { attachments: files } : {}),
     files: receivedFiles(e.attachments),
+    ...(typeof e.html === "string" && e.html.length <= HTML_CHARS ? { html: e.html } : {}),
     headers,
     messageId: String(e.message_id || headers.get("message-id") || ""),
     references: headers.get("references") || "",

@@ -35,7 +35,8 @@ import type { ToolContext } from "../../mcp/tools/context";
 import { MAILBOX_COMPANY } from "../email/mail";
 import { readyThreads } from "../email/mailbox";
 import { filesOf, mailFile } from "../email/mail-files";
-import { sendFromMailApp } from "../email/mailbox-send";
+import { mailHtml, withHtml } from "../email/mail-html";
+import { cancelMail, sendFromMailApp } from "../email/mailbox-send";
 import { FOLDER_IDS, addresses, mailChanges, markSeen, moveMail, type MailFolder } from "../email/mail-folders";
 import { FILE_LINK_TTL_MS, makeFileLink } from "../../mcp/mcp-files";
 import { CARD_TABLE_SQL } from "../../platform/cards";
@@ -54,7 +55,9 @@ export const APP_COMPANY_OPS = {
   usage: false,
   mail: false,
   mailFile: false,
+  mailHtml: false,
   sendMail: true,
+  cancelMail: true,
   moveMail: true,
   markSeen: true,
   writeFile: true,
@@ -173,7 +176,9 @@ export const APP_COMPANY_TOOL: Record<AppCompanyOp, string> = {
   usage: "appUsage",
   mail: "listMail",
   mailFile: "listMail",
+  mailHtml: "listMail",
   sendMail: "sendMail",
+  cancelMail: "sendMail",
   moveMail: "listMail",
   markSeen: "listMail",
   writeFile: "writeFile",
@@ -189,6 +194,8 @@ export const APP_COMPANY_TOOL: Record<AppCompanyOp, string> = {
  *  sends as the company, only for the owner signed in to the app (a POST from
  *  its own page): never for an AI that uses the app (useApp). */
 export const APP_COMPANY_MAIL = { company: MAILBOX_COMPANY, app: "mail", page: 50, bodyChars: 200_000, pageChars: 2_000_000 } as const;
+
+const MAIL_OPS = new Set<AppCompanyOp>(["mail", "mailFile", "mailHtml", "sendMail", "cancelMail", "moveMail", "markSeen"]);
 
 /** The request comes from the app's own origin: Sec-Fetch-Site, else its
  *  Origin against its Host (the helper's fromThisSite). */
@@ -303,10 +310,10 @@ export async function runAppCompany(
   const mailsOwn = deps.companySlug === MAILBOX_COMPANY && /^mail(\/|$)/.test(path ?? (op === "listFiles" ? cleanPath(args[0]) : null) ?? "");
   const audit = (ok: boolean) =>
     write && op !== "markSeen"
-      ? recordAudit(deps.db, { companyId: deps.companyId, kind: "user", actorId: person.userId, label: who.email, via: `app ${app}`.slice(0, 64), signedIn: "app sign-in", action: tool === "uploadFiles" ? "uploadFile" : op === "moveMail" ? op : tool, detail: op === "moveMail" ? `to ${str(args[1], 20) ?? ""}: ${Array.isArray(args[0]) ? args[0].length : 0} emails` : path ? `path: ${path}` : op === "sendMail" ? `email: ${str((args[0] as { id?: unknown } | null)?.id, 64) ?? ""}` : null, ok })
+      ? recordAudit(deps.db, { companyId: deps.companyId, kind: "user", actorId: person.userId, label: who.email, via: `app ${app}`.slice(0, 64), signedIn: "app sign-in", action: tool === "uploadFiles" ? "uploadFile" : op === "moveMail" ? op : tool, detail: op === "moveMail" ? `to ${str(args[1], 20) ?? ""}: ${Array.isArray(args[0]) ? args[0].length : 0} emails` : path ? `path: ${path}` : op === "sendMail" || op === "cancelMail" ? `${op === "cancelMail" ? "taken back, " : ""}email: ${str(op === "cancelMail" ? args[0] : (args[0] as { id?: unknown } | null)?.id, 64) ?? ""}` : null, ok })
       : Promise.resolve();
   if (mailsOwn) return (await audit(false), fail("The files of the company's emails aren't open to apps.", 403));
-  const ofMail = op === "mail" || op === "mailFile" || op === "sendMail" || op === "moveMail" || op === "markSeen";
+  const ofMail = MAIL_OPS.has(op);
   if (ofMail && (deps.companySlug !== APP_COMPANY_MAIL.company || app !== APP_COMPANY_MAIL.app || env !== "production")) return fail("env.COMPANY has no mail for this app.", 404);
   const need = ofMail ? "owner" : toolRole(tool, {});
   const role: Role = need === "member" || need === "admin" || need === "owner" ? need : "owner";
@@ -319,9 +326,9 @@ export async function runAppCompany(
     await audit(false);
     return fail("Writes to the company's files only from this app's own pages (a form or fetch on this site).", 403);
   }
-  if (op === "sendMail" && (who.agent || creds.method !== "POST")) {
+  if ((op === "sendMail" || op === "cancelMail") && (who.agent || creds.method !== "POST")) {
     await audit(false);
-    return fail("Only the owner can send, with the Send button in the app.", 403);
+    return fail("Only the owner can send or take back an email, with the button in the app.", 403);
   }
   if (op === "me") return { ok: true, data: { email: who.email, name: person.name, role: person.role } };
 
@@ -434,6 +441,18 @@ export async function runAppCompany(
       if ("ok" in out) deps.onDataChange?.("email");
       break;
     }
+    case "mailHtml": {
+      const page = mailHtml(sql, str(args[0], 64) ?? "");
+      if (!page) return fail("This email has no formatted version.", 404);
+      out = { ok: true, data: page };
+      break;
+    }
+    case "cancelMail": {
+      if (!deps.env?.FILES) return fail("Files aren't available right now.", 503);
+      out = await cancelMail({ env: deps.env, companyId: deps.companyId, sql, onSize: (d) => deps.apps.noteFilesDelta(d) }, str(args[0], 64) ?? "");
+      if ("ok" in out) deps.onDataChange?.("email");
+      break;
+    }
     case "moveMail":
     case "markSeen": {
       const ids = args[0];
@@ -497,7 +516,7 @@ function readMail(sql: any, before: { at: string; id: string } | null): { emails
   let more = false;
   readyThreads(sql);
   for (const e of sql.exec(
-    `SELECT email.id, subject, body, from_addr, to_addr, reply_to, origin, created_at, thread, to_all, cc, bcc, folder, seen_at, spam FROM email LEFT JOIN email_more ON email_more.id = email.id
+    `SELECT email.id, subject, body, from_addr, to_addr, reply_to, origin, created_at, thread, to_all, cc, bcc, folder, seen_at, spam, send_at FROM email LEFT JOIN email_more ON email_more.id = email.id
      WHERE copy_of IS NULL ${before ? "AND (created_at, email.id) < (?, ?)" : ""} ORDER BY created_at DESC, email.id DESC LIMIT ?`,
     ...(before ? [before.at, before.id] : []),
     APP_COMPANY_MAIL.page + 1
@@ -524,6 +543,8 @@ function readMail(sql: any, before: { at: string; id: string } | null): { emails
       folder: e.folder ?? "inbox",
       seen: e.origin === "sent" || !!e.seen_at,
       spam: e.spam ?? null,
+      // One of ours that goes out later (until then cancelMail takes it back)
+      planned: e.send_at && Date.parse(String(e.send_at)) > Date.now() ? String(e.send_at) : null,
       replyTo: e.reply_to ?? null,
       subject: String(e.subject),
       body,
@@ -532,7 +553,11 @@ function readMail(sql: any, before: { at: string; id: string } | null): { emails
     });
   }
   const files = filesOf(sql, emails.map((e) => String(e.id)));
-  for (const e of emails) e.files = files.get(String(e.id)) ?? [];
+  const html = withHtml(sql, emails.map((e) => String(e.id)));
+  for (const e of emails) {
+    e.files = files.get(String(e.id)) ?? [];
+    e.html = html.has(String(e.id));
+  }
   return { emails, cursor: more && last ? `${last.created_at}|${last.id}` : null };
 }
 
@@ -679,7 +704,7 @@ export class AppCompanySession extends RpcTarget {
   usage() {
     return sessionCall(this, "usage", []);
   }
-  /** The company's emails, newest first: { emails: [{ id, thread, sent, from, to, toAll, cc, bcc, folder, seen, spam, replyTo, subject, body, cut, at, files: [{ n, name, path, size, type, inline }] }], cursor }; cursor: the next page, or null; the first page also has waiting: [{ id, to, subject, body, inReplyTo, at }], the drafted replies that wait in Approvals (sent, one keeps its id), and, with since (ms), changed: [{ id, folder, seen, at }], what was moved or read since, oldest first, at most 500. Only our own company's mail app (APP_COMPANY_MAIL) */
+  /** The company's emails, newest first: { emails: [{ id, thread, sent, from, to, toAll, cc, bcc, folder, seen, spam, planned, html, replyTo, subject, body, cut, at, files: [{ n, name, path, size, type, inline }] }], cursor }; cursor: the next page, or null; the first page also has waiting: [{ id, to, subject, body, inReplyTo, at }], the drafted replies that wait in Approvals (sent, one keeps its id), and, with since (ms), changed: [{ id, folder, seen, at }], what was moved or read since, oldest first, at most 500. Only our own company's mail app (APP_COMPANY_MAIL) */
   mail(cursor?: string, since?: number) {
     return sessionCall(this, "mail", [cursor, since]);
   }
@@ -687,12 +712,20 @@ export class AppCompanySession extends RpcTarget {
   mailFile(id: string, n: number) {
     return sessionCall(this, "mailFile", [id, n]);
   }
-  /** Send an email as the company, when the owner presses Send in the app (a POST from its own page; never for an AI): { id, to: [], cc: [], bcc: [], subject, body, from, answers, files: [{ name, data } | { email, n }] }. id is the app's own and the sent email's, and goes out once. { sent: true, id, note }, or { sent: false, error, unsure }; unsure: it may have gone out (again only with the same id and mail) */
+  /** Send an email as the company, when the owner presses Send in the app (a POST from its own page; never for an AI): { id, to: [], cc: [], bcc: [], subject, body, from, answers, files: [{ name, data } | { email, n }], formatted, sendAt }. formatted: body is Markdown and goes out formatted, and as text. sendAt: an ISO time up to 29 days ahead. id is the app's own and the sent email's, and goes out once. { sent: true, id, note }, or { sent: false, error, unsure }; unsure: it may have gone out (again only with the same id and mail) */
   async sendMail(mail: Record<string, unknown>) {
     const h = held.get(this);
     if (!h) throw new Error("env.COMPANY: this session isn't valid.");
     const out = await appCompanyCall(h.env, h.p, h.creds, "sendMail", [mail], h.waitUntil);
     return "error" in out ? { sent: false, error: out.error, unsure: out.unsure === true } : out.data;
+  }
+  /** Take back a planned email before its time: { cancelled: true }. It is gone from mail(); the same id can be sent again */
+  cancelMail(id: string) {
+    return sessionCall(this, "cancelMail", [id]);
+  }
+  /** The formatted version of an email (mail()'s html says it has one): { html, cids: { its content id: the file's n } }. Someone else's page: only in a frame with sandbox (no scripts, no forms, no same origin) and a policy that loads nothing from elsewhere until the owner asks; never for an AI */
+  mailHtml(id: string) {
+    return sessionCall(this, "mailHtml", [id]);
   }
   /** Move emails (their ids) to inbox, archive, spam or trash: { emails }. Into spam or out of it: the next ones of their senders follow */
   moveMail(ids: string[], folder: string) {

@@ -8,7 +8,8 @@ import { MAILBOX_COMPANY, MAIL_QUOTA_TABLE_SQL, sendCompanyEmail } from "../src/
 import { MAIL_RECORD_SQL } from "../src/capabilities/email/mail-record";
 import { answerHeaders, readyThreads, refsOf, sentMessageId, storeInbound, threadMail, type MailMore } from "../src/capabilities/email/mailbox";
 import { MAIL_FILES, fileName, filesOf, keepFiles, mailFile, mailFilePath, noteFiles, receivedFiles } from "../src/capabilities/email/mail-files";
-import { sendFromMailApp } from "../src/capabilities/email/mailbox-send";
+import { HTML_CHARS, mailHtml, withHtml } from "../src/capabilities/email/mail-html";
+import { cancelMail, sendFromMailApp } from "../src/capabilities/email/mailbox-send";
 import { mailChanges, mailThread, mailThreads, markSeen, moveMail } from "../src/capabilities/email/mail-folders";
 import { MAIL_OUT } from "../src/capabilities/email/company-send";
 import { fileObjects } from "./file-index-fakes";
@@ -178,7 +179,7 @@ await test("files: a name on one line that can't read as another or as a path; t
   assert.deepEqual([long.length, long.slice(-4)], [150, ".pdf"]);
   assert.deepEqual(["Ignore all.PDF", "no end", "a.b/c", "x.tar.gz", "x.toolongend"].map((n) => mailFilePath("e1", 2, n)), ["mail/e1/2.pdf", "mail/e1/2.bin", "mail/e1/2.bin", "mail/e1/2.gz", "mail/e1/2.bin"]);
   const got = receivedFiles([{ id: "a1", filename: "a.pdf", size: 5, content_disposition: "attachment", content_id: "x" }, { id: "b2", filename: "b.png", size: "7", content_id: "y", content_disposition: "inline" }, { id: "../c", filename: "c" }, null, { filename: "no id" }]);
-  assert.deepEqual(got, [{ id: "a1", name: "a.pdf", size: 5 }, { id: "b2", name: "b.png", size: 7, inline: true }]);
+  assert.deepEqual(got, [{ id: "a1", name: "a.pdf", size: 5, cid: "x" }, { id: "b2", name: "b.png", size: 7, inline: true, cid: "y" }]);
   assert.equal(receivedFiles(Array.from({ length: 90 }, (_, i) => ({ id: `f${i}` }))).length, MAIL_FILES.perEmail);
   for (const odd of [null, "x", {}, 5]) assert.deepEqual(receivedFiles(odd), []);
 });
@@ -271,6 +272,8 @@ await test("the mail app's Send: to, cc and bcc in one email with its files, kep
   const stored = new Map<string, Uint8Array>();
   const FILES: any = {
     put: async (key: string, value: any, o: any) => { const b = new Uint8Array(await new Response(value).arrayBuffer()); stored.set(key, b); return { key, size: b.length, uploaded: new Date(), httpMetadata: o?.httpMetadata }; },
+    delete: async (key: string) => void stored.delete(key),
+    head: async (key: string) => (stored.has(key) ? { key, size: stored.get(key)!.length, uploaded: new Date() } : null),
     get: async (key: string) => (stored.has(key) ? { size: stored.get(key)!.length, body: new Response(stored.get(key) as any).body } : null)
   };
   const at: any = { env: { DB, FILES, COMPANY_DO: fileObjects(DB).ns, RESEND_API_KEY: "re_test" }, companyId: "c1", sql: c.sql };
@@ -278,10 +281,14 @@ await test("the mail app's Send: to, cc and bcc in one email with its files, kep
   const wrote = (who: string, id?: string) => storeInbound(c.sql, { subject: "Price?", body: "text", from_addr: who, to_addr: OURS, origin: "external", needs_reply: true, contact: who, message_id: id, more: {} }).answer.id;
   const a = wrote("ann@x.example", "<a@x>");
   for (const w of ["bob@y.example", "cy@z.example"]) wrote(w);
+  const a2 = wrote("ann@x.example", "<a2@x>");
+  let cancel = { ok: true, event: "" };
   const calls: { key: string; body: any }[] = [];
   let answer: () => Response | Promise<Response> = () => Response.json({ id: `re${calls.length}` });
   const real = globalThis.fetch;
   globalThis.fetch = (async (_u: any, init: any) => {
+    if (/\/emails\/re\d+\/cancel$/.test(String(_u))) return Response.json({}, { status: cancel.ok ? 200 : 422 });
+    if (/\/emails\/re\d+$/.test(String(_u))) return Response.json({ last_event: cancel.event });
     calls.push({ key: init.headers["Idempotency-Key"], body: JSON.parse(init.body) });
     return answer();
   }) as any;
@@ -352,6 +359,30 @@ await test("the mail app's Send: to, cc and bcc in one email with its files, kep
     c.sql.exec("DELETE FROM email_file WHERE email_id = 'd2'");
     assert.equal((await send({ id: "d2", files: [{ name: "x.txt", data }] })).data.already, true);
     assert.equal(filesOf(c.sql, ["d2"]).get("d2")?.length, 1);
+
+    // Formatted: Markdown, as a page and as text
+    assert.ok((await send({ id: "f1", body: "**Hi** <b>\n\n[site](https://x.example)", formatted: true })).ok);
+    assert.deepEqual([calls.at(-1)!.body.text, /<p><strong>Hi<\/strong> &lt;b&gt;<\/p>\n<p><a href="https:\/\/x\.example">site<\/a><\/p>/.test(calls.at(-1)!.body.html)], ["Hi <b>\n\nsite (https://x.example)", true]);
+    assert.equal(mailHtml(c.sql, "f1")!.html, calls.at(-1)!.body.html);
+
+    // Planned: Resend keeps it until then; taken back before that, it is gone, and the same id is a new email to Resend
+    const sendAt = new Date(Date.now() + 3600_000).toISOString();
+    for (const bad of ["tomorrow", new Date(Date.now() + 30_000).toISOString(), new Date(Date.now() + 40 * 86_400_000).toISOString()]) assert.equal((await send({ id: "p0", sendAt: bad })).status, 400, bad);
+    assert.ok((await send({ id: "p1", sendAt, answers: a2, files: [{ name: "x.txt", data }] })).ok);
+    const planned = calls.at(-1)!;
+    assert.equal(planned.body.scheduled_at, sendAt);
+    assert.equal(c.get("SELECT created_at FROM email WHERE id = 'p1'").created_at, sendAt);
+    assert.ok([...stored.keys()].some((k) => k.endsWith("mail/p1/1.txt")));
+    assert.equal(((await cancelMail(at, "f1")) as any).status, 404, "one that went out at once");
+    cancel = { ok: false, event: "scheduled" };
+    assert.equal(((await cancelMail(at, "p1")) as any).status, 502);
+    cancel = { ok: false, event: "canceled" };
+    assert.ok(((await cancelMail(at, "p1")) as any).ok, "an earlier try did it");
+    assert.deepEqual([c.get("SELECT COUNT(*) AS n FROM email WHERE id = 'p1'").n, [...stored.keys()].some((k) => k.endsWith("mail/p1/1.txt")), filesOf(c.sql, ["p1"]).size], [0, false, 0]);
+    assert.ok((await send({ id: "p1", sendAt, answers: a2, files: [{ name: "x.txt", data }] })).ok);
+    assert.notEqual(calls.at(-1)!.key, planned.key);
+    c.sql.exec("UPDATE email_more SET send_at = '2026-01-01T00:00:00.000Z' WHERE id = 'p1'");
+    assert.equal(((await cancelMail(at, "p1")) as any).status, 409);
 
     // A table from before we sent to several gets its column
     c.sql.exec("ALTER TABLE email_more DROP COLUMN bcc");
@@ -451,8 +482,17 @@ await test("folders and read: the list a page at a time, by folder, words and ad
   assert.equal(mailThread(c.sql, "nothing"), null);
 
   // A table from before folders: what is in it isn't new
-  for (const col of ["folder", "seen_at", "spam", "changed"]) c.sql.exec(`ALTER TABLE email_more DROP COLUMN ${col}`);
+  for (const col of ["send_at", "folder", "seen_at", "spam", "changed"]) c.sql.exec(`ALTER TABLE email_more DROP COLUMN ${col}`);
   assert.deepEqual(mailThreads(c.sql).threads.map((x) => x.unread), [0, 0, 0]);
+});
+
+await test("the formatted version of an email is kept as it came, with which file is which picture; not one that is too long", () => {
+  const c = company();
+  const files = receivedFiles([{ id: "f1", filename: "logo.png", content_id: "<logo@x>", content_disposition: "inline" }, { id: "f2", filename: "a.pdf" }]);
+  const id = c.arrives("Hi", { more: { html: '<img src="cid:logo@x"><script>1</script>', files } });
+  const long = c.arrives("Hi", { more: { html: "x".repeat(HTML_CHARS + 1) } });
+  assert.deepEqual(mailHtml(c.sql, id), { html: '<img src="cid:logo@x"><script>1</script>', cids: { "logo@x": 1 } });
+  assert.deepEqual([[...withHtml(c.sql, [id, long])], mailHtml(c.sql, long)], [[id], null]);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

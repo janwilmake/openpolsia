@@ -392,7 +392,7 @@ export function markdownToHtml(md: string): string {
   return out.join("\n");
 }
 
-const markdownText = (md: string) => String(md).replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, "$1 ($2)").replace(/\*\*([^*]+)\*\*/g, "$1").trim();
+export const markdownText = (md: string) => String(md).replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, "$1 ($2)").replace(/\*\*([^*]+)\*\*/g, "$1").trim();
 
 export interface Rendered {
   subject: string;

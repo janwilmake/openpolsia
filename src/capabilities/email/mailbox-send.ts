@@ -8,8 +8,10 @@
 // takes the same email again, as long as Resend keeps the key.
 import { MAIL_OUT, postCompanyEmail } from "./company-send";
 import { filesPrefix } from "../files/doc-files";
-import { filesOf, keepSent, mailFile, type FilesAt } from "./mail-files";
-import { answerHeaders } from "./mailbox";
+import { dropSent, filesOf, keepSent, mailFile, type FilesAt } from "./mail-files";
+import { dropHtml } from "./mail-html";
+import { answerHeaders, readyThreads } from "./mailbox";
+import { markdownText, markdownToHtml } from "./newsletter";
 import { CARD_TABLE_SQL } from "../../platform/cards";
 import { sha256Hex } from "../../platform/encode";
 import { shortHash, type MailSender } from "./mail";
@@ -19,6 +21,13 @@ const no = (error: string, status = 400): Out => ({ error, status });
 const text = (v: unknown, max: number): string | null => (typeof v === "string" && v.length <= max ? v : null);
 const ID = /^[\w-]{1,64}$/;
 
+/** How far ahead an email can be planned (Resend: 30 days) */
+const PLAN = { fromMs: 2 * 60_000 - 5000, toMs: 29 * 86_400_000 } as const;
+
+const OFF_SQL = `CREATE TABLE IF NOT EXISTS email_off (
+  id TEXT PRIMARY KEY, -- of a planned email that was cancelled
+  n INTEGER NOT NULL -- how often: sent again, it is another email to Resend
+)`;
 const TRY_SQL = `CREATE TABLE IF NOT EXISTS email_try (
   id TEXT PRIMARY KEY, -- the email's
   made TEXT NOT NULL, -- a hash of what is in it
@@ -34,7 +43,9 @@ const sending = new Set<string>();
 
 /** mail: { id, to: [], cc?: [], bcc?: [], subject, body, from?, answers? (the
  *  id of the email it answers), files?: [{ name, data } | { email, n }] (a
- *  new one, or a file of an email we have) } */
+ *  new one, or a file of an email we have), formatted? (body is Markdown: it
+ *  goes out formatted, and as plain text), sendAt? (ISO: later, until then
+ *  cancelMail takes it back) } */
 export async function sendFromMailApp(sender: MailSender & { companyId: string }, at: FilesAt, input: unknown): Promise<Out> {
   const m = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
   const list = (v: unknown): string[] | null => (v === undefined || v === null ? [] : Array.isArray(v) && v.length <= MAIL_OUT.people && v.every((a) => typeof a === "string") ? v : null);
@@ -47,6 +58,8 @@ export async function sendFromMailApp(sender: MailSender & { companyId: string }
   if (!to || !cc || !bcc) return no(`sendMail(mail): to, cc and bcc are lists of addresses, at most ${MAIL_OUT.people} together.`);
   if (!subject || !body?.trim()) return no("sendMail(mail): a subject (at most 500 characters) and a text are needed.");
   if (!Array.isArray(given) || given.length > MAIL_OUT.files) return no(`sendMail(mail): files is a list of at most ${MAIL_OUT.files}.`);
+  const sendAt = m.sendAt === undefined || m.sendAt === null ? undefined : new Date(text(m.sendAt, 40) ?? "");
+  if (sendAt && Number.isNaN(sendAt.getTime())) return no("sendMail(mail): sendAt is an ISO time.");
   const answers = m.answers === undefined || m.answers === null ? undefined : text(m.answers, 64) ?? "";
   const known = (x: string) => [...at.sql.exec("SELECT origin FROM email WHERE id = ? AND copy_of IS NULL", x)][0] as { origin: string } | undefined;
   if (answers !== undefined && !known(answers)) return no("The email this answers isn't here any more.", 404);
@@ -82,16 +95,19 @@ export async function sendFromMailApp(sender: MailSender & { companyId: string }
     if ("error" in files) return files;
     const from = typeof m.from === "string" ? m.from.slice(0, 254) : "";
     // (as a reply card's, cards.ts: changed after a clear no, it is another email to Resend)
-    const made = await shortHash(JSON.stringify([to, cc, bcc, subject, body, from, answers ?? "", await Promise.all(files.map(async (f) => [f.name, await sha256Hex(f.data as Uint8Array<ArrayBuffer>)]))]));
+    const made = await shortHash(JSON.stringify([to, cc, bcc, subject, body, from, answers ?? "", m.formatted === true, sendAt?.toISOString() ?? "", await Promise.all(files.map(async (f) => [f.name, await sha256Hex(f.data as Uint8Array<ArrayBuffer>)]))]));
+    sql.exec(OFF_SQL);
+    const off = Number(([...sql.exec("SELECT n FROM email_off WHERE id = ?", id)][0] as { n: number } | undefined)?.n) || 0;
     const earlier = tried();
     if (earlier && earlier.made !== made) return no("It isn't clear whether this email went out, so it can't change now. Send it again as it was, or check with the person first.", 409);
     if (earlier && Date.now() - earlier.at > AGAIN_MS) return no("This was tried too long ago to try again safely. Check with the person whether it arrived.", 409);
+    if (!earlier && sendAt && !(sendAt.getTime() > Date.now() + PLAN.fromMs && sendAt.getTime() < Date.now() + PLAN.toMs)) return no("An email can be planned from 2 minutes to 29 days ahead.");
     const headers = earlier ? earlier.headers : JSON.stringify(answers ? answerHeaders(sql, answers) : {});
     if (!earlier) sql.exec("INSERT INTO email_try (id, made, headers, at) VALUES (?, ?, ?, ?)", id, made, headers, Date.now());
     const out = await postCompanyEmail(
       sender,
-      { to, cc, bcc, subject, body, ...(from ? { from } : {}), files },
-      { idempotencyKey: `mail-${id}-${made}`, emailId: id, headers: JSON.parse(headers), ...(answers ? { inReplyToEmailId: answers } : {}) }
+      { to, cc, bcc, subject, body: m.formatted === true ? markdownText(body) : body, ...(m.formatted === true ? { html: formatted(body) } : {}), ...(from ? { from } : {}), files, ...(sendAt ? { sendAt: sendAt.toISOString() } : {}) },
+      { idempotencyKey: `mail-${id}-${made}${off ? `-${off}` : ""}`, emailId: id, headers: JSON.parse(headers), ...(answers ? { inReplyToEmailId: answers } : {}) }
     );
     if ("error" in out) {
       // (a no to a second try says nothing about the first)
@@ -104,6 +120,41 @@ export async function sendFromMailApp(sender: MailSender & { companyId: string }
   try {
     const out = await send();
     return "error" in out && tried() ? { ...out, unsure: true } : out;
+  } finally {
+    sending.delete(key);
+  }
+}
+
+/** An email's Markdown as a plain page: no look of ours, it is a person's letter */
+const formatted = (md: string): string => `<!doctype html><html><body style="font:15px/1.5 -apple-system,Segoe UI,Helvetica,Arial,sans-serif">${markdownToHtml(md)}</body></html>`;
+
+/** Take back a planned email before it goes out. It is gone from the
+ *  company's mail then; the app keeps its draft, and can send it again. */
+export async function cancelMail(at: FilesAt, id: string): Promise<{ ok: true; data: { cancelled: true } } | { error: string; status: number }> {
+  const { sql } = at;
+  const key = `${at.companyId}/${id}`;
+  if (sending.has(key)) return { error: "This email is being sent.", status: 409 };
+  sending.add(key);
+  try {
+    readyThreads(sql);
+    const e = [...sql.exec("SELECT m.resend_id, m.send_at, m.thread FROM email_more m JOIN email e ON e.id = m.id WHERE m.id = ? AND e.origin = 'sent'", id)][0] as { resend_id: string | null; send_at: string | null; thread: string } | undefined;
+    if (!e?.resend_id || !e.send_at) return { error: "This email isn't planned.", status: 404 };
+    if (Date.parse(e.send_at) <= Date.now()) return { error: "This email went out already.", status: 409 };
+    const url = `https://api.resend.com/emails/${encodeURIComponent(e.resend_id)}`;
+    const ask = (path: string, method: string) =>
+      fetch(url + path, { method, headers: { Authorization: `Bearer ${at.env.RESEND_API_KEY}` }, signal: AbortSignal.timeout(20_000) })
+        .then(async (r) => ({ ok: r.ok, json: (await r.json().catch(() => null)) as { last_event?: unknown } | null }))
+        .catch(() => ({ ok: false, json: null }));
+    // (no clear yes: how it stands, also when an earlier try did it)
+    if (!(await ask("/cancel", "POST")).ok && !/^cancell?ed$/.test(String((await ask("", "GET")).json?.last_event))) return { error: "It couldn't be taken back. Unless this works before its time, it goes out.", status: 502 };
+    sql.exec(OFF_SQL);
+    sql.exec("INSERT INTO email_off (id, n) VALUES (?, 1) ON CONFLICT(id) DO UPDATE SET n = n + 1", id);
+    // (it started a conversation others are in by now: their id for it stays)
+    sql.exec("DELETE FROM email WHERE id = ?", id);
+    sql.exec("DELETE FROM email_more WHERE id = ?", id);
+    dropHtml(sql, id);
+    await dropSent(at, id);
+    return { ok: true, data: { cancelled: true } };
   } finally {
     sending.delete(key);
   }

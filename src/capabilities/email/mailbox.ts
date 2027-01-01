@@ -14,6 +14,7 @@
 // email shows its own sender, and who may be mailed doesn't look at threads.
 import { addressIn } from "./mail";
 import { outreachInbound, recordContact, type OutreachSuppressReason } from "./outreach";
+import { keepHtml } from "./mail-html";
 import { noteFiles, type ReceivedFile } from "./mail-files";
 import { topicOf } from "./quoted-mail";
 import { arrived, spamWhy } from "./mail-folders";
@@ -29,7 +30,8 @@ const MORE_SQL = `CREATE TABLE IF NOT EXISTS email_more (
   folder TEXT, -- archive, spam or trash; NULL: the inbox, or Sent (mail-folders.ts)
   seen_at TEXT, -- read by the owner; one we sent: NULL
   spam TEXT, -- why it came in as spam
-  changed INTEGER -- when its folder or seen_at last did
+  changed INTEGER, -- when its folder or seen_at last did
+  send_at TEXT -- one of ours that was planned: when it goes out
 );
 CREATE INDEX IF NOT EXISTS email_more_thread ON email_more (thread);
 CREATE INDEX IF NOT EXISTS email_more_resend ON email_more (resend_id) WHERE resend_id IS NOT NULL;`;
@@ -46,6 +48,10 @@ export interface MailMore {
   answers?: string;
   /** The files it came with (mail-files.ts) */
   files?: ReceivedFile[];
+  /** Its formatted version (mail-html.ts) */
+  html?: string;
+  /** Ours: when it goes out, later than now */
+  sendAt?: string;
 }
 
 /** Message-IDs kept of one email: a thread's first and its last ones */
@@ -112,14 +118,15 @@ const list = (v?: string[]) => (v?.length ? JSON.stringify(v.slice(0, LIST_MAX))
 function put(sql: any, e: MailRow, m: MailMore): void {
   const refs = m.answers ? answering(sql, m.answers) : refsOf(m.refs);
   sql.exec(
-    "INSERT INTO email_more (id, thread, refs, resend_id, to_all, cc, bcc) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+    "INSERT INTO email_more (id, thread, refs, resend_id, to_all, cc, bcc, send_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
     e.id,
     threadOf(sql, e, refs, m.answers),
     refs.join(" ") || null,
     m.resendId || null,
     list(m.toAll),
     list(m.cc),
-    list(m.bcc)
+    list(m.bcc),
+    m.sendAt || null
   );
 }
 
@@ -134,6 +141,7 @@ const hasThreads = (sql: any) => {
     for (const c of ["folder TEXT", "seen_at TEXT", "spam TEXT", "changed INTEGER"]) sql.exec(`ALTER TABLE email_more ADD COLUMN ${c}`);
     sql.exec("UPDATE email_more SET seen_at = ?", new Date().toISOString());
   }
+  if (made && !has("send_at")) sql.exec("ALTER TABLE email_more ADD COLUMN send_at TEXT");
   return !!made;
 };
 
@@ -263,6 +271,13 @@ export function storeInbound(
       try {
         sql.exec("INSERT INTO email_more (id, thread, folder, spam) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING", id, id, spam ? "spam" : null, spam || null);
       } catch {}
+    }
+  }
+  if (body.more?.html) {
+    try {
+      keepHtml(sql, id, body.more.html, body.more.files);
+    } catch (e) {
+      console.error("an email's formatted version not kept", String(e).slice(0, 200));
     }
   }
   if (body.more?.files?.length && body.received_id) {
