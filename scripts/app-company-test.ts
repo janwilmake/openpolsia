@@ -939,6 +939,8 @@ await test("phone and deletePhone: both regions in one list, page by page; a del
     let reply: any = { status: 200, contentType: "application/json", body: JSON.stringify({ sent: true }) };
     inboxCo.apps.deliverPhone = (async (app: string, env: string, r: any) => (told.push([app, env, r.path, Object.fromEntries(new URLSearchParams(r.body))]), reply)) as any;
     const answer = (id: unknown, text: unknown, opts?: unknown) => press("answerText", [id, text, opts]);
+    // A refusal is an answer, not an error (the app reads an error as "may have gone out")
+    const refused = (r: any, why: RegExp) => (assert.deepEqual([r.ok, r.data?.sent, r.data?.unsure], [true, false, false]), assert.match(r.data.error, why));
     assert.deepEqual((await answer(sid("SM", 1), " Hello & welcome ")).data, { sent: true });
     const { Key, ...rest } = told[0][3];
     assert.deepEqual([told[0].slice(0, 3), rest, /^[0-9a-f]{64}$/.test(Key)], [["line", "production", "/phone/reply"], { MessageSid: sid("SM", 1), To: THEM, Body: "Hello & welcome" }, true]);
@@ -952,12 +954,12 @@ await test("phone and deletePhone: both regions in one list, page by page; a del
     reply = { status: 200, contentType: "application/json", body: JSON.stringify({ error: "This person replied STOP." }) };
     assert.deepEqual((await answer(sid("SM", 1), "Hello")).data, { sent: false, unsure: false, error: "This person replied STOP." });
     reply = { status: 404, contentType: "", body: "" };
-    assert.match((await answer(sid("SM", 1), "Hello")).error, /can't answer texts yet/);
+    refused(await answer(sid("SM", 1), "Hello"), /can't answer texts yet/);
     told.length = 0;
-    for (const n of [2, 3]) assert.match((await answer(sid("SM", n), "Hello")).error, /Only a text that came in/);
-    assert.match((await answer(sid("SM", 4), "Hello")).error, /no phone app/);
-    assert.equal((await answer(sid("SM", 9), "Hello")).status, 404);
-    for (const [id, text] of [[sid("CA", 1), "Hello"], ["SM1", "Hello"], [sid("SM", 1), " "], [sid("SM", 1), "x".repeat(1001)], [sid("SM", 1), 5]]) assert.equal((await answer(id, text)).status, 400);
+    for (const n of [2, 3]) refused(await answer(sid("SM", n), "Hello"), /Only a text that came in/);
+    refused(await answer(sid("SM", 4), "Hello"), /no phone app/);
+    refused(await answer(sid("SM", 9), "Hello"), /isn't there any more/);
+    for (const [id, text] of [[sid("CA", 1), "Hello"], ["SM1", "Hello"], [sid("SM", 1), " "], [sid("SM", 1), "x".repeat(1001)], [sid("SM", 1), 5]]) refused(await answer(id, text), /./);
     assert.deepEqual(told, [], "nothing of these reached the app");
   } finally {
     globalThis.fetch = before;
