@@ -1248,6 +1248,9 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     ["resend.com/docs/mcp-server", "developers.mailersend.com/mcp", "sidemail.io/docs/mcp-server/", "elasticemail.com/mcp", "docs.mailtrap.io/for-ai-agents/tools/mcp-server", "github.com/mailgun/mailgun-mcp-server", "github.com/ActiveCampaign/postmark-mcp", "OpenPolsia (ours)", "Choose one of the seven"].every((t) => m.GUIDE_PAGES["/email"].includes(t)) &&
       m.GUIDE_PAGES["/agents"].includes('href="/email#mcp-servers"')
   );
+  // Google isn't the only way in (sign-in-choices.ts): a guide that tells how to sign in to us names the others too
+  const googleOnly = Object.entries(m.GUIDE_PAGES).filter(([, h]) => /[Ss]ign(s|ed)? in with Google(?!, Microsoft)|same Google account/.test(h));
+  check("every guide that says how to sign in names Google, Microsoft and the emailed link", googleOnly.length === 0 && m.GUIDE_PAGES["/claude"].includes("Sign in with Google, Microsoft or a link we email you"), googleOnly.map(([p]) => p).join(", "));
   // Email on an own domain asks for more than a card (paywall.ts mail_domain): the guides say so
   for (const p of ["/email", "/can-claude-build-a-website", "/can-chatgpt-build-a-website", "/can-grok-build-a-website"])
     check(`${p}: email on your domain names the top-up or auto-recharge`, !/\(with a saved card\)|Yes, with a saved card;/.test(m.GUIDE_PAGES[p]) && m.GUIDE_PAGES[p].includes("with a saved card and auto-recharge or a monthly top-up"));
