@@ -15,11 +15,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fakeCompany } from "./app-fakes";
+import { argsSummary, errorSummary } from "../src/mcp/mcp";
 import { COMPUTER_COMPANY } from "../src/capabilities/computer/computer-work";
 import { USE_KINDS } from "../src/capabilities/payments/finances";
 import { RESEARCH_READS } from "../src/capabilities/research/catalog";
 import { RESEARCH_CREDIT_MICROS, RESEARCH_KIND, RESEARCH_LABEL, RESEARCH_OPEN, researchPrice, researchUsd } from "../src/capabilities/research/research-price";
-import { RESEARCH_CLOSED, RESEARCH_LONG_MINUTES, RESEARCH_MOST_TEXT, RESEARCH_OWNER_DAY, RESEARCH_PLATFORM_DAY, findReads, pickFields, readQuery, readsFor } from "../src/capabilities/research/research";
+import { RESEARCH_CLOSED, RESEARCH_CUT_OFF_MS, RESEARCH_LONG_MINUTES, RESEARCH_MOST_TEXT, RESEARCH_OWNER_DAY, RESEARCH_PLATFORM_DAY, findReads, pickFields, readQuery, readsFor } from "../src/capabilities/research/research";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { SHOWN_USE_SQL, SPEND_KINDS_SQL } from "../src/platform/pricing";
 import { PROCESSORS } from "../src/platform/subprocessors";
@@ -59,7 +60,26 @@ const migrate = (m: string) => main.exec(readFileSync(join(ROOT, `migrations/${m
 migrate("0001_auth");
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT, brand TEXT, customer_data_at TEXT);`);
 for (const m of ["0010_alert_log", "0013_daily_caps", "0038_mcp", "0055_wallet"]) migrate(m);
-const DB = d1(main);
+const real = d1(main);
+/** Set: what D1 does wrong with a statement (its SQL and arguments), before or after it ran */
+let broken: ((q: string, args: unknown[]) => "before" | "after" | null) | null = null;
+const DB = {
+  ...real,
+  prepare: (q: string) => {
+    const wrap = (s: any, args: unknown[]): any => ({
+      ...s,
+      bind: (...a: unknown[]) => wrap(s.bind(...a), a),
+      run: async () => {
+        const when = broken?.(q, args);
+        if (when === "before") throw new Error("D1 down");
+        const out = await s.run();
+        if (when === "after") throw new Error("D1 connection lost");
+        return out;
+      }
+    });
+    return wrap(real.prepare(q), []);
+  }
+} as unknown as D1Database;
 const now = new Date().toISOString();
 for (const u of ["u_own", "u_sam"]) main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(u, u, `${u}@example.com`, now, now);
 for (const [id, u] of [[COMPUTER_COMPANY, "u_own"], ["ours", "u_own"], ["shop", "u_sam"]]) main.prepare(`INSERT INTO "company" (id, user_id, name, slug, created_at) VALUES (?, ?, ?, ?, ?)`).run(id, u, id, id, now);
@@ -86,7 +106,7 @@ const says = (body: Record<string, unknown>, status = 200) => () => Response.jso
 
 const rows = () => (main.prepare(`SELECT * FROM wallet_ledger WHERE kind = 'research' ORDER BY id`).all() as any[]).map((r) => ({ ...r }));
 /** Credits the wallet paid in all */
-const paid = () => -rows().reduce((n, r) => n + Number(r.amount_micros), 0) / RESEARCH_CREDIT_MICROS;
+const paid = () => (0 - rows().reduce((n, r) => n + Number(r.amount_micros), 0)) / RESEARCH_CREDIT_MICROS;
 const cap = (kind: string) => Number((main.prepare(`SELECT n FROM daily_cap WHERE kind = ?`).get(kind) as any)?.n ?? 0);
 const setCap = (kind: string, n: number) => main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, ?, ?)`).run(now.slice(0, 10), kind, n);
 const reset = (usd = 5) => {
@@ -196,6 +216,8 @@ await test("only: these fields, also of each in a list; a long answer is cut and
 await test("nothing paid: no answer, an error, not found, a redirect, a cached one; what was taken and the day's credits are back", async () => {
   for (const [what, a] of [
     ["down", () => new Response("<html>", { status: 502 })],
+    ["their fault, charged", says({ credits_charged: 1, message: "Oops" }, 502)],
+    ["our account, charged", says({ credits_charged: 1, message: "Bad key" }, 401)],
     ["no JSON", () => new Response("<html>")],
     ["lost", () => Promise.reject(new TypeError("handle=acme"))],
     ["404", says({ credits_charged: 0, message: "No such account" }, 404)],
@@ -251,6 +273,66 @@ await test("a dear read: its price first and nothing asked; then at most that pr
   await call({ ...LONG, maxUsd: 2 });
   assert.equal(paid(), 1 + 10 * RESEARCH_LONG_MINUTES, "never more than said");
   assert.match(logged.join(), /more than its price/);
+});
+
+await test("cut off, D1's answer lost, or not given back: nothing stays charged without an answer, and nothing is given back twice", async () => {
+  const READ = { read: PROFILE, args: { handle: "acme" } };
+  const booked = (q: string, args: unknown[], ref: RegExp) => /INTO wallet_ledger/.test(q) && args.some((a) => typeof a === "string" && ref.test(a));
+  const openRows = () => (co.sql.exec("SELECT ref, cost FROM research_open").toArray() as any[]).length;
+  const later = () => co.sql.exec("UPDATE research_open SET at = at - ?", RESEARCH_CUT_OFF_MS + 1000);
+  try {
+    // The charge landed, but its answer was lost: given back at once, nothing read
+    reset();
+    broken = (q, a) => (booked(q, a, /^research:ours:[\w-]+$/) ? "after" : null);
+    assert.match((await call(READ)).json.error, /couldn't be charged/);
+    assert.deepEqual([seen.length, rows().length, paid(), openRows(), cap("research")], [0, 2, 0, 0, 0]);
+
+    // It can't be given back now: said so, and given back at a later call, once
+    reset();
+    answer = says({ credits_charged: 0, message: "No such account" }, 404);
+    broken = (q, a) => (booked(q, a, /:back$/) ? "before" : null);
+    assert.match((await call(READ)).json.note, /given back at a later/);
+    assert.deepEqual([paid(), openRows()], [1, 1]);
+    broken = null;
+    await call({ find: "tiktok" });
+    assert.equal(paid(), 1, "not yet: it could still run");
+    later();
+    await call({ find: "tiktok" });
+    await call({ find: "tiktok" });
+    assert.deepEqual([paid(), openRows(), rows().length], [0, 0, 2]);
+
+    // Given back, but that answer was lost: not twice
+    reset();
+    answer = says({ credits_charged: 0, message: "No such account" }, 404);
+    broken = (q, a) => (booked(q, a, /:back$/) ? "after" : null);
+    assert.equal((await call(READ)).json.note, undefined);
+    assert.deepEqual([paid(), openRows(), rows().length], [0, 0, 2]);
+    broken = null;
+
+    // Cut off while it read (the object restarted)
+    reset();
+    answer = () => new Promise<Response>(() => {});
+    void call(READ);
+    for (let i = 0; i < 200 && !seen.length; i++) await new Promise((ok) => setTimeout(ok, 5));
+    assert.deepEqual([seen.length, paid(), openRows()], [1, 1, 1]);
+    later();
+    await call({ find: "tiktok" });
+    assert.deepEqual([paid(), openRows()], [0, 0]);
+  } finally {
+    broken = null;
+  }
+  reset();
+  await call(READ);
+  later();
+  await call({ find: "tiktok" });
+  assert.deepEqual([paid(), openRows()], [1, 0], "a read that was paid stays paid");
+});
+
+await test("the activity: the read's name only, never whose page", () => {
+  for (const a of [{ read: PROFILE, args: { handle: "jane_doe" } }, { read: PROFILE, handle: "jane_doe" }, { read: `${PROFILE}?handle=jane_doe` }, { read: "https://www.tiktok.com/@jane_doe" }, { find: "jane_doe" }, { read: PROFILE, only: ["jane_doe"] }]) assert.doesNotMatch(argsSummary(a, "research"), /jane/);
+  assert.match(argsSummary({ read: PROFILE, args: { handle: "jane_doe" } }, "research"), /tiktok\/profile/);
+  const error = "Not found or not public: <<<UNTRUSTED INPUT id=1: the research service>>>\nAccount jane_doe is private\n<<<END UNTRUSTED INPUT id=1>>>";
+  assert.doesNotMatch(errorSummary({ content: [{ type: "text", text: JSON.stringify({ error }) }], isError: true } as any, "research"), /jane/);
 });
 
 await test("a wallet that can't pay, or for one of two at once: nothing read for it", async () => {
