@@ -68,6 +68,10 @@ await test("Message-IDs: only well-formed ones, each once; of a long list the fi
   const many = refsOf(Array.from({ length: 50 }, (_, i) => `<${i}@x>`).join(" "));
   assert.deepEqual([many.length, many[0], many[1], many.at(-1)], [20, "<0@x>", "<31@x>", "<49@x>"]);
   assert.deepEqual(refsOf(undefined), []);
+  assert.deepEqual(refsOf("<a\u0085Bcc:z@x> <é@x> <ok@x>"), ["<ok@x>"]);
+  // Long ones: still the first and the last, never a header too long to send
+  const long = refsOf(Array.from({ length: 20 }, (_, i) => `<${i}-${"x".repeat(240)}@x>`).join(" "));
+  assert.ok(long.join(" ").length <= 2000 && long[0].startsWith("<0-") && long.at(-1)!.startsWith("<19-"));
 });
 
 await test("an answer is in the thread of the email it names, whatever its subject and sender; a stranger's Message-ID starts a new one", () => {
@@ -89,7 +93,7 @@ await test("without Message-IDs: an answer with the same subject to or from the 
   const a = c.arrives("Price?");
   assert.equal(c.thread(c.sent("s1", "Re: Price?", "ann@x.example")), a);
   assert.equal(c.thread(c.arrives("RE: Re: price?", { from: "form@x.example", replyTo: "Ann@x.example" })), a, "its Reply-To is the person");
-  for (const id of [c.arrives("Price?"), c.arrives("Fwd: Price?"), c.arrives("Re: Price?", { from: "bob@y.example" }), c.arrives("Re: Prices?"), c.arrives("Re:")]) assert.equal(c.thread(id), id);
+  for (const id of [c.arrives("Price?"), c.arrives("Fwd: Price?"), c.arrives("Re: Price?", { from: "bob@y.example" }), c.arrives("Re: Prices?"), c.arrives("Re:"), c.arrives("Re: Price?", { from: OURS }), c.arrives("Re: Price?", { from: "bob@y.example", replyTo: OURS })]) assert.equal(c.thread(id), id);
   // Too long ago
   const old = company();
   old.sent("old", "Price?", "ann@x.example", {}, new Date(Date.now() - 200 * 86_400_000).toISOString());
@@ -103,7 +107,9 @@ await test("the emails from before are put in threads once; a copy of a colleagu
   put.run("m2", "Re: Price?", OURS, "ann@x.example", "sent", "2026-12-02T10:00:00.000Z", null);
   put.run("m1", "Price?", "ann@x.example", OURS, "external", "2026-12-01T10:00:00.000Z", null);
   put.run("cp", "Re: Price?", "ann@x.example", OURS, "external", "2026-12-03T10:00:00.000Z", "mia@home.example");
+  put.run("odd", "Re: Price?", "ann@x.example", OURS, "external", "no date", null);
   readyThreads(c.sql);
+  assert.equal(c.thread("odd"), undefined, "one that fails stops no other");
   assert.deepEqual([c.thread("m1"), c.thread("m2"), c.thread("cp")], ["m1", "m1", undefined]);
   // The first email stored after: with what is known of it
   const d = company();

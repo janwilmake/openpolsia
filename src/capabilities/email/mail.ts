@@ -559,7 +559,13 @@ export async function sendCompanyEmail(
     headers = { ...(headers || {}), ...extras.headers };
   }
   const mailbox = from.companySlug === MAILBOX_COMPANY ? await late().catch(() => null) : null;
-  if (mailbox && opts.inReplyToEmailId) headers = { ...headers, ...mailbox.answerHeaders(sql, opts.inReplyToEmailId) };
+  if (mailbox && opts.inReplyToEmailId) {
+    try {
+      headers = { ...headers, ...mailbox.answerHeaders(sql, opts.inReplyToEmailId) };
+    } catch (e) {
+      console.error("answer sent without its thread's headers", String(e).slice(0, 200));
+    }
+  }
   const kind = gate.elsewhere ? "first_contact" : "reply";
   const note = gate.optOut ? { note: "OpenPolsia added a link to stop email from the company." } : {};
   // Replies also to the sender's own mailbox (setReplyCopy)

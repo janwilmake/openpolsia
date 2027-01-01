@@ -43,15 +43,21 @@ const REFS_MAX = 20;
 const LIST_MAX = 100;
 /** How far back an answer without Message-IDs finds its thread */
 const TOPIC_DAYS = 180;
-const MESSAGE_ID = /^<[^<>\s]{1,250}>$/;
+// (printable ASCII: they go out again in our headers)
+const MESSAGE_ID = /^<[!-;=?-~]{1,250}>$/;
+/** And their length together */
+const REFS_CHARS = 2000;
 
 /** A Message-ID as we keep and send it, or null */
 export const messageIdOf = (v: unknown): string | null => (typeof v === "string" && MESSAGE_ID.test(v) ? v : null);
 
-/** The Message-IDs in a header, each once, in its order */
+/** The Message-IDs in a header, each once, in its order: of too many, the
+ *  first and the last ones */
 export function refsOf(header: unknown): string[] {
-  const all = [...new Set(String(header || "").slice(0, 20_000).match(/<[^<>\s]{1,250}>/g) ?? [])];
-  return all.length > REFS_MAX ? [all[0], ...all.slice(1 - REFS_MAX)] : all;
+  const all = [...new Set(String(header || "").slice(0, 20_000).match(/<[!-;=?-~]{1,250}>/g) ?? [])];
+  let from = Math.max(1, all.length - REFS_MAX + 1);
+  while (from < all.length - 1 && [all[0], ...all.slice(from)].join(" ").length > REFS_CHARS) from++;
+  return [...all.slice(0, 1), ...all.slice(from)];
 }
 
 const rows = (sql: any, query: string, ...args: unknown[]) => [...sql.exec(query, ...args)] as Record<string, any>[];
@@ -76,7 +82,9 @@ function threadOf(sql: any, e: MailRow, refs: string[], answers?: string): strin
   }
   const { topic, answer } = topicOf(e.subject);
   const who = (e.origin === "sent" ? e.to_addr : e.reply_to || e.from_addr).toLowerCase();
-  if (!answer || !topic || !who) return e.id;
+  // (an address of ours is in every email: who uses it as theirs is nobody we wrote with)
+  const domain = (a: string) => a.slice(a.lastIndexOf("@") + 1);
+  if (!answer || !topic || !who || domain(who) === domain((e.origin === "sent" ? e.from_addr : e.to_addr).toLowerCase())) return e.id;
   const since = new Date(Date.parse(e.created_at) - TOPIC_DAYS * 86_400_000).toISOString();
   const near = rows(
     sql,
@@ -106,13 +114,23 @@ function put(sql: any, e: MailRow, m: MailMore): void {
 
 const MAIL_ROWS = "SELECT id, subject, from_addr, to_addr, reply_to, origin, created_at FROM email WHERE copy_of IS NULL";
 
+const hasThreads = (sql: any) => rows(sql, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'email_more'").length > 0;
+
 /** The table, and the first time every email there is in its thread, oldest
  *  first (`but`: one that is put in after). Copies of a colleague's own
  *  mailbox (copied-mail.ts) aren't the company's mail: in none. */
 export function readyThreads(sql: any, but = ""): void {
-  if (rows(sql, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'email_more'").length) return;
+  if (hasThreads(sql)) return;
   sql.exec(MORE_SQL);
-  for (const e of rows(sql, `${MAIL_ROWS} ORDER BY created_at, rowid`)) if (e.id !== but) put(sql, e as MailRow, {});
+  for (const e of rows(sql, `${MAIL_ROWS} ORDER BY created_at, rowid`)) {
+    if (e.id === but) continue;
+    // (one that can't be: a thread of its own, readMail)
+    try {
+      put(sql, e as MailRow, {});
+    } catch (err) {
+      console.error("email not put in a thread", String(err).slice(0, 200));
+    }
+  }
 }
 
 /** An email just stored: its thread, and what is known of it */
@@ -141,8 +159,8 @@ export function answerHeaders(sql: any, emailId: string): Record<string, string>
  *  webhook, app-mail.ts): what answers it names that */
 export function sentMessageId(sql: any, resendId: string, messageId: unknown): void {
   const own = messageIdOf(messageId);
-  if (!own) return;
-  readyThreads(sql);
+  // (no table: nothing was kept, or the company is deleted)
+  if (!own || !hasThreads(sql)) return;
   sql.exec("UPDATE email SET message_id = ? WHERE message_id IS NULL AND id IN (SELECT id FROM email_more WHERE resend_id = ?)", own, resendId);
 }
 
