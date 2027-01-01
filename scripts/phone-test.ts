@@ -646,6 +646,14 @@ await test("a handover: an owner without a card has the phone stopped at once, w
   assert.equal((await liveNumbers(d1, "c1"))[0].release_after, new Date(later + PHONE.graceDays * DAY).toISOString());
   await phoneTick(env, later + 2 * DAY);
   assert.equal((await phoneAccount(d1, "c1"))!.status, "suspended", "not released on the old owner's day");
+  // Stopped at the month's cap long ago: for the card from now on, its days from now too
+  db.exec(`UPDATE phone_account SET suspend_reason = 'month', suspended_at = '2026-01-01T00:00:00.000Z'; UPDATE phone_number SET release_after = NULL`);
+  const last = later + 3 * DAY;
+  await phoneHandedOver(env, "c1", last);
+  await phoneTick(env, last + DAY);
+  row = (await phoneAccount(d1, "c1"))!;
+  assert.deepEqual([row.status, row.suspend_reason, row.suspended_at], ["suspended", "plan", new Date(last).toISOString()]);
+  assert.equal((await liveNumbers(d1, "c1")).length, 1, "its number is kept");
 });
 
 await test("the gate: an owner without auto-charge is stopped (grace), back when past the gate again; the cap can be set within bounds and remakes the trigger", async () => {
