@@ -444,7 +444,7 @@ export interface Env {
    *  client (may be the sign-in client's values once it has the YouTube
    *  redirect URIs and the YouTube Data API v3). REDDIT_APP_OWNER: the
    *  developer's Reddit username, for the User-Agent Reddit asks for.
-   *  PINTEREST_SANDBOX "1": Pins go to Pinterest's sandbox (Trial access) */
+   *  PINTEREST_SANDBOX "1": all in Pinterest's sandbox (Trial access) */
   YOUTUBE_CLIENT_ID?: string;
   YOUTUBE_CLIENT_SECRET?: string;
   REDDIT_CLIENT_ID?: string;

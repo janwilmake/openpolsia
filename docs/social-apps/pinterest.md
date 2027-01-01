@@ -1,6 +1,6 @@
 # Pinterest: the app, Trial, then Standard access
 
-A Pin with an image from the company's files, on the board the founder picked, linking to the card's link (`?ref=pinterest`). Code: `src/capabilities/social/social-pinterest.ts`. Scopes `boards:read,pins:write,user_accounts:read`. Off until `PINTEREST_CLIENT_ID` and `PINTEREST_CLIENT_SECRET` are set; with Trial access, `PINTEREST_SANDBOX=1` sends Pins to Pinterest's sandbox (only the account sees them).
+A Pin with an image from the company's files, on the board the founder picked, linking to the card's link (`?ref=pinterest`). Code: `src/capabilities/social/social-pinterest.ts`. Scopes `boards:read,pins:write,user_accounts:read`. Off until `PINTEREST_CLIENT_ID` and `PINTEREST_CLIENT_SECRET` are set; with Trial access, `PINTEREST_SANDBOX=1` does the sign-in, the boards and the Pins in Pinterest's [sandbox](https://dev.pinterest.com/docs/developer-tools/sandbox/) (only the account sees them). Its tokens and boards are separate from the real ones, and it takes no video Pins.
 
 ## Jan only
 
@@ -25,6 +25,13 @@ Pinterest reviews it for **Trial** access (days). Then Claude sets `PINTEREST_CL
 
 ## 2. Demo video (2 minutes)
 
+First a board in the sandbox, because one made on pinterest.com isn't there:
+
+1. developers.pinterest.com → My apps → the app → Manage → Configure → Generate Access Token: environment **Sandbox**, Generate token, copy it. It works for 30 days.
+2. In Terminal on the Mac, with the token still on the clipboard (it is not shown): `printf 'Authorization: Bearer %s' "$(pbpaste)" | curl -sS -X POST https://api-sandbox.pinterest.com/v5/boards -H @- -H 'Content-Type: application/json' -d '{"name":"Bakery ideas"}'`. The answer has the board's id and name.
+
+With one board Firmkit takes it at once. For the picker in scene 2, make a second one the same way ("Cafe").
+
 English UI, captions, no audio. claude.ai with Firmkit.
 
 | # | Do | Say (caption) |
@@ -41,4 +48,4 @@ developers.pinterest.com → My apps → the app → **Upgrade** (Standard acces
 
 ## After Standard
 
-Claude removes `PINTEREST_SANDBOX`; one real Pin from Firmkit's account; founder skill and /social; /works-with's Pinterest line.
+Claude removes `PINTEREST_SANDBOX` (accounts connected in the sandbox connect again); one real Pin from Firmkit's account; founder skill and /social; /works-with's Pinterest line.
