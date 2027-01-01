@@ -1517,6 +1517,15 @@ export function nextUploadAt(sql: any): number | null {
     return null;
   }
 }
+/** When the mail app's next planned email goes out (mailbox-send.ts
+ *  sendPlanned), or null */
+export function nextMailAt(sql: any): number | null {
+  try {
+    return ([...sql.exec("SELECT MIN(at) AS at FROM email_plan")][0] as { at: number | null }).at;
+  } catch {
+    return null;
+  }
+}
 /** How far a channel's video is, as the card says it */
 const uploadLine = (publisher: PostPublisher, key: string, s: VideoState): string => {
   const { channel, reply } = partOf(key);

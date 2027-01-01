@@ -136,11 +136,12 @@ export interface FilesAt {
   onSize?: (delta: number) => void;
 }
 
-/** Forget the files of an email of ours that never went out (cancelled) */
+/** Forget the files of an email of ours that never went out (a plan taken back) */
 export async function dropSent(at: FilesAt, emailId: string): Promise<void> {
   const files = docFiles(at.env, at.companyId, { onSize: at.onSize });
-  for (const f of filesOf(at.sql, [emailId]).get(emailId) ?? []) await files.delete(f.path).catch((e) => console.error("a file of a cancelled email not removed:", why(e)));
+  const had = filesOf(at.sql, [emailId]).get(emailId) ?? [];
   at.sql.exec("DELETE FROM email_file WHERE email_id = ?", emailId);
+  for (const f of had) await files.delete(f.path).catch((e) => console.error("a file of a cancelled email not removed:", why(e)));
 }
 
 /** Why a file wasn't copied, in words of ours: what else is thrown (a fetch's

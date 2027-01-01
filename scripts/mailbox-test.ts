@@ -9,10 +9,12 @@ import { MAIL_RECORD_SQL } from "../src/capabilities/email/mail-record";
 import { answerHeaders, readyThreads, refsOf, sentMessageId, storeInbound, threadMail, type MailMore } from "../src/capabilities/email/mailbox";
 import { MAIL_FILES, fileName, filesOf, keepFiles, mailFile, mailFilePath, noteFiles, receivedFiles } from "../src/capabilities/email/mail-files";
 import { HTML_CHARS, mailHtml, withHtml } from "../src/capabilities/email/mail-html";
-import { cancelMail, sendFromMailApp } from "../src/capabilities/email/mailbox-send";
+import { cancelMail, plannedMail, sendFromMailApp, sendPlanned } from "../src/capabilities/email/mailbox-send";
 import { mailChanges, mailThread, mailThreads, markSeen, moveMail } from "../src/capabilities/email/mail-folders";
 import { MAIL_OUT } from "../src/capabilities/email/company-send";
 import { fileObjects } from "./file-index-fakes";
+import { nextMailAt } from "../src/platform/cards";
+import { markdownText, markdownToHtml } from "../src/capabilities/email/newsletter";
 import { topicOf } from "../src/capabilities/email/quoted-mail";
 
 let passed = 0;
@@ -282,13 +284,10 @@ await test("the mail app's Send: to, cc and bcc in one email with its files, kep
   const a = wrote("ann@x.example", "<a@x>");
   for (const w of ["bob@y.example", "cy@z.example"]) wrote(w);
   const a2 = wrote("ann@x.example", "<a2@x>");
-  let cancel = { ok: true, event: "" };
   const calls: { key: string; body: any }[] = [];
   let answer: () => Response | Promise<Response> = () => Response.json({ id: `re${calls.length}` });
   const real = globalThis.fetch;
   globalThis.fetch = (async (_u: any, init: any) => {
-    if (/\/emails\/re\d+\/cancel$/.test(String(_u))) return Response.json({}, { status: cancel.ok ? 200 : 422 });
-    if (/\/emails\/re\d+$/.test(String(_u))) return Response.json({ last_event: cancel.event });
     calls.push({ key: init.headers["Idempotency-Key"], body: JSON.parse(init.body) });
     return answer();
   }) as any;
@@ -365,24 +364,48 @@ await test("the mail app's Send: to, cc and bcc in one email with its files, kep
     assert.deepEqual([calls.at(-1)!.body.text, /<p><strong>Hi<\/strong> &lt;b&gt;<\/p>\n<p><a href="https:\/\/x\.example">site<\/a><\/p>/.test(calls.at(-1)!.body.html)], ["Hi <b>\n\nsite (https://x.example)", true]);
     assert.equal(mailHtml(c.sql, "f1")!.html, calls.at(-1)!.body.html);
 
-    // Planned: Resend keeps it until then; taken back before that, it is gone, and the same id is a new email to Resend
-    const sendAt = new Date(Date.now() + 3600_000).toISOString();
-    for (const bad of ["tomorrow", new Date(Date.now() + 30_000).toISOString(), new Date(Date.now() + 40 * 86_400_000).toISOString()]) assert.equal((await send({ id: "p0", sendAt: bad })).status, 400, bad);
-    assert.ok((await send({ id: "p1", sendAt, answers: a2, files: [{ name: "x.txt", data }] })).ok);
-    const planned = calls.at(-1)!;
-    assert.equal(planned.body.scheduled_at, sendAt);
-    assert.equal(c.get("SELECT created_at FROM email WHERE id = 'p1'").created_at, sendAt);
-    assert.ok([...stored.keys()].some((k) => k.endsWith("mail/p1/1.txt")));
-    assert.equal(((await cancelMail(at, "f1")) as any).status, 404, "one that went out at once");
-    cancel = { ok: false, event: "scheduled" };
-    assert.equal(((await cancelMail(at, "p1")) as any).status, 502);
-    cancel = { ok: false, event: "canceled" };
-    assert.ok(((await cancelMail(at, "p1")) as any).ok, "an earlier try did it");
-    assert.deepEqual([c.get("SELECT COUNT(*) AS n FROM email WHERE id = 'p1'").n, [...stored.keys()].some((k) => k.endsWith("mail/p1/1.txt")), filesOf(c.sql, ["p1"]).size], [0, false, 0]);
-    assert.ok((await send({ id: "p1", sendAt, answers: a2, files: [{ name: "x.txt", data }] })).ok);
-    assert.notEqual(calls.at(-1)!.key, planned.key);
-    c.sql.exec("UPDATE email_more SET send_at = '2026-01-01T00:00:00.000Z' WHERE id = 'p1'");
-    assert.equal(((await cancelMail(at, "p1")) as any).status, 409);
+    // Planned: kept here until its time, no email of the company's yet; taken back, it is gone with its files
+    const HOUR = 3600_000;
+    const sendAt = new Date(Date.now() + HOUR).toISOString();
+    for (const bad of ["tomorrow", new Date(Date.now() - 1000).toISOString(), new Date(Date.now() + 400 * 24 * HOUR).toISOString()]) assert.equal((await send({ id: "p0", sendAt: bad })).status, 400, bad);
+    assert.equal((await send({ id: "p0", sendAt, to: ["stranger@q.example"] })).status, 422, "a no known now is said now");
+    const [asked, quota] = [calls.length, left()];
+    c.sql.exec("UPDATE email SET needs_reply = 1 WHERE id = ?", a2);
+    const plan = { id: "p1", sendAt, answers: a2, cc: ["bob@y.example"], files: [{ name: "x.txt", data }] };
+    for (let i = 0; i < 2; i++) assert.deepEqual((await send(plan)).data, { sent: false, planned: sendAt, id: "p1" });
+    assert.equal((await send({ id: "p1" })).status, 409, "not beside its plan");
+    assert.deepEqual([calls.length, left(), nextMailAt(c.sql), c.get("SELECT COUNT(*) AS n FROM email WHERE id = 'p1'").n, c.get("SELECT needs_reply AS n FROM email WHERE id = ?", a2).n], [asked, quota, Date.parse(sendAt), 0, 1]);
+    const has = () => [...stored.keys()].some((k) => k.endsWith("mail/p1/1.txt"));
+    assert.deepEqual(plannedMail(c.sql).map((p: any) => [p.id, p.sendAt, p.files.length, p.failed, p.unsure]), [["p1", sendAt, 1, null, false]]);
+    assert.equal(has(), true);
+    await sendPlanned(sender, at);
+    assert.equal(calls.length, asked, "not before its time");
+    assert.deepEqual([((await cancelMail(at, "f1")) as any).status, ((await cancelMail(at, "nope")) as any).status], [409, 404]);
+    assert.ok(((await cancelMail(at, "p1")) as any).ok);
+    assert.deepEqual([has(), filesOf(c.sql, ["p1"]).size, plannedMail(c.sql).length, nextMailAt(c.sql)], [false, 0, 0, null]);
+
+    // At its time, without an answer from Resend: unsure, not to be taken back, and the same key again
+    assert.equal((await send(plan)).data.sent, false);
+    const due = () => c.sql.exec("UPDATE email_plan SET at = 1");
+    due();
+    answer = () => Promise.reject(new Error("lost"));
+    await sendPlanned(sender, at);
+    assert.deepEqual(plannedMail(c.sql).map((p: any) => [!!p.failed, p.unsure]), [[true, true]]);
+    assert.ok(nextMailAt(c.sql)! > Date.now() && ((await cancelMail(at, "p1")) as any).status === 409);
+    answer = () => Response.json({ id: `re${calls.length}` });
+    due();
+    await sendPlanned(sender, at);
+    assert.equal(calls.at(-1)!.key, calls.at(-2)!.key);
+    assert.deepEqual([calls.at(-1)!.body.cc, calls.at(-1)!.body.attachments.length, plannedMail(c.sql).length, nextMailAt(c.sql), c.get("SELECT needs_reply AS n FROM email WHERE id = ?", a2).n, filesOf(c.sql, ["p1"]).get("p1")?.length], [["bob@y.example"], 1, 0, null, 0, 1]);
+
+    // Refused at its time: it stays and says why, isn't tried again, and can be taken back
+    assert.equal((await send({ id: "p2", sendAt })).data.sent, false);
+    due();
+    answer = () => Response.json({ message: "bad" }, { status: 422 });
+    await sendPlanned(sender, at);
+    answer = () => Response.json({ id: `re${calls.length}` });
+    assert.deepEqual([plannedMail(c.sql).map((p: any) => [/bad/.test(p.failed), p.unsure]), nextMailAt(c.sql)], [[[true, false]], null]);
+    assert.ok(((await cancelMail(at, "p2")) as any).ok);
 
     // A table from before we sent to several gets its column
     c.sql.exec("ALTER TABLE email_more DROP COLUMN bcc");
@@ -482,7 +505,7 @@ await test("folders and read: the list a page at a time, by folder, words and ad
   assert.equal(mailThread(c.sql, "nothing"), null);
 
   // A table from before folders: what is in it isn't new
-  for (const col of ["send_at", "folder", "seen_at", "spam", "changed"]) c.sql.exec(`ALTER TABLE email_more DROP COLUMN ${col}`);
+  for (const col of ["folder", "seen_at", "spam", "changed"]) c.sql.exec(`ALTER TABLE email_more DROP COLUMN ${col}`);
   assert.deepEqual(mailThreads(c.sql).threads.map((x) => x.unread), [0, 0, 0]);
 });
 
@@ -493,6 +516,13 @@ await test("the formatted version of an email is kept as it came, with which fil
   const long = c.arrives("Hi", { more: { html: "x".repeat(HTML_CHARS + 1) } });
   assert.deepEqual(mailHtml(c.sql, id), { html: '<img src="cid:logo@x"><script>1</script>', cids: { "logo@x": 1 } });
   assert.deepEqual([[...withHtml(c.sql, [id, long])], mailHtml(c.sql, long)], [[id], null]);
+});
+
+await test("our small Markdown: an address keeps its stars, a long row of brackets takes no time", () => {
+  assert.equal(markdownToHtml("**a** [x](https://a.example/*b) *c*"), '<p><strong>a</strong> <a href="https://a.example/*b">x</a> <em>c</em></p>');
+  const t = Date.now();
+  for (const f of [markdownToHtml, markdownText]) f("[".repeat(200_000));
+  assert.ok(Date.now() - t < 2000, `${Date.now() - t} ms`);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

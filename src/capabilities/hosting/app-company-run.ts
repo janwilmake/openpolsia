@@ -36,7 +36,7 @@ import { MAILBOX_COMPANY } from "../email/mail";
 import { readyThreads } from "../email/mailbox";
 import { filesOf, mailFile } from "../email/mail-files";
 import { mailHtml, withHtml } from "../email/mail-html";
-import { cancelMail, sendFromMailApp } from "../email/mailbox-send";
+import { cancelMail, plannedMail, sendFromMailApp, sendPlanned } from "../email/mailbox-send";
 import { FOLDER_IDS, addresses, mailChanges, markSeen, moveMail, type MailFolder } from "../email/mail-folders";
 import { FILE_LINK_TTL_MS, makeFileLink } from "../../mcp/mcp-files";
 import { CARD_TABLE_SQL } from "../../platform/cards";
@@ -326,6 +326,8 @@ export async function runAppCompany(
     await audit(false);
     return fail("Writes to the company's files only from this app's own pages (a form or fetch on this site).", 403);
   }
+  // (its words may be hidden from a reader: an AI reads the text)
+  if (op === "mailHtml" && who.agent) return fail("The formatted version of an email isn't for an AI: read its text.", 403);
   if ((op === "sendMail" || op === "cancelMail") && (who.agent || creds.method !== "POST")) {
     await audit(false);
     return fail("Only the owner can send or take back an email, with the button in the app.", 403);
@@ -418,7 +420,7 @@ export async function runAppCompany(
       const first = args[0] === undefined || args[0] === null;
       const cursor = first ? null : /^([0-9TZ:.-]{10,30})\|([\w-]{1,64})$/.exec(str(args[0], 100) ?? "");
       if (!first && !cursor) return fail("mail(cursor): the cursor of the page before, or nothing for the newest.", 400);
-      out = { ok: true, data: cursor ? readMail(sql, { at: cursor[1], id: cursor[2] }) : { ...readMail(sql, null), waiting: waitingReplies(sql), changed: Number(args[1]) > 0 ? mailChanges(sql, Number(args[1])) : [] } };
+      out = { ok: true, data: cursor ? readMail(sql, { at: cursor[1], id: cursor[2] }) : { ...readMail(sql, null), waiting: waitingReplies(sql), planned: plannedMail(sql), changed: Number(args[1]) > 0 ? mailChanges(sql, Number(args[1])) : [] } };
       break;
     }
     case "mailFile": {
@@ -492,6 +494,13 @@ export async function runAppCompany(
   return out;
 }
 
+/** The mail app's planned emails whose time has come (the object's alarm) */
+export async function sendPlannedMail(deps: McpDeps, apps: CompanyApps): Promise<void> {
+  if (!deps.env?.FILES) throw new Error("no files");
+  await sendPlanned({ ...deps, resendApiKey: deps.resendApiKey ?? "" }, { env: deps.env, companyId: deps.companyId, sql: deps.sql, onSize: (d) => apps.noteFilesDelta(d) });
+  deps.onDataChange?.("email");
+}
+
 /** The drafted replies that wait for the founder in Approvals (draftReply),
  *  newest first. Approved, one is sent under the same id (cards.ts); one
  *  that was sent though its card waits again (a restart) is left out. To
@@ -507,7 +516,7 @@ function waitingReplies(sql: any): Record<string, unknown>[] {
 
 /** The company's emails, newest first, a page at a time. As they are
  *  stored: someone else's words. The app shows them as text, never as HTML,
- *  and marks them itself when it hands them to an AI. Not the copies of a colleague's own mailbox
+ *  and marks them itself when it hands them to an AI (the formatted version: mailHtml). Not the copies of a colleague's own mailbox
  *  (copied-mail.ts). */
 function readMail(sql: any, before: { at: string; id: string } | null): { emails: Record<string, unknown>[]; cursor: string | null } {
   const emails: Record<string, unknown>[] = [];
@@ -516,7 +525,7 @@ function readMail(sql: any, before: { at: string; id: string } | null): { emails
   let more = false;
   readyThreads(sql);
   for (const e of sql.exec(
-    `SELECT email.id, subject, body, from_addr, to_addr, reply_to, origin, created_at, thread, to_all, cc, bcc, folder, seen_at, spam, send_at FROM email LEFT JOIN email_more ON email_more.id = email.id
+    `SELECT email.id, subject, body, from_addr, to_addr, reply_to, origin, created_at, thread, to_all, cc, bcc, folder, seen_at, spam FROM email LEFT JOIN email_more ON email_more.id = email.id
      WHERE copy_of IS NULL ${before ? "AND (created_at, email.id) < (?, ?)" : ""} ORDER BY created_at DESC, email.id DESC LIMIT ?`,
     ...(before ? [before.at, before.id] : []),
     APP_COMPANY_MAIL.page + 1
@@ -543,8 +552,6 @@ function readMail(sql: any, before: { at: string; id: string } | null): { emails
       folder: e.folder ?? "inbox",
       seen: e.origin === "sent" || !!e.seen_at,
       spam: e.spam ?? null,
-      // One of ours that goes out later (until then cancelMail takes it back)
-      planned: e.send_at && Date.parse(String(e.send_at)) > Date.now() ? String(e.send_at) : null,
       replyTo: e.reply_to ?? null,
       subject: String(e.subject),
       body,
@@ -704,7 +711,7 @@ export class AppCompanySession extends RpcTarget {
   usage() {
     return sessionCall(this, "usage", []);
   }
-  /** The company's emails, newest first: { emails: [{ id, thread, sent, from, to, toAll, cc, bcc, folder, seen, spam, planned, html, replyTo, subject, body, cut, at, files: [{ n, name, path, size, type, inline }] }], cursor }; cursor: the next page, or null; the first page also has waiting: [{ id, to, subject, body, inReplyTo, at }], the drafted replies that wait in Approvals (sent, one keeps its id), and, with since (ms), changed: [{ id, folder, seen, at }], what was moved or read since, oldest first, at most 500. Only our own company's mail app (APP_COMPANY_MAIL) */
+  /** The company's emails, newest first: { emails: [{ id, thread, sent, from, to, toAll, cc, bcc, folder, seen, spam, html, replyTo, subject, body, cut, at, files: [{ n, name, path, size, type, inline }] }], cursor }; cursor: the next page, or null; the first page also has waiting: [{ id, to, subject, body, inReplyTo, at }], the drafted replies that wait in Approvals (sent, one keeps its id), planned: [{ id, to, cc, bcc, from, subject, body, formatted, answers, files, sendAt, failed, unsure }], what sendMail keeps until its time (failed: why it didn't go out then), and, with since (ms), changed: [{ id, folder, seen, at }], what was moved or read since, oldest first, at most 500. Only our own company's mail app (APP_COMPANY_MAIL) */
   mail(cursor?: string, since?: number) {
     return sessionCall(this, "mail", [cursor, since]);
   }
@@ -712,18 +719,18 @@ export class AppCompanySession extends RpcTarget {
   mailFile(id: string, n: number) {
     return sessionCall(this, "mailFile", [id, n]);
   }
-  /** Send an email as the company, when the owner presses Send in the app (a POST from its own page; never for an AI): { id, to: [], cc: [], bcc: [], subject, body, from, answers, files: [{ name, data } | { email, n }], formatted, sendAt }. formatted: body is Markdown and goes out formatted, and as text. sendAt: an ISO time up to 29 days ahead. id is the app's own and the sent email's, and goes out once. { sent: true, id, note }, or { sent: false, error, unsure }; unsure: it may have gone out (again only with the same id and mail) */
+  /** Send an email as the company, when the owner presses Send in the app (a POST from its own page; never for an AI): { id, to: [], cc: [], bcc: [], subject, body, from, answers, files: [{ name, data } | { email, n }], formatted, sendAt }. formatted: body is Markdown and goes out formatted, and as text. sendAt: an ISO time up to a year ahead; the answer is then { sent: false, planned, id }, and it goes out by itself at that time, if it still may. id is the app's own and the sent email's, and goes out once. { sent: true, id, note }, or { sent: false, error, unsure }; unsure: it may have gone out (again only with the same id and mail) */
   async sendMail(mail: Record<string, unknown>) {
     const h = held.get(this);
     if (!h) throw new Error("env.COMPANY: this session isn't valid.");
     const out = await appCompanyCall(h.env, h.p, h.creds, "sendMail", [mail], h.waitUntil);
     return "error" in out ? { sent: false, error: out.error, unsure: out.unsure === true } : out.data;
   }
-  /** Take back a planned email before its time: { cancelled: true }. It is gone from mail(); the same id can be sent again */
+  /** Take back a planned email before it goes out, or one that didn't: { cancelled: true }; the same id can be sent again */
   cancelMail(id: string) {
     return sessionCall(this, "cancelMail", [id]);
   }
-  /** The formatted version of an email (mail()'s html says it has one): { html, cids: { its content id: the file's n } }. Someone else's page: only in a frame with sandbox (no scripts, no forms, no same origin) and a policy that loads nothing from elsewhere until the owner asks; never for an AI */
+  /** The formatted version of an email (mail()'s html says it has one): { html, cids: { its content id: the file's n } }. Someone else's page, refused to an AI. Show it only through the srcdoc property of an iframe (never innerHTML, never served from the app's address) whose sandbox is allow-popups allow-popups-to-escape-sandbox and nothing more (no scripts, same origin, forms or top navigation), with this before its own html: a policy "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'" (pictures from elsewhere only when the owner asks) and <base target="_blank">. A cid: address in it is percent-encoded: decode it, look it up in cids (own keys only), and put the file in as a data: URL */
   mailHtml(id: string) {
     return sessionCall(this, "mailHtml", [id]);
   }

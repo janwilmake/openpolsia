@@ -30,8 +30,7 @@ const MORE_SQL = `CREATE TABLE IF NOT EXISTS email_more (
   folder TEXT, -- archive, spam or trash; NULL: the inbox, or Sent (mail-folders.ts)
   seen_at TEXT, -- read by the owner; one we sent: NULL
   spam TEXT, -- why it came in as spam
-  changed INTEGER, -- when its folder or seen_at last did
-  send_at TEXT -- one of ours that was planned: when it goes out
+  changed INTEGER -- when its folder or seen_at last did
 );
 CREATE INDEX IF NOT EXISTS email_more_thread ON email_more (thread);
 CREATE INDEX IF NOT EXISTS email_more_resend ON email_more (resend_id) WHERE resend_id IS NOT NULL;`;
@@ -50,8 +49,6 @@ export interface MailMore {
   files?: ReceivedFile[];
   /** Its formatted version (mail-html.ts) */
   html?: string;
-  /** Ours: when it goes out, later than now */
-  sendAt?: string;
 }
 
 /** Message-IDs kept of one email: a thread's first and its last ones */
@@ -118,15 +115,14 @@ const list = (v?: string[]) => (v?.length ? JSON.stringify(v.slice(0, LIST_MAX))
 function put(sql: any, e: MailRow, m: MailMore): void {
   const refs = m.answers ? answering(sql, m.answers) : refsOf(m.refs);
   sql.exec(
-    "INSERT INTO email_more (id, thread, refs, resend_id, to_all, cc, bcc, send_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+    "INSERT INTO email_more (id, thread, refs, resend_id, to_all, cc, bcc) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
     e.id,
     threadOf(sql, e, refs, m.answers),
     refs.join(" ") || null,
     m.resendId || null,
     list(m.toAll),
     list(m.cc),
-    list(m.bcc),
-    m.sendAt || null
+    list(m.bcc)
   );
 }
 
@@ -141,7 +137,6 @@ const hasThreads = (sql: any) => {
     for (const c of ["folder TEXT", "seen_at TEXT", "spam TEXT", "changed INTEGER"]) sql.exec(`ALTER TABLE email_more ADD COLUMN ${c}`);
     sql.exec("UPDATE email_more SET seen_at = ?", new Date().toISOString());
   }
-  if (made && !has("send_at")) sql.exec("ALTER TABLE email_more ADD COLUMN send_at TEXT");
   return !!made;
 };
 

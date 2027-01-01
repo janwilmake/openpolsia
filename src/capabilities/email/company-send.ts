@@ -136,6 +136,11 @@ export async function postCompanyEmail(from: MailSender, mail: CompanyMail, opts
     optOut ||= !!gate.optOut;
     elsewhere ||= !!gate.elsewhere;
   }
+  // (only asked whether it may: nothing is taken)
+  if (opts.check) {
+    giveBack();
+    return { sent: true, resend_id: "check", email_id: "" };
+  }
   const paid = from.db ? await isPaidCompany(from.db, from.companyId) : false;
   const limit = paidCeiling(DAILY_EMAIL_LIMIT, paid);
   for (const _ of people.all) {
@@ -176,7 +181,7 @@ export async function postCompanyEmail(from: MailSender, mail: CompanyMail, opts
     }
   }
   const kind = elsewhere ? "first_contact" : "reply";
-  const note = optOut ? { note: "OpenPolsia added a link to stop email from the company." } : {};
+  const note = optOut ? { note: `OpenPolsia added a link to stop email from the company${mail.html ? ", so it went out as plain text" : ""}.` } : {};
   // Replies also to the sender's own mailbox (setReplyCopy)
   const replyTo: string | string[] | null = identity.replyTo && replyCopyOn(sql, fromAddr) ? [identity.replyTo, fromAddr] : identity.replyTo;
   const store = async (resendId?: string) => {
@@ -189,11 +194,10 @@ export async function postCompanyEmail(from: MailSender, mail: CompanyMail, opts
       body,
       fromAddr,
       to,
-      // (a planned one: when it goes out)
-      mail.sendAt ?? new Date().toISOString()
+      new Date().toISOString()
     );
     try {
-      if (mailbox) threadMail(sql, emailId, { resendId, answers: opts.inReplyToEmailId, toAll: people.to, cc: people.cc, bcc: people.bcc, sendAt: mail.sendAt });
+      if (mailbox) threadMail(sql, emailId, { resendId, answers: opts.inReplyToEmailId, toAll: people.to, cc: people.cc, bcc: people.bcc });
       if (mailbox && html) keepHtml(sql, emailId, html);
     } catch (e) {
       console.error("email not put in a thread", String(e).slice(0, 200));
@@ -215,7 +219,6 @@ export async function postCompanyEmail(from: MailSender, mail: CompanyMail, opts
     subject: mail.subject,
     text: body,
     ...(html ? { html } : {}),
-    ...(mail.sendAt ? { scheduled_at: mail.sendAt } : {}),
     ...(attachments.length ? { attachments } : {}),
     ...(replyTo ? { reply_to: replyTo } : {}),
     ...(headers && Object.keys(headers).length ? { headers } : {}),
@@ -246,6 +249,6 @@ export async function postCompanyEmail(from: MailSender, mail: CompanyMail, opts
 
   const resendId = sent.id;
   // (one email, whose events have one id: to several it counts as one)
-  recordSent(sql, { resendId, kind, domain, to }, mail.sendAt ? Date.parse(mail.sendAt) : undefined);
+  recordSent(sql, { resendId, kind, domain, to });
   return { sent: true, resend_id: resendId, email_id: await store(resendId), ...note };
 }

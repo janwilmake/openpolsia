@@ -510,10 +510,10 @@ export interface CompanyMail {
   files?: { name: string; data: Uint8Array }[];
   /** Its formatted version, made by us (mailbox-send.ts) */
   html?: string;
-  /** When it goes out, ISO (Resend keeps it until then) */
-  sendAt?: string;
 }
 export interface CompanyMailOptions {
+  /** Only whether it may go to these people, from this address; nothing goes out */
+  check?: true;
   headers?: Record<string, string>;
   idempotencyKey?: string;
   fromFallback?: boolean;

@@ -21,11 +21,6 @@ export function keepHtml(sql: any, id: string, html: string, files: { cid?: stri
   sql.exec("INSERT INTO email_html (id, html, cids) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING", id, html, JSON.stringify(cids));
 }
 
-export function dropHtml(sql: any, id: string): void {
-  sql.exec(HTML_SQL);
-  sql.exec("DELETE FROM email_html WHERE id = ?", id);
-}
-
 /** Which of these emails have one */
 export function withHtml(sql: any, ids: string[]): Set<string> {
   sql.exec(HTML_SQL);
