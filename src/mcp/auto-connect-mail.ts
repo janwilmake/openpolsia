@@ -29,12 +29,12 @@ const PER_RUN = 50;
 const PER_DAY = 500;
 const TRY_DAYS = 30;
 
-/** The welcome; left...: for who is out of the team again by the time we
+/** The welcome; object: a line of its own (GDPR art. 21(4)); left...: for who is out of the team again by the time we
  *  write. {company}, {brand}, {email}, {account}. more, account, rights,
  *  leftPrivacy and leftTerms are the words of their links. What it says they
  *  can do, a member can by this connection (auto-connect.ts
  *  AUTO_COMPANY_TOOLS); putting a tool live is an admin's */
-type Words = Record<"hi" | "subject" | "welcome" | "brain" | "more" | "source" | "remove" | "account" | "object" | "rights" | "sign", string> & { asks: string[] } & Record<"leftSubject" | "left" | "leftSource" | "leftObject" | "leftComplain" | "leftPrivacy" | "leftTerms", string>;
+type Words = Record<"hi" | "subject" | "welcome" | "brain" | "more" | "source" | "remove" | "account" | "object" | "rights" | "ask" | "sign", string> & { asks: string[] } & Record<"leftSubject" | "left" | "leftSource" | "leftObject" | "leftComplain" | "leftPrivacy" | "leftTerms", string>;
 const WORDS: Record<Lang, Words> = {
   en: {
     hi: "Hi,",
@@ -46,8 +46,9 @@ const WORDS: Record<Lang, Words> = {
     source: "{company} asked us to let its team in. So we got your email address from its Claude organisation, and made you an account if you had none.",
     remove: "You can delete your account yourself at any time, in your {account}",
     account: "account settings",
-    object: "You can object to this use of your address, or ask me anything: just reply.",
+    object: "You can object to this use of your address: just reply.",
     rights: "What we keep and your rights",
+    ask: "Any question? Just reply too.",
     sign: "Jan\nWilmake B.V. in Amsterdam, the company behind {brand}",
     leftSubject: "Your email address and {company} on {brand}",
     left: "{company} lets its colleagues use {brand} through Claude. You used it and were a member of {company}'s team. You aren't any more. If you had no account here, we made one, and it is still there.",
@@ -67,8 +68,9 @@ const WORDS: Record<Lang, Words> = {
     source: "{company} vroeg ons om het team binnen te laten. Daarom kregen we je e-mailadres van hun Claude-organisatie, en maakten we een account voor je als je dat nog niet had.",
     remove: "Je kunt je account altijd zelf verwijderen, in je {account}",
     account: "accountinstellingen",
-    object: "Je kunt bezwaar maken tegen dit gebruik van je adres, of me iets vragen: beantwoord gewoon deze e-mail.",
+    object: "Je kunt bezwaar maken tegen dit gebruik van je adres: beantwoord gewoon deze e-mail.",
     rights: "Wat we bewaren en je rechten (in het Engels)",
+    ask: "Een vraag? Antwoord ook gewoon.",
     sign: "Jan\nWilmake B.V. in Amsterdam, het bedrijf achter {brand}",
     leftSubject: "Je e-mailadres en {company} op {brand}",
     left: "{company} laat collega's {brand} gebruiken via Claude. Jij hebt dat gedaan en zat in het team van {company}. Nu niet meer. Had je hier nog geen account, dan hebben we er een gemaakt, en dat is er nog.",
@@ -88,8 +90,9 @@ const WORDS: Record<Lang, Words> = {
     source: "{company} nos pediu para deixar a equipe entrar. Por isso recebemos seu e-mail da organização deles no Claude, e criamos uma conta para você se ainda não tinha uma.",
     remove: "Você pode excluir sua conta a qualquer momento, nas {account}",
     account: "configurações da sua conta",
-    object: "Você pode se opor a este uso do seu endereço, ou me perguntar qualquer coisa: é só responder a este e-mail.",
+    object: "Você pode se opor a este uso do seu endereço: é só responder a este e-mail.",
     rights: "O que guardamos e seus direitos (em inglês)",
+    ask: "Alguma dúvida? Também é só responder.",
     sign: "Jan\nWilmake B.V., em Amsterdã, a empresa por trás do {brand}",
     leftSubject: "Seu e-mail e {company} no {brand}",
     left: "{company} permite que colegas usem o {brand} pelo Claude. Você usou e fez parte da equipe de {company}. Agora não faz mais. Se você não tinha uma conta aqui, criamos uma, e ela ainda existe.",
@@ -109,8 +112,9 @@ const WORDS: Record<Lang, Words> = {
     source: "{company} nos pidió que dejáramos entrar a su equipo. Por eso recibimos tu correo de su organización en Claude, y te creamos una cuenta si no tenías una.",
     remove: "Puedes eliminar tu cuenta cuando quieras, en los {account}",
     account: "ajustes de tu cuenta",
-    object: "Puedes oponerte a este uso de tu dirección, o preguntarme lo que quieras: solo responde a este correo.",
+    object: "Puedes oponerte a este uso de tu dirección: solo responde a este correo.",
     rights: "Qué guardamos y tus derechos (en inglés)",
+    ask: "¿Alguna pregunta? También puedes responder.",
     sign: "Jan\nWilmake B.V., en Ámsterdam, la empresa detrás de {brand}",
     leftSubject: "Tu correo y {company} en {brand}",
     left: "{company} permite que sus colegas usen {brand} desde Claude. Lo usaste y formaste parte del equipo de {company}. Ya no formas parte. Si no tenías una cuenta aquí, creamos una, y sigue existiendo.",
@@ -130,8 +134,9 @@ const WORDS: Record<Lang, Words> = {
     source: "{company} nous a demandé de laisser entrer son équipe. Nous avons donc reçu ton adresse e-mail de son organisation Claude, et créé un compte pour toi si tu n'en avais pas.",
     remove: "Tu peux supprimer ton compte toi-même à tout moment, dans les {account}",
     account: "paramètres de ton compte",
-    object: "Tu peux t'opposer à cette utilisation de ton adresse, ou me poser une question : réponds simplement à cet e-mail.",
+    object: "Tu peux t'opposer à cette utilisation de ton adresse : réponds simplement à cet e-mail.",
     rights: "Ce que nous gardons et tes droits (en anglais)",
+    ask: "Une question ? Réponds aussi, tout simplement.",
     sign: "Jan\nWilmake B.V., à Amsterdam, l'entreprise derrière {brand}",
     leftSubject: "Ton adresse e-mail et {company} sur {brand}",
     left: "{company} permet à ses collègues d'utiliser {brand} depuis Claude. Tu l'as fait et tu as fait partie de l'équipe de {company}. Ce n'est plus le cas. Si tu n'avais pas de compte ici, nous en avons créé un, et il existe toujours.",
@@ -151,8 +156,9 @@ const WORDS: Record<Lang, Words> = {
     source: "{company} hat uns gebeten, das Team hereinzulassen. Deshalb haben wir deine E-Mail-Adresse von der Claude-Organisation der Firma bekommen und dir ein Konto angelegt, falls du noch keins hattest.",
     remove: "Du kannst dein Konto jederzeit selbst löschen, in deinen {account}",
     account: "Kontoeinstellungen",
-    object: "Du kannst dieser Nutzung deiner Adresse widersprechen oder mich alles fragen: Antworte einfach auf diese E-Mail.",
+    object: "Du kannst dieser Nutzung deiner Adresse widersprechen: Antworte einfach auf diese E-Mail.",
     rights: "Was wir speichern und deine Rechte (auf Englisch)",
+    ask: "Eine Frage? Antworte auch einfach.",
     sign: "Jan\nWilmake B.V. in Amsterdam, die Firma hinter {brand}",
     leftSubject: "Deine E-Mail-Adresse und {company} auf {brand}",
     left: "{company} lässt Kollegen {brand} über Claude nutzen. Du hast das getan und warst im Team von {company}. Jetzt nicht mehr. Falls du hier noch kein Konto hattest, haben wir eins angelegt, und es besteht noch.",
@@ -179,7 +185,7 @@ export function joinedEmail(companyName: string, email: string, brand: Brand, la
       { url: privacy, words: w.leftPrivacy },
       { url: `${site}/terms`, words: w.leftTerms }
     ]);
-  return mail(w.subject, [w.hi, w.welcome, w.brain, w.asks.map((a) => `- "${a}"`).join("\n"), `${w.more}: ${site}/for/teams`, w.source, `${w.remove}: ${site}/account`, w.object, `${w.rights}: ${privacy}`, w.sign], [
+  return mail(w.subject, [w.hi, w.welcome, w.brain, w.asks.map((a) => `- "${a}"`).join("\n"), `${w.more}: ${site}/for/teams`, w.source, `${w.remove}: ${site}/account`, w.object, `${w.rights}: ${privacy}`, w.ask, w.sign], [
     { url: `${site}/for/teams`, words: w.more },
     { url: `${site}/account`, words: w.account },
     { url: privacy, words: w.rights }

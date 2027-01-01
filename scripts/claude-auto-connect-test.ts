@@ -2269,7 +2269,7 @@ await test("who joined through Claude is told once by email: whose address, from
     assert.equal(mails.length, 1);
     const m = mails[0];
     assert.deepEqual([[m.to].flat()[0], m.subject, m.key], ["new@rival-shop.com", "OpenPolsia is in your Claude at Rival", "auto-connect-told:c4:told1"]);
-    for (const part of ["Welcome to OpenPolsia!", "you came in with new@rival-shop.com", "Rival asked us to let its team in. So we got your email address from its Claude organisation", "You can object to this use of your address, or ask me anything: just reply.", "account settings: https://openpolsia.com/account", "https://openpolsia.com/for/teams", "/privacy#auto-connect", "Wilmake B.V."]) assert.ok(m.text.includes(part), part);
+    for (const part of ["Welcome to OpenPolsia!", "you came in with new@rival-shop.com", "Rival asked us to let its team in. So we got your email address from its Claude organisation", "\n\nYou can object to this use of your address: just reply.\n\n", "account settings: https://openpolsia.com/account", "https://openpolsia.com/for/teams", "/privacy#auto-connect", "Wilmake B.V."]) assert.ok(m.text.includes(part), part);
     // Again by a second organisation of the same company: told already
     row("tt2", "told1", 1);
     assert.equal(await tellJoined(e), 0);
