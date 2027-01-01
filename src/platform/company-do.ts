@@ -82,7 +82,6 @@ import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/list
 import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachInbound, outreachSuppress, readStop, recordContact, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
 import { alertOwner, claimAccountAlert, releaseAccountAlert } from "./owner-alert";
 import type { MeetNotesInput } from "../capabilities/meet/meet-events";
-import { escapeHtml } from "./types";
 import { canBeEu, ObjectRegionCheck, type CompanyRegion } from "./company-region";
 import { regionEnv } from "./region-files";
 import { repoStore } from "../capabilities/git/repo-store";
@@ -965,7 +964,7 @@ export class CompanyDO extends DurableObject<Env> {
     await this.regionGate();
     if (!this.hasApps()) return { apps: false };
     await this.ensureInit();
-    return { ...(await this.apps.mail.status()), companyMail: (await late()).companyMailStatus(this.ctx.storage.sql, this.apps.mail), record: await mailRecordOf(this.ctx.storage.sql) };
+    return { ...(await this.apps.mail.status()), record: await mailRecordOf(this.ctx.storage.sql) };
   }
 
   /** Admin: pause (with a reason) or turn back on the company's live app email. */

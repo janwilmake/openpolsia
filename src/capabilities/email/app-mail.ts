@@ -1776,6 +1776,7 @@ export class CompanyAppMail {
       paused: this.paused(),
       today: { sent: dailyCount(this.sql, "app_mail"), limit, previewSent: dailyCount(this.sql, "app_mail_preview"), previewLimit: APP_MAIL_LIMITS.previewDaily },
       last7Days: { sent: this.sentInWindow(now), people: this.peopleInWindow(now), hardBounces: this.countEvents("bounce", since), complaints: this.countEvents("complaint", since) },
+      companyMail: (await late()).companyMailStatus(this.sql, this),
       suppressed: Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM app_mail_suppression")][0] as any)?.n) || 0
     };
   }
