@@ -16,6 +16,7 @@ import { addressIn } from "./mail";
 import { outreachInbound, recordContact, type OutreachSuppressReason } from "./outreach";
 import { noteFiles, type ReceivedFile } from "./mail-files";
 import { topicOf } from "./quoted-mail";
+import { arrived, spamWhy } from "./mail-folders";
 
 const MORE_SQL = `CREATE TABLE IF NOT EXISTS email_more (
   id TEXT PRIMARY KEY, -- the email's
@@ -24,7 +25,11 @@ const MORE_SQL = `CREATE TABLE IF NOT EXISTS email_more (
   resend_id TEXT, -- of one we sent
   to_all TEXT, -- JSON: every address it went to
   cc TEXT, -- JSON
-  bcc TEXT -- JSON: of one we sent
+  bcc TEXT, -- JSON: of one we sent
+  folder TEXT, -- archive, spam or trash; NULL: the inbox, or Sent (mail-folders.ts)
+  seen_at TEXT, -- read by the owner; one we sent: NULL
+  spam TEXT, -- why it came in as spam
+  changed INTEGER -- when its folder or seen_at last did
 );
 CREATE INDEX IF NOT EXISTS email_more_thread ON email_more (thread);
 CREATE INDEX IF NOT EXISTS email_more_resend ON email_more (resend_id) WHERE resend_id IS NOT NULL;`;
@@ -122,8 +127,13 @@ const MAIL_ROWS = "SELECT id, subject, from_addr, to_addr, reply_to, origin, cre
 
 const hasThreads = (sql: any) => {
   const made = rows(sql, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'email_more'")[0];
-  // (a table from before we sent to several)
-  if (made && !/\bbcc\b/.test(String(made.sql))) sql.exec("ALTER TABLE email_more ADD COLUMN bcc TEXT");
+  // (a table from before we sent to several, or kept folders)
+  const has = (c: string) => new RegExp(`\\b${c}\\b`).test(String(made.sql));
+  if (made && !has("bcc")) sql.exec("ALTER TABLE email_more ADD COLUMN bcc TEXT");
+  if (made && !has("folder")) {
+    for (const c of ["folder TEXT", "seen_at TEXT", "spam TEXT", "changed INTEGER"]) sql.exec(`ALTER TABLE email_more ADD COLUMN ${c}`);
+    sql.exec("UPDATE email_more SET seen_at = ?", new Date().toISOString());
+  }
   return !!made;
 };
 
@@ -138,6 +148,8 @@ export function readyThreads(sql: any, but = ""): void {
     // (one that can't be: a thread of its own, readMail)
     try {
       put(sql, e as MailRow, {});
+      // (what was there before the mail app isn't new)
+      sql.exec("UPDATE email_more SET seen_at = ? WHERE id = ?", new Date().toISOString(), e.id);
     } catch (err) {
       console.error("email not put in a thread", String(err).slice(0, 200));
     }
@@ -199,6 +211,16 @@ export interface InboundRow {
   more?: MailMore;
 }
 
+/** (a filter that fails: the inbox) */
+function spamOr(sql: any, e: InboundRow): string {
+  try {
+    return spamWhy(sql, e);
+  } catch (err) {
+    console.error("an email not checked for spam", String(err).slice(0, 200));
+    return "";
+  }
+}
+
 /** Store an inbound email (POST /emails); block: the address that asked
  *  clearly not to be mailed, heard: the person who wrote, as proved, files:
  *  it has files to copy (mail-files.ts keepFiles). */
@@ -228,11 +250,19 @@ export function storeInbound(
     body.received_id || null
   );
   let files: { files?: true } = {};
+  let spam = "";
   if (body.more) {
     try {
+      readyThreads(sql, id);
+      if (body.origin === "external" && !copy) spam = spamOr(sql, body);
       threadMail(sql, id, body.more);
+      arrived(sql, id, spam);
     } catch (e) {
       console.error("email not put in a thread", String(e).slice(0, 200));
+      // (a thread of its own: in a folder all the same)
+      try {
+        sql.exec("INSERT INTO email_more (id, thread, folder, spam) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING", id, id, spam ? "spam" : null, spam || null);
+      } catch {}
     }
   }
   if (body.more?.files?.length && body.received_id) {
@@ -251,12 +281,13 @@ export function storeInbound(
   let block;
   try {
     // A person who wrote, as the receiving server proved: known (outreach.ts)
-    if (contact) recordContact(sql, contact, "mail", now);
+    // (not by spam: when the owner takes it out of there, moveMail)
+    if (contact && !spam) recordContact(sql, contact, "mail", now);
     // A clear stop blocks that address for the company and the
     // founder; a reply to earlier outreach email is tagged
     block = outreachInbound(sql, { id, from_addr: body.from_addr, subject: body.subject, body: body.body, needs_reply: !!body.needs_reply }, !!contact).block;
   } catch (e) {
     console.error("outreach reply check failed", String(e).slice(0, 200));
   }
-  return { answer, ...files, ...(block ? { block } : {}), ...(contact ? { heard: contact } : {}) };
+  return { answer, ...files, ...(block ? { block } : {}), ...(contact && !spam ? { heard: contact } : {}) };
 }

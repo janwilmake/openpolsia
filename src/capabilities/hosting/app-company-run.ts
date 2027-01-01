@@ -36,6 +36,7 @@ import { MAILBOX_COMPANY } from "../email/mail";
 import { readyThreads } from "../email/mailbox";
 import { filesOf, mailFile } from "../email/mail-files";
 import { sendFromMailApp } from "../email/mailbox-send";
+import { FOLDER_IDS, addresses, mailChanges, markSeen, moveMail, type MailFolder } from "../email/mail-folders";
 import { FILE_LINK_TTL_MS, makeFileLink } from "../../mcp/mcp-files";
 import { CARD_TABLE_SQL } from "../../platform/cards";
 import { companyDo } from "../../platform/company-region";
@@ -55,6 +56,8 @@ export const APP_COMPANY_OPS = {
   mail: false,
   mailFile: false,
   sendMail: true,
+  moveMail: true,
+  markSeen: true,
   social: false,
   phone: false,
   answerSocial: true,
@@ -176,6 +179,8 @@ export const APP_COMPANY_TOOL: Record<AppCompanyOp, string> = {
   mail: "listMail",
   mailFile: "listMail",
   sendMail: "sendMail",
+  moveMail: "listMail",
+  markSeen: "listMail",
   social: "socialInbox",
   phone: "phone",
   answerSocial: "replySocial",
@@ -203,7 +208,7 @@ export function sameOrigin(c: AppCompanyCreds): boolean {
 
 /** The inbox's ops, all behind APP_COMPANY_MAIL's gate: the emails, and the
  *  social messages, texts and calls (app-company-inbox.ts) */
-export const APP_COMPANY_INBOX: readonly AppCompanyOp[] = ["mail", "mailFile", "sendMail", "social", "phone", "answerSocial", "deletePhone"];
+export const APP_COMPANY_INBOX: readonly AppCompanyOp[] = ["mail", "mailFile", "sendMail", "moveMail", "markSeen", "social", "phone", "answerSocial", "deletePhone"];
 
 /** Who the app's request is: a pass the platform made for this app
  *  environment (a sign-in's, or callApp's for this method), under the
@@ -311,8 +316,8 @@ export async function runAppCompany(
   // The files of the company's emails (mail-files.ts): only by mailFile, not for a member's other app
   const mailsOwn = deps.companySlug === MAILBOX_COMPANY && /^mail(\/|$)/.test(path ?? (op === "listFiles" ? cleanPath(args[0]) : null) ?? "");
   const audit = (ok: boolean) =>
-    write
-      ? recordAudit(deps.db, { companyId: deps.companyId, kind: "user", actorId: person.userId, label: who.email, via: `app ${app}`.slice(0, 64), signedIn: "app sign-in", action: inbox ? op : tool === "uploadFiles" ? "uploadFile" : tool, detail: path ? `path: ${path}` : op === "sendMail" ? `email: ${str((args[0] as { id?: unknown } | null)?.id, 64) ?? ""}` : inbox && /^(sm_[0-9a-f]{20}|(SM|MM|CA)[0-9a-f]{32})$/.test(String(args[0])) ? `id: ${args[0]}` : null, ok })
+    write && op !== "markSeen"
+      ? recordAudit(deps.db, { companyId: deps.companyId, kind: "user", actorId: person.userId, label: who.email, via: `app ${app}`.slice(0, 64), signedIn: "app sign-in", action: inbox ? op : tool === "uploadFiles" ? "uploadFile" : tool, detail: op === "moveMail" ? `to ${str(args[1], 20) ?? ""}: ${Array.isArray(args[0]) ? args[0].length : 0} emails` : path ? `path: ${path}` : op === "sendMail" ? `email: ${str((args[0] as { id?: unknown } | null)?.id, 64) ?? ""}` : inbox && /^(sm_[0-9a-f]{20}|(SM|MM|CA)[0-9a-f]{32})$/.test(String(args[0])) ? `id: ${args[0]}` : null, ok })
       : Promise.resolve();
   if (mailsOwn) return (await audit(false), fail("The files of the company's emails aren't open to apps.", 403));
   if (inbox && (deps.companySlug !== APP_COMPANY_MAIL.company || app !== APP_COMPANY_MAIL.app || env !== "production")) return fail(`env.COMPANY has no ${op} for this app.`, 404);
@@ -424,7 +429,7 @@ export async function runAppCompany(
       const first = args[0] === undefined || args[0] === null;
       const cursor = first ? null : /^([0-9TZ:.-]{10,30})\|([\w-]{1,64})$/.exec(str(args[0], 100) ?? "");
       if (!first && !cursor) return fail("mail(cursor): the cursor of the page before, or nothing for the newest.", 400);
-      out = { ok: true, data: cursor ? readMail(sql, { at: cursor[1], id: cursor[2] }) : { ...readMail(sql, null), waiting: waitingReplies(sql) } };
+      out = { ok: true, data: cursor ? readMail(sql, { at: cursor[1], id: cursor[2] }) : { ...readMail(sql, null), waiting: waitingReplies(sql), changed: Number(args[1]) > 0 ? mailChanges(sql, Number(args[1])) : [] } };
       break;
     }
     case "mailFile": {
@@ -445,6 +450,16 @@ export async function runAppCompany(
       if (!deps.env?.FILES) return fail("Files aren't available right now.", 503);
       out = await sendFromMailApp({ ...ctx, resendApiKey: ctx.resendApiKey ?? "" }, { env: deps.env, companyId: deps.companyId, sql, onSize: (d) => deps.apps.noteFilesDelta(d) }, args[0]);
       if ("ok" in out) deps.onDataChange?.("email");
+      break;
+    }
+    case "moveMail":
+    case "markSeen": {
+      const ids = args[0];
+      if (!Array.isArray(ids) || !ids.length || ids.length > FOLDER_IDS || !ids.every((i) => typeof i === "string" && i.length <= 64)) return (await audit(false), fail(`${op}(ids, ...): a list of 1 to ${FOLDER_IDS} emails' ids.`, 400));
+      if (op === "moveMail" && !["inbox", "archive", "spam", "trash"].includes(String(args[1]))) return (await audit(false), fail("moveMail(ids, folder): folder is inbox, archive, spam or trash.", 400));
+      const n = op === "moveMail" ? moveMail(sql, ids, args[1] as MailFolder) : markSeen(sql, ids, args[1] !== false);
+      deps.onDataChange?.("email");
+      out = { ok: true, data: { emails: n } };
       break;
     }
     case "social":
@@ -513,7 +528,7 @@ function readMail(sql: any, before: { at: string; id: string } | null): { emails
   let more = false;
   readyThreads(sql);
   for (const e of sql.exec(
-    `SELECT email.id, subject, body, from_addr, to_addr, reply_to, origin, created_at, thread, to_all, cc, bcc FROM email LEFT JOIN email_more ON email_more.id = email.id
+    `SELECT email.id, subject, body, from_addr, to_addr, reply_to, origin, created_at, thread, to_all, cc, bcc, folder, seen_at, spam FROM email LEFT JOIN email_more ON email_more.id = email.id
      WHERE copy_of IS NULL ${before ? "AND (created_at, email.id) < (?, ?)" : ""} ORDER BY created_at DESC, email.id DESC LIMIT ?`,
     ...(before ? [before.at, before.id] : []),
     APP_COMPANY_MAIL.page + 1
@@ -536,6 +551,10 @@ function readMail(sql: any, before: { at: string; id: string } | null): { emails
       toAll: addresses(e.to_all),
       cc: addresses(e.cc),
       bcc: addresses(e.bcc),
+      // inbox (also of one we sent), archive, spam or trash; why it came in as spam
+      folder: e.folder ?? "inbox",
+      seen: e.origin === "sent" || !!e.seen_at,
+      spam: e.spam ?? null,
       replyTo: e.reply_to ?? null,
       subject: String(e.subject),
       body,
@@ -546,16 +565,6 @@ function readMail(sql: any, before: { at: string; id: string } | null): { emails
   const files = filesOf(sql, emails.map((e) => String(e.id)));
   for (const e of emails) e.files = files.get(String(e.id)) ?? [];
   return { emails, cursor: more && last ? `${last.created_at}|${last.id}` : null };
-}
-
-/** A list of addresses as mailbox.ts keeps it */
-function addresses(v: unknown): string[] {
-  try {
-    const l = JSON.parse(String(v ?? "[]"));
-    return Array.isArray(l) ? l.map(String) : [];
-  } catch {
-    return [];
-  }
 }
 
 /** writeFile's and editFile's answer for an app: what was written and what went to the trash. */
@@ -701,9 +710,9 @@ export class AppCompanySession extends RpcTarget {
   usage() {
     return sessionCall(this, "usage", []);
   }
-  /** The company's emails, newest first: { emails: [{ id, thread, sent, from, to, toAll, cc, bcc, replyTo, subject, body, cut, at, files: [{ n, name, path, size, type, inline }] }], cursor }; cursor: the next page, or null; the first page also has waiting: [{ id, to, subject, body, inReplyTo, at }], the drafted replies that wait in Approvals (sent, one keeps its id). Only our own company's mail app (APP_COMPANY_MAIL) */
-  mail(cursor?: string) {
-    return sessionCall(this, "mail", [cursor]);
+  /** The company's emails, newest first: { emails: [{ id, thread, sent, from, to, toAll, cc, bcc, folder, seen, spam, replyTo, subject, body, cut, at, files: [{ n, name, path, size, type, inline }] }], cursor }; cursor: the next page, or null; the first page also has waiting: [{ id, to, subject, body, inReplyTo, at }], the drafted replies that wait in Approvals (sent, one keeps its id), and, with since (ms), changed: [{ id, folder, seen, at }], what was moved or read since, oldest first, at most 500. Only our own company's mail app (APP_COMPANY_MAIL) */
+  mail(cursor?: string, since?: number) {
+    return sessionCall(this, "mail", [cursor, since]);
   }
   /** A file of an email (its id, the file's n): { url, name, size, type, expiresAt }, url a download link as fileLink's. Someone else's file: never open it on the app's own page */
   mailFile(id: string, n: number) {
@@ -715,6 +724,14 @@ export class AppCompanySession extends RpcTarget {
     if (!h) throw new Error("env.COMPANY: this session isn't valid.");
     const out = await appCompanyCall(h.env, h.p, h.creds, "sendMail", [mail], h.waitUntil);
     return "error" in out ? { sent: false, error: out.error, unsure: out.unsure === true } : out.data;
+  }
+  /** Move emails (their ids) to inbox, archive, spam or trash: { emails }. Into spam or out of it: the next ones of their senders follow */
+  moveMail(ids: string[], folder: string) {
+    return sessionCall(this, "moveMail", [ids, folder]);
+  }
+  /** These emails are read (or, with false, not): { emails } */
+  markSeen(ids: string[], seen = true) {
+    return sessionCall(this, "markSeen", [ids, seen]);
   }
   /** The social inbox, newest first: { messages, accounts, cursor } (app-company-inbox.ts readSocial). Only our own company's mail app, as mail() */
   social(cursor?: string) {
