@@ -1,10 +1,11 @@
 // Mail and cards: sendMail, readMail, listMail, proposeCard, listCards,
-// draftReply and markNoReply. Mail from outside, and what the founder
+// draftReply, draftMail (capabilities/email/mail-draft.ts) and markNoReply. Mail from outside, and what the founder
 // forwards or quotes, comes between untrusted markers (quoted-mail.ts emailRead).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { replyFromFor, resolveFrom, sendCompanyEmail, shortHash, singleAddress, verifiedMailDomains } from "../../capabilities/email/mail";
+import { resolveFrom, sendCompanyEmail, shortHash, singleAddress, verifiedMailDomains } from "../../capabilities/email/mail";
 import { companyBrand } from "../../platform/brand";
+import { draftFrom, draftMail } from "../../capabilities/email/mail-draft";
 
 /** sendMail: the same email to the same address this soon is a retry */
 const DUPLICATE_MS = 10 * 60_000;
@@ -272,14 +273,25 @@ export function mailTools(ctx: ToolContext) {
         const out = draftReply(sql, site(), { emailId, body, subject, to, note });
         if (!("card" in out)) return out;
         ctx.onDataChange?.("card");
-        // The address it will go out from (as approving it decides)
-        const original = [...sql.exec("SELECT to_addr FROM email WHERE id = ?", emailId)][0] as { to_addr?: string } | undefined;
-        const rows = await verifiedMailDomains(ctx.db, ctx.companyId);
-        const brand = await companyBrand(ctx.db, ctx.companyId);
-        const asked = resolveFrom(ctx.companySlug, rows, replyFromFor(original?.to_addr), brand);
-        const from = "error" in asked ? resolveFrom(ctx.companySlug, rows, undefined, brand) : asked;
-        return { ...out, ...("address" in from ? { from: from.address } : {}) };
+        const from = await draftFrom(ctx, emailId);
+        return { ...out, ...(from ? { from } : {}) };
       }
+    }),
+
+    // Not on /mcp yet (unreleased.ts), where draftReply does the answers
+    draftMail: tool({
+      description:
+        "Draft an email, new or a reply, that the founder reads and sends themselves: a card with a Send button in the chat, where they can change the text; it also waits in listApprovals. Nothing is sent by this call. Use it for every email the founder should see first. " +
+        "A reply: emailId and body, not for a copy (listMail copy). A new email: to, subject and body, only to people sendMail may write to without contactedVia. Change a draft, or show it again as it is now: its id, with only what changes.",
+      inputSchema: z.object({
+        emailId: z.string().optional().describe("A reply: the email you answer"),
+        to: z.string().optional().describe("A new email: the recipient. A reply: default the sender; or their Reply-To address"),
+        subject: z.string().max(200).optional().describe("A reply's default: Re: <their subject>"),
+        body: z.string().max(10_000).optional().describe("The whole email, plain text; a clear placeholder for what the site and documents don't answer"),
+        note: z.string().max(300).optional().describe("One line for the founder, e.g. 'needs your price'"),
+        id: z.string().optional().describe("An earlier draft's id: to change it or show it again")
+      }),
+      execute: (input) => draftMail(ctx, input)
     }),
 
     markNoReply: tool({

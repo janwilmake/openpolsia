@@ -434,7 +434,7 @@ export const AUTO_COMPANY_TOOLS: ReadonlySet<string> = new Set([
   "domainSteps", "domainProbe", "checkDomain", "mailDomainStatus", "listMailRoutes", "listFiles", "fileLink", "listSocialAccounts", "listPosts", "postEngagement", "socialInbox", "listSubscribers", "listMail", "readMail", "businessFit", "readSkill", "overview", "companyLog", "pendingApprovals",
   // The work
   "testAppWrite", "callApp", "uploadLink", "uploadFiles", "writeFile", "editFile", "bash", "bashWrite", "deployApp", "runAppScript", "runAppCron", "importAppData", "createRepo", "commitFolder", "restoreFromRepo", "importRepo", "deleteApp", "deleteDocuments", "restoreFromTrash", "copyFile", "deleteFile",
-  "stripeTestEvent", "proposeCard", "replySocial", "sendMail", "draftReply", "markNoReply", "draftNewsletter", "sendToList", "uploadSecretLink",
+  "stripeTestEvent", "proposeCard", "replySocial", "sendMail", "draftReply", "draftMail", "markNoReply", "draftNewsletter", "sendToList", "uploadSecretLink",
   // An admin's
   "promoteApp", "rollbackApp", "decideCard", "deleteSecret", "moveSecret", "cancelSecretLink", "assignDomain", "updateCompany", "setAppEnabled", "setupDomain", "removeDomain", "setupMailDomain", "testMailDomain", "removeMailDomain", "setMailRoute", "removeMailRoute", "setReplyCopy", "restoreAppDb", "deleteRepo", "setRepoPublic", "deleteSignups", "stripeBranding",
   "connectSocial", "pickSocialAccount", "connectUnipile", "inviteSocial", "disconnectSocial", "deletePost", "reschedulePost",

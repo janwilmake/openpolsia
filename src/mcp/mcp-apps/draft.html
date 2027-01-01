@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Email draft</title>
+<style>
+  :root {
+    --paper: #f7f5ef; --ink: #14130f; --muted: #6b6a62; --line: rgba(20, 19, 15, 0.12);
+    --forest: #2f5d46; --on-forest: #f7f5ef; --leaf: rgba(47, 93, 70, 0.08); --rust: #9a3b1d; --rust-bg: rgba(154, 59, 29, 0.08);
+    --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; --serif: Georgia, 'Times New Roman', serif;
+    color-scheme: light dark;
+  }
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="dark"] { color-scheme: dark; --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14); --forest: #8fc3a5; --on-forest: #10120f; --leaf: rgba(143, 195, 165, 0.1); --rust: #e39a7c; --rust-bg: rgba(227, 154, 124, 0.1); }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14); --forest: #8fc3a5; --on-forest: #10120f; --leaf: rgba(143, 195, 165, 0.1); --rust: #e39a7c; --rust-bg: rgba(227, 154, 124, 0.1); }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--paper); color: var(--ink); font: 14px/1.5 var(--sans); }
+  body { padding: 14px; overflow-x: hidden; }
+  .card { border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .tag { display: inline-block; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--forest); background: var(--leaf); border-radius: 999px; padding: 2px 9px; }
+  /* A name is someone's text: its letters never turn the line around */
+  h2, bdi { unicode-bidi: isolate; overflow-wrap: anywhere; }
+  h2 { font: 400 22px/1.25 var(--serif); margin: 10px 0 6px; }
+  .rows { margin: 8px 0; font-size: 13px; }
+  .row { display: flex; gap: 8px; padding: 5px 0; border-top: 1px solid var(--line); }
+  .row:first-child { border-top: 0; }
+  .k { color: var(--muted); width: 74px; flex: none; }
+  .v { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+  .fine { color: var(--muted); font-size: 12.5px; }
+  .btns { display: flex; gap: 8px; margin-top: 12px; }
+  button { font: 500 14px var(--sans); border-radius: 8px; padding: 10px 14px; min-height: 44px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); max-width: 100%; }
+  button { cursor: pointer; overflow-wrap: anywhere; min-width: 0; }
+  button.go { background: var(--forest); color: var(--on-forest); border-color: var(--forest); flex: 1; }
+  button.keep { flex: none; }
+  button:disabled { opacity: .5; cursor: default; }
+  .err { color: var(--rust); font-size: 13px; margin-top: 8px; overflow-wrap: anywhere; }
+  button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--forest); outline-offset: 2px; }
+  .spin { display: inline-block; width: 14px; height: 14px; margin-right: 8px; vertical-align: -2px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 2s; } }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .k { width: 58px; }
+  .row { align-items: baseline; }
+  input, textarea { font: 14px/1.5 var(--sans); color: var(--ink); background: transparent; border: 1px solid transparent; border-radius: 8px; width: 100%; display: block; }
+  input { padding: 3px 6px; margin: -4px 0 -4px -7px; }
+  textarea { padding: 10px 12px; margin-top: 4px; border-color: var(--line); resize: vertical; min-height: 120px; }
+  input:hover, input:focus, textarea:focus { border-color: var(--line); background: var(--leaf); }
+  .read { white-space: pre-wrap; overflow-wrap: anywhere; border-top: 1px solid var(--line); padding-top: 10px; margin-top: 4px; unicode-bidi: plaintext; }
+  .ok { color: var(--forest); font-weight: 600; margin-top: 12px; }
+  .note { margin: 6px 0; font-size: 13px; }
+</style>
+</head>
+<body>
+<div id="main"><div class="fine">Loading…</div></div>
+<div class="sr" id="live" aria-live="polite"></div>
+<script>
+(function () {
+  "use strict";
+  // The MCP Apps bridge (io.modelcontextprotocol/ui, 2026-01-26): JSON-RPC
+  // 2.0 over postMessage with the host (window.parent)
+  var nextId = 1, waiting = {};
+  function post(msg) { window.parent.postMessage(msg, "*"); }
+  // Our own calls say so (mcp.ts VIEW_CALL)
+  var VIEW = { "com.openpolsia/view": true };
+  var META = "com.openpolsia/draft";
+  function request(method, params) {
+    return new Promise(function (resolve, reject) {
+      var id = nextId++;
+      waiting[id] = { resolve: resolve, reject: reject };
+      post({ jsonrpc: "2.0", id: id, method: method, params: params || {} });
+    });
+  }
+  function notify(method, params) { post({ jsonrpc: "2.0", method: method, params: params || {} }); }
+  window.addEventListener("message", function (e) {
+    if (e.source !== window.parent) return;
+    var m = e.data;
+    if (!m || m.jsonrpc !== "2.0") return;
+    if (m.method === undefined && m.id != null && waiting[m.id]) {
+      var w = waiting[m.id]; delete waiting[m.id];
+      if (m.error) w.reject(m.error); else w.resolve(m.result);
+      return;
+    }
+    if (m.method === "ui/notifications/tool-result") gotResult(m.params);
+    else if (m.method === "ui/notifications/tool-input") { var a = m.params && m.params.arguments; if (!companyRef && a && typeof a.company === "string") companyRef = a.company; }
+    else if (m.method === "ui/notifications/host-context-changed") applyContext(m.params);
+    else if ((m.method === "ui/resource-teardown" || m.method === "ping") && m.id != null) post({ jsonrpc: "2.0", id: m.id, result: {} });
+  });
+  function applyContext(c) {
+    if (!c) return;
+    if (c.theme === "dark" || c.theme === "light") document.documentElement.setAttribute("data-theme", c.theme);
+    var s = c.safeAreaInsets;
+    if (s) document.body.style.padding = (14 + (s.top || 0)) + "px " + (14 + (s.right || 0)) + "px " + (14 + (s.bottom || 0)) + "px " + (14 + (s.left || 0)) + "px";
+  }
+  var lastW = 0, lastH = 0, sizeQueued = false, initDone = false;
+  function sendSize() {
+    if (!initDone || sizeQueued) return;
+    sizeQueued = true;
+    requestAnimationFrame(function () {
+      sizeQueued = false;
+      var html = document.documentElement, old = html.style.height;
+      html.style.height = "max-content";
+      var h = Math.ceil(html.getBoundingClientRect().height);
+      html.style.height = old;
+      var w = Math.ceil(window.innerWidth);
+      if (w !== lastW || h !== lastH) { lastW = w; lastH = h; notify("ui/notifications/size-changed", { width: w, height: h }); }
+    });
+  }
+  // The company the result was for (its _meta), or that the agent's call named
+  var companyRef = null;
+  function callTool(name, args) {
+    if (companyRef) args.company = companyRef;
+    return request("tools/call", { name: name, arguments: args, _meta: VIEW }).then(function (r) {
+      if (!r || r.isError) throw { message: String(parse(r).error || "That didn't work.") };
+      return r;
+    });
+  }
+  function parse(r) { try { return JSON.parse(r.content[0].text) || {}; } catch (e) { return {}; } }
+  function say(text) { document.getElementById("live").textContent = text; }
+  // The AI learns what the founder did, never the email's words
+  function tell(text) { request("ui/update-model-context", { content: [{ type: "text", text: "In the email card: " + text }] }).catch(function () {}); }
+
+  // ---------- State ----------
+  // d: the draft as the server has it and as it is on screen, but for what
+  // the founder typed (subject, body); its code sends exactly that version.
+  // mode: wait, draft, busy (label: what runs), sent, gone, said (a line)
+  var mode = "wait", d = null, subject = "", body = "", label = "", error = "", saving = null, looks = 0;
+
+  function metaOf(r) {
+    var co = r && r._meta && r._meta["com.openpolsia/company"];
+    if (typeof co === "string" && co) companyRef = co;
+    var m = r && r._meta && r._meta[META];
+    return m && m.id ? m : null;
+  }
+  function dirty() { return !!d && (subject !== d.subject || body !== d.body); }
+  // What is shown from now on: the draft as the server has it
+  function show(m) {
+    d = m; subject = m.subject; body = m.body;
+    if (m.error) error = m.error;
+    mode = m.status === "pending" ? "draft" : m.status === "done" ? "sent" : m.status === "sending" ? "busy" : "gone";
+    if (mode === "busy") { label = "Sending…"; watch(); }
+    render();
+  }
+  // Being sent right now: looked at again, for a minute at most
+  function watch() { if (looks++ < 12) setTimeout(function () { load(d.id).then(function (m) { if (m.status === "sending") watch(); }).catch(function () {}); }, 5000); else { error = "No answer yet. Check in listApprovals whether it was sent."; render(); } }
+  function gotResult(r) {
+    if (mode !== "wait") return;
+    var m = metaOf(r), id = m ? m.id : parse(r).id;
+    if (!r || r.isError || !id) { mode = "said"; error = String(parse(r).error || "Ask for the draft again in the chat."); return render(); }
+    if (m) show(m);
+    // A chat opened again keeps the old answer: the draft as it is now
+    load(id).catch(function (e) { if (!d) { mode = "said"; error = e.message; render(); } });
+  }
+  // The draft as it is now; nothing on screen changes
+  function look(id) {
+    return callTool("draftMail", { id: id }).then(function (r) {
+      var m = metaOf(r);
+      if (!m) throw { message: "This app doesn't show the draft here. Ask for it in listApprovals." };
+      return m;
+    });
+  }
+  function load(id) {
+    return look(id).then(function (m) {
+      // Nothing moves while the founder types or something runs
+      if (d && (dirty() || saving || (mode === "busy" && d.status === "pending"))) return m;
+      if (!d || d.status !== m.status || !same(m)) show(m); else d = m;
+      return m;
+    });
+  }
+  // Is this draft what is on screen?
+  function same(m) { return m.to === d.to && m.from === d.from && trimmed(m.subject) === trimmed(subject) && trimmed(m.body) === trimmed(body); }
+  function trimmed(s) { return String(s).replace(/\r\n?/g, "\n").trim(); }
+
+  // What the founder typed, kept in the draft; its answer has the new code.
+  // false: the draft isn't what is on screen any more (it is now, to read)
+  function save() {
+    // (one that found another draft than on screen: this one doesn't go on either)
+    if (saving) return saving.then(function (asShown) { return asShown ? save() : false; });
+    if (!dirty()) return Promise.resolve(true);
+    var s = subject, b = body, args = { id: d.id };
+    if (s !== d.subject) args.subject = s;
+    if (b !== d.body) args.body = b;
+    saving = callTool("draftMail", args).then(function (r) {
+      saving = null;
+      var m = metaOf(r);
+      if (!m) throw { message: "Your changes weren't saved. Try again." };
+      // Typed on meanwhile: the next save has it
+      if (subject !== s || body !== b) { if (m.to !== d.to || m.from !== d.from) { changedElsewhere(m); return false; } d = m; return save(); }
+      if (!same(m)) { changedElsewhere(m); return false; }
+      d = m; subject = m.subject; body = m.body;
+      return true;
+    }, function (e) { saving = null; throw e; });
+    return saving;
+  }
+  function changedElsewhere(m) { error = ""; show(m); if (mode === "draft") { error = "This draft was changed meanwhile. Read it again, then press Send."; render(); } }
+  function autosave() { if (mode === "draft") save().catch(function (e) { if (mode === "draft") { error = e.message; render(); } }); }
+  function onScreen() { return JSON.stringify([d.to, d.from, trimmed(subject), trimmed(body)]); }
+
+  function send(again) {
+    if (mode !== "draft" && !again) return;
+    if (!trimmed(subject) || !trimmed(body)) { error = "An email needs a subject and a text."; return render(); }
+    mode = "busy"; label = "Sending…"; error = ""; render(); say(label);
+    var pressed = onScreen();
+    save().then(function (asShown) {
+      if (!asShown) return;
+      // What they pressed Send on, and nothing else
+      if (onScreen() !== pressed) return changedElsewhere(d);
+      return callTool("decideApproval", { id: d.id, decision: "approve", code: d.code }).then(function (r) {
+        // Sent before, from the approvals: as it went out
+        if (r.structuredContent && r.structuredContent.already) return look(d.id).then(show);
+        mode = "sent"; render(); say("Sent");
+        tell("the founder sent the email to " + d.to + " (draft " + d.id + ").");
+      });
+    }).catch(function (e) {
+      // The draft as it is now: sent after all, changed, or still waiting
+      var why = e && e.message || "No answer came.";
+      mode = "draft";
+      return look(d.id).then(function (m) {
+        if (m.status !== "pending") { error = ""; return show(m); }
+        // Not saved yet: their words stay
+        if (dirty()) { error = why; return render(); }
+        if (!same(m)) return changedElsewhere(m);
+        d = m;
+        if (!again && /open for too long/.test(why)) return send(true);
+        error = why; render(); say(why);
+      }, function () { error = why + " Check in listApprovals whether it was sent."; render(); });
+    });
+  }
+  function discard() {
+    if (mode !== "draft") return;
+    mode = "busy"; label = "Discarding…"; error = ""; render();
+    // (after what is being saved, whatever came of it)
+    (saving || Promise.resolve()).catch(function () {}).then(function () {
+      mode = "busy"; label = "Discarding…"; error = ""; render();
+      return callTool("decideApproval", { id: d.id, decision: "reject" });
+    }).then(function () {
+      mode = "gone"; render(); tell("the founder discarded the draft to " + d.to + " (draft " + d.id + ").");
+    }, function (e) { mode = "draft"; error = e.message; render(); });
+  }
+
+  // ---------- View (DOM nodes, never HTML from data) ----------
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function row(rows, k, v) { var r = el("div", "row"); r.appendChild(el("span", "k", k)); var c = el("bdi", "v"); if (typeof v === "string") c.textContent = v; else c.appendChild(v); r.appendChild(c); rows.appendChild(r); }
+  function grow(t) { t.style.height = "auto"; if (t.scrollHeight) t.style.height = Math.min(t.scrollHeight + 2, 520) + "px"; sendSize(); }
+  function render() {
+    var main = document.getElementById("main"); main.textContent = "";
+    if (mode === "wait") { main.appendChild(el("div", "fine", "Loading…")); return sendSize(); }
+    var card = el("div", "card"), box = null;
+    main.appendChild(card);
+    if (mode === "said") { card.appendChild(el("div", "err", error)); return sendSize(); }
+    // Only who may send it has a code
+    var open = mode === "draft" || mode === "busy", may = !!d.code || d.status !== "pending", edit = mode === "draft" && may;
+    card.appendChild(el("span", "tag", mode === "sent" ? "Sent" : mode === "gone" ? "Discarded" : d.reply ? "Reply, not sent yet" : "Email, not sent yet"));
+    if (d.note && open) card.appendChild(el("div", "note", d.note));
+    var rows = el("div", "rows");
+    if (d.from) row(rows, "From", d.from);
+    row(rows, "To", d.to);
+    if (edit) {
+      var line = el("input"); line.value = subject; line.maxLength = 200; line.setAttribute("aria-label", "Subject");
+      line.addEventListener("input", function () { subject = line.value; });
+      line.addEventListener("change", autosave);
+      row(rows, "Subject", line);
+    } else row(rows, "Subject", subject);
+    card.appendChild(rows);
+    if (edit) {
+      box = el("textarea"); box.value = body; box.maxLength = 10000; box.setAttribute("aria-label", "Email");
+      box.addEventListener("input", function () { body = box.value; grow(box); });
+      box.addEventListener("change", autosave);
+      card.appendChild(box);
+    } else card.appendChild(el("div", "read", body));
+    if (open && may) {
+      var btns = el("div", "btns"), go = el("button", "go"), no = el("button", "keep", "Discard");
+      if (mode === "busy") { go.appendChild(el("span", "spin")); go.appendChild(document.createTextNode(label)); } else go.textContent = "Send";
+      go.disabled = no.disabled = mode === "busy";
+      go.addEventListener("click", function () { send(); });
+      no.addEventListener("click", discard);
+      btns.appendChild(no); btns.appendChild(go); card.appendChild(btns);
+      if (!d.reply) card.appendChild(el("div", "fine", "Someone who only signed up also gets a link to stop."));
+    } else if (open) card.appendChild(el("div", "fine", "An admin or the owner of the company can send this."));
+    if (mode === "sent") card.appendChild(el("div", "ok", "✓ Sent to " + d.to));
+    if (error && mode !== "sent") card.appendChild(el("div", "err", error));
+    if (box) grow(box);
+    sendSize();
+  }
+
+  // ---------- Start ----------
+  function initialized() {
+    if (initDone) return;
+    initDone = true;
+    notify("ui/notifications/initialized", {});
+    var ro = new ResizeObserver(sendSize);
+    ro.observe(document.documentElement);
+    ro.observe(document.body);
+    sendSize();
+  }
+  request("ui/initialize", {
+    protocolVersion: "2026-01-26",
+    appInfo: { name: "openpolsia-draft", version: "1.0.0" },
+    appCapabilities: { availableDisplayModes: ["inline"] }
+  }).then(function (r) {
+    applyContext(r && r.hostContext);
+    initialized();
+    setTimeout(function () { if (mode === "wait") { mode = "said"; error = "Ask for the draft again in the chat."; render(); } }, 8000);
+  }).catch(function () { initialized(); mode = "said"; error = "This view needs a host with MCP Apps."; render(); });
+})();
+</script>
+</body>
+</html>

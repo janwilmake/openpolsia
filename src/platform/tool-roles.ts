@@ -122,6 +122,7 @@ export const TOOL_ROLES: Record<string, Need> = {
   proposeCard: "member",
   sendMail: "member",
   draftReply: "member",
+  draftMail: "member",
   markNoReply: "member",
   draftNewsletter: "member",
   sendToList: "member",
