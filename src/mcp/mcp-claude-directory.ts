@@ -260,10 +260,8 @@ const ANSWER_NAMES = /\b(?:connectSocial|socialMedia|socialInbox|replySocial|cha
  *  a founder wrote changes (editions-test.ts finds each in src/) */
 export const DIRECTORY_ANSWER_TEXTS: readonly string[] = [
   "Worker apps, phone, ads and email on an own domain",
-  "worker apps, phone, ads and email on its own domain",
   "(site, apps, phone number, ads, emails)",
   "a phone number, ads, buying a domain",
-  "a phone number, ads, a domain bought here",
   "a phone number, ads and more email"
 ];
 export const withoutAds = (text: string): string => DIRECTORY_ANSWER_TEXTS.reduce((t, line) => t.replaceAll(line, line.replace(", ads", "")), text);

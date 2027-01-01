@@ -1572,13 +1572,14 @@ async function checkAccount(env: PhoneEnv, row: PhoneAccountRow, now: number): P
     await emailOwner(env, row, "Your company's phone numbers were released", ["Your company's phone stayed paused for " + PHONE.graceDays + " days, so its numbers were released. Turn phone on again to get new ones."], `phone-closed-${row.company_id}`);
     return;
   }
+  // The owner who pays, kept here too (a deleted company's last charge); also
+  // one without a card: after a handover never the old owner
+  if (row.paid_by !== row.user_id) await env.DB.prepare(`UPDATE phone_account SET user_id = ? WHERE company_id = ? AND account_sid = ?`).bind(row.user_id, row.company_id, row.account_sid).run();
   const el = await eligible(env, row.company_id);
   if (!el.ok) {
     if (row.status === "active" || row.suspend_reason === "cap" || row.suspend_reason === "eu" || row.suspend_reason === "block") await suspendPhone(env, row.company_id, "plan", now);
     return;
   }
-  // The owner who pays, kept here too (a deleted company's last charge)
-  if (row.paid_by !== el.company.user_id) await env.DB.prepare(`UPDATE phone_account SET user_id = ? WHERE company_id = ? AND account_sid = ?`).bind(el.company.user_id, row.company_id, row.account_sid).run();
   const available = await availableUsd(env.DB, row.user_id);
   const creds = await subCreds(env, row);
   const monthCap = await companyCap(env.DB, row.company_id);

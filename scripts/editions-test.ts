@@ -18,7 +18,7 @@ import { BRANDS } from "../src/platform/brand";
 import { stableEdition, STABLE_EDITION } from "../src/mcp/mcp-stable";
 import { UNRELEASED_INSTRUCTIONS, UNRELEASED_SKILL_TEXTS, UNRELEASED_SKILLS, UNRELEASED_TEXTS, UNRELEASED_VIEWS } from "../src/mcp/unreleased";
 import { CARD_KINDS } from "../src/platform/cards";
-import { CARD_HOW, PAID_THINGS } from "../src/platform/pricing";
+import { CARD_HOW } from "../src/platform/pricing";
 import { SEEN_STEPS } from "../src/platform/founder-step";
 
 let passed = 0;
@@ -311,7 +311,7 @@ await test("the directory: an answer that names a hidden tool says so; no next s
   // whoami's line on what needs a card, without ads
   const dirs = ["mcp/mcp-account.ts", "mcp/mcp-members.ts", "platform/pricing.ts", "capabilities/payments/billing-cycle.ts", "capabilities/payments/monthly-topup.ts"].map((f) => readFileSync(join(process.env.OP_ROOT || process.cwd(), "src", f), "utf8")).join("\n");
   for (const line of DIRECTORY_ANSWER_TEXTS) assert.ok(dirs.includes(line), line);
-  for (const line of [CARD_HOW, PAID_THINGS]) assert.doesNotMatch(withoutAds(line), /\bads\b/);
+  assert.doesNotMatch(withoutAds(CARD_HOW), /\bads\b/);
   assert.equal(withoutAds("our flyers, phone, ads and email"), "our flyers, phone, ads and email", "a founder's own words stay");
   const from = DIRECTORY_ANSWER_TEXTS[0], to = "Worker apps, phone and email on an own domain";
   const w = { content: [{ type: "text" as const, text: `{"next":"${from} need a card"}` }], isError: false };

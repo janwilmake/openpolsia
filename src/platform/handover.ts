@@ -10,6 +10,7 @@ import { signedInMissing, type SignIn } from "./audit";
 import { PERSON_SQL } from "./claude-org";
 import { movingSql } from "./company-lock";
 import { companyMembersMax } from "./members";
+import { monthBounds } from "./pricing";
 
 // What a transfer may take along (the agency model, Jan, 8 Dec 2026:
 // migration 0073). A live Stripe account and a domain's registrant are a
@@ -100,9 +101,12 @@ export async function transferBlockers(db: D1Database, companyId: string, toUser
  *  catchalls: zones whose every subdomain goes to an app in another company
  *  of its owner (or the other way round): that stops with the handover
  *  (host-routes.ts OWNED_SQL).
- *  phone: it has a number (where calls go is in its app's code); ownKeys: its
+ *  phone: it has a number (where calls go is in its app's code); mail: its
+ *  email domains, and calls: its apps called other sites this month or last
+ *  (with the phone, what pauses while the new owner has no card: mcp-members.ts
+ *  withoutCard); ownKeys: its
  *  owner keeps account secrets, which stop reaching it (secrets.ts). */
-export async function transferCarries(db: D1Database, companyId: string, toUser: string | null, inviteEmail: string | null = null): Promise<{ payments: "live" | "pending" | null; domains: string[]; catchalls: string[]; phone: boolean; ownKeys: boolean }> {
+export async function transferCarries(db: D1Database, companyId: string, toUser: string | null, inviteEmail: string | null = null): Promise<{ payments: "live" | "pending" | null; domains: string[]; catchalls: string[]; phone: boolean; mail: string[]; calls: boolean; ownKeys: boolean }> {
   const has = (sql: string) => db.prepare(sql).bind(companyId).first().then((r) => !!r, () => false);
   const split = db
     .prepare(
@@ -112,15 +116,26 @@ export async function transferCarries(db: D1Database, companyId: string, toUser:
     .bind(companyId)
     .all<{ zone: string }>()
     .then((r) => [...new Set((r.results ?? []).map((x) => x.zone))], () => [] as string[]);
-  const [catchalls, phone, ownKeys] = await Promise.all([
+  const lastMonth = monthBounds().last.slice(0, 7);
+  const [catchalls, phone, mail, calls, ownKeys] = await Promise.all([
     split,
     has(`SELECT 1 AS x FROM phone_number WHERE company_id = ? AND released_at IS NULL LIMIT 1`),
+    db
+      .prepare(`SELECT domain FROM mail_domain WHERE company_id = ? ORDER BY domain`)
+      .bind(companyId)
+      .all<{ domain: string }>()
+      .then((r) => (r.results ?? []).map((x) => x.domain), () => [] as string[]),
+    db
+      .prepare(`SELECT 1 AS x FROM company_usage WHERE company_id = ? AND metric = 'fetches' AND amount > 0 AND month >= ? LIMIT 1`)
+      .bind(companyId, lastMonth)
+      .first()
+      .then((r) => !!r, () => false),
     has(`SELECT 1 AS x FROM account_secret s JOIN "company" c ON c.user_id = s.user_id WHERE c.id = ? LIMIT 1`)
   ]);
   try {
     const to = toUser ? await db.prepare(`SELECT lower(email) AS email FROM "user" WHERE id = ? AND emailVerified = 1`).bind(toUser).first<{ email: string | null }>() : null;
     const email = to?.email || inviteEmail?.toLowerCase() || null;
-    if (!email) return { payments: null, domains: [], catchalls, phone, ownKeys };
+    if (!email) return { payments: null, domains: [], catchalls, phone, mail, calls, ownKeys };
     const acct = await db
       .prepare(`SELECT lower(onboarded_by_email) AS who, lower(onboarding_for_email) AS sent FROM stripe_account WHERE company_id = ? AND mode = 'live'`)
       .bind(companyId)
@@ -129,9 +144,9 @@ export async function transferCarries(db: D1Database, companyId: string, toUser:
       .prepare(`SELECT domain FROM domain_registration WHERE company_id = ? AND state = 'registered' AND sandbox = 0 AND lower(registrant_email) = ? ORDER BY domain`)
       .bind(companyId, email)
       .all<{ domain: string }>();
-    return { payments: acct?.who === email ? "live" : !acct?.who && acct?.sent === email ? "pending" : null, domains: (results ?? []).map((r) => r.domain), catchalls, phone, ownKeys };
+    return { payments: acct?.who === email ? "live" : !acct?.who && acct?.sent === email ? "pending" : null, domains: (results ?? []).map((r) => r.domain), catchalls, phone, mail, calls, ownKeys };
   } catch {
-    return { payments: null, domains: [], catchalls, phone, ownKeys };
+    return { payments: null, domains: [], catchalls, phone, mail, calls, ownKeys };
   }
 }
 

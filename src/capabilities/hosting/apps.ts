@@ -3286,6 +3286,17 @@ export class CompanyApps {
     return out;
   }
 
+  /** The handover's page: the live apps that stop without a saved card
+   *  (freeWorkerNeeds). pages: its website pages stay up (codePaused) */
+  needCard(): { app: string; pages: boolean }[] {
+    const out: { app: string; pages: boolean }[] = [];
+    for (const a of [...this.sql.exec("SELECT name, production_version FROM app WHERE disabled_at IS NULL ORDER BY name")] as { name: string; production_version: string | null }[]) {
+      const v = this.version(a.production_version);
+      if (v && this.freeNeedsOf(v)) out.push({ app: a.name, pages: a.name === MAIN_APP });
+    }
+    return out;
+  }
+
   /** Old versions (by_role NULL, before roles were recorded) judged once by
    *  the company's history (app-trust.ts). A failed read is asked again a
    *  minute later; meanwhile those versions run without secrets. */

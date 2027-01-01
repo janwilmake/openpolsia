@@ -280,7 +280,8 @@ export interface BillingV3View {
   cards?: { monthly: string | null; /** Agents buying is on: for the main card of now only */ agents: boolean; companies: { id: string; name: string; card: { label: string; gone: boolean; renewals: boolean } | null; details: boolean }[] };
   /** The monthly top-up running (monthly-topup.ts), or null */
   monthly?: { amountUsd: number; status: string; nextChargeOn: string | null } | null;
-  /** The amount filled in (the agent's propose, /pricing), USD */
+  /** The amount asked for (the agent's propose, /pricing), USD: it comes first
+   *  then. None: without a card, adding one comes first */
   monthlyAsk?: number;
   monthlyMin?: number;
   monthlyMax?: number;
@@ -310,12 +311,14 @@ export function billingV3HTML(v: BillingV3View, brand: Brand = DEFAULT_BRAND): s
   const m = usd;
   const row = (k: string, val: string, cls = "") => `<tr${cls ? ` class="${cls}"` : ""}><td>${escapeHtml(k)}</td><td>${val}</td></tr>`;
   const bad = v.failed ? failedHTML(v) : v.paused ? `<p class="msg warn">${escapeHtml(v.paused)}</p>` : "";
-  const card = `<section class="card" id="add-card">
+  // Nothing asked for and nothing running: paying for use comes first, a fixed amount a month is the extra
+  const payg = !v.card && !v.monthly && !v.monthlyAsk;
+  const card = `<section class="card${payg ? " feat" : ""}" id="add-card">
 <h3>${v.card ? "Top up and auto-recharge" : "Add a card"}</h3>
-<form method="post" action="/billing"><input type="hidden" name="op" value="topup">
+${v.card ? "" : `<p class="note">Companies are free. Add a card only when you want something that needs one, and pay for what you use.</p>\n`}<form method="post" action="/billing"><input type="hidden" name="op" value="topup">
 <div class="row"><span class="muted">${v.card ? "Top up" : "First top-up"}</span>${moneyInput(v.card ? "Pay (USD)" : "Pay and save a card (USD)", `name="amount" type="number" min="10" max="1000" value="20"`)}
 <label class="check"><input type="checkbox" name="auto" value="1"${v.autoOn || !v.card ? " checked" : ""}> Auto-recharge: below $5, add $20</label></div>
-${v.card ? "" : `<div class="row">${mandateBox(brand)}</div>\n`}${v.card && v.failed ? `<p class="note">The card you pay with becomes your main card.</p>\n` : ""}<div class="row"><button type="submit"${v.card ? ` class="sec"` : ""}>${v.card ? "Pay" : "Add card"}</button></div>
+${v.card ? "" : `<div class="row">${mandateBox(brand)}</div>\n`}${v.card && v.failed ? `<p class="note">The card you pay with becomes your main card.</p>\n` : ""}<div class="row"><button type="submit"${v.card ? ` class="sec"` : payg ? ` class="pri"` : ""}>${v.card ? "Pay" : "Add card"}</button></div>
 </form>
 ${v.card ? `<div class="row"><span class="muted">Auto-recharge ${v.autoOn ? `on: below ${m(v.belowUsd)}, add ${m(v.amountUsd)}` : "off"}</span><span class="acts"><form method="post" action="/billing"><input type="hidden" name="op" value="auto"><input type="hidden" name="on" value="${v.autoOn ? "0" : "1"}"><button type="submit" class="sec sm">${v.autoOn ? "Turn off" : "Turn on"}</button></form></span></div>` : ""}
 </section>`;
@@ -338,8 +341,7 @@ ${availableHTML(v)}
 ${cardsHTML(v)}
 ${dailyChartsHTML(v.daily, chartLinks(null), monthOfLimitHTML(v))}
 ${v.fin ? companies : ""}
-<div class="grid">${monthlyHTML(v, brand)}
-${card}</div>
+<div class="grid">${payg ? `${card}\n${monthlyHTML(v, brand, false)}` : `${monthlyHTML(v, brand)}\n${card}`}</div>
 ${v.fin ? historyHTML(v.fin) + recurringHTML(v.fin) + usage : usage}`,
     brand,
     links,
@@ -487,8 +489,9 @@ ${without.length ? `<form method="post" action="/billing" class="pay own"><input
 }
 
 /** The monthly top-up's part of /billing: what runs, or the form that
- *  starts it (the amount the agent proposed filled in). */
-function monthlyHTML(v: BillingV3View, brand: Brand): string {
+ *  starts it (the amount the agent proposed filled in). first: the page's
+ *  main choice; else an extra, without an amount on its button. */
+function monthlyHTML(v: BillingV3View, brand: Brand, first = true): string {
   const m = (n: number) => `$${n % 1 ? n.toFixed(2) : n}`;
   const min = v.monthlyMin ?? 10;
   const max = v.monthlyMax ?? 1000;
@@ -499,10 +502,10 @@ function monthlyHTML(v: BillingV3View, brand: Brand): string {
     `<form method="post" action="/billing"><input type="hidden" name="op" value="monthly"><input type="hidden" name="act" value="${act}"><button type="submit" class="sec">${escapeHtml(text)}</button></form>`;
   if (!mo) {
     const ask = v.monthlyAsk ?? 50;
-    return `<section class="card feat">
-<h2>Monthly top-up</h2>
+    return `<section class="card${first ? " feat" : ""}">
+${first ? "<h2>Monthly top-up</h2>" : "<h3>Monthly top-up<small>optional</small></h3>"}
 <form method="post" action="/billing"><input type="hidden" name="op" value="monthly"><input type="hidden" name="act" value="set">
-<div class="row">${amount(ask, "Add to your wallet each month")}<button type="submit" class="pri">Start ${escapeHtml(m(ask))} a month</button></div>
+<div class="row">${amount(ask, "Add to your wallet each month")}<button type="submit" class="${first ? "pri" : "sec"}">${first ? `Start ${escapeHtml(m(ask))} a month` : "Start"}</button></div>
 <div class="row">${mandateBox(brand)}</div></form>
 <p class="note">First charge now${v.card ? ", on your saved card" : `; $${v.bonusUsd ?? 5} bonus on your first card`}. Change, pause or stop any time.</p>
 </section>`;
