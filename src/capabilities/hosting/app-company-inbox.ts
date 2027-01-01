@@ -10,6 +10,9 @@
 //   (phone-region.ts). We keep no copy. Its recordings and voicemails stay with the
 //   phone app. Deleting is for good: the phone app's line (a signed POST to
 //   /phone/forget, when it has that), then Twilio's record.
+// - answerText: a text back to whoever sent one, through the phone app of
+//   the number that got it (a signed POST to /phone/reply), which has who
+//   agreed, the daily maximum and the log.
 //
 // Everything here is someone else's words: the app shows it as text, never
 // as HTML, and marks it itself when it hands it to an AI.
@@ -204,7 +207,7 @@ const isoOf = (...v: unknown[]): string | null => {
   return null;
 };
 
-const CODE_WORD = /\b(?:codes?|otp|2fa|pin|passcode|password|verif\w*|authenti\w*|log[- ]?in|sign[- ]?in|wachtwoord|inlog\w*|anmelde\w*|bestätigung\w*|código|codice|contraseña)\b/i;
+const CODE_WORD = /\b(?:codes?|otp|2fa|pin|passcode|password|verif\w*|authenti\w*|log[- ]?in|sign[- ]?in|wachtwoord|inlog\w*|anmelde\w*|bestätigung\w*|(?:beveiligings|bevestigings|toegangs|sicherheits|zugangs)codes?|código|codice|contraseña)\b/i;
 /** A text that holds a sign-in code: a number of 4 to 8 digits (or 3-3, or letters and digits as G-123456), and a word for one */
 export function looksLikeCode(text: string): boolean {
   return CODE_WORD.test(text) && /(?:^|[^\d+.,€$£-])(?:[A-Z]{1,3}-)?(?:\d{4,8}|\d{3}[ -]\d{3})(?![\d]|[.,]\d)/.test(text);
@@ -339,6 +342,20 @@ export async function readPhone(d: PhoneDeps, before: PageCursor | null, ai = fa
   return { ok: true, data: { items: page, numbers, cursor: last && sorted.length > page.length ? cursorOf(last) : horizon ? cursorOf({ at: horizon, id: FROM_HERE }) : null } };
 }
 
+const missing = (e: unknown) => {
+  if (e instanceof TwilioError && e.status === 404) return null;
+  throw e;
+};
+/** Twilio's record of a text or call, and where it is: one region has it */
+async function recordOf(at: { row: PhoneAccountRow; places: Place[] }, sid: string): Promise<{ place: Place; record: any } | null> {
+  const url = `${base(at.row)}/${sid.startsWith("CA") ? "Calls" : "Messages"}/${sid}.json`;
+  for (const place of at.places) {
+    const record = await asEither(place, (c) => twilio(c, "GET", url, {}, { timeoutMs: 10_000 })).catch(missing);
+    if (record?.sid === sid) return { place, record };
+  }
+  return null;
+}
+
 /** Delete one text or call for good: the phone app's line first, Twilio's
  *  record last, so that what fails on the way is still listed here and can be
  *  deleted again. */
@@ -350,21 +367,8 @@ export async function deletePhone(d: PhoneDeps, id: unknown): Promise<AppCompany
   try {
     const at = await placesOf(d);
     if (!at) return fail("The company's phone isn't on.", 404);
-    const { row, places } = at;
-    const url = `${base(row)}/${call ? "Calls" : "Messages"}/${sid}`;
-    const missing = (e: unknown) => {
-      if (e instanceof TwilioError && e.status === 404) return null;
-      throw e;
-    };
-    // Where it is: one region has it
-    let found: { place: Place; record: any } | null = null;
-    for (const place of places) {
-      const record = await asEither(place, (c) => twilio(c, "GET", `${url}.json`, {}, { timeoutMs: 10_000 })).catch(missing);
-      if (record?.sid === sid) {
-        found = { place, record };
-        break;
-      }
-    }
+    const { row } = at;
+    const found = await recordOf(at, sid);
     if (!found) return fail("This text or call isn't there any more.", 404);
     const { place, record } = found;
     const list = (path: string, key: string, params: Params) => asEither(place, (c) => twilioList(c, `${base(row)}/${path}.json`, key, { ...params, PageSize: 50 }, 50));
@@ -401,4 +405,51 @@ async function forgetInApps(d: PhoneDeps, sid: string, call: boolean): Promise<b
   );
   const failed = names.find((_, i) => said[i].status >= 500 || said[i].moving);
   return failed ?? (names.length > 0 && said.every((r) => r.status >= 200 && r.status < 300));
+}
+
+/** What one answer may hold: what the phone app sends at most */
+export const ANSWER_CHARS = 1000;
+const NO_WORD = "We don't know if your text went out: no answer came. Look at the list in a few minutes before you send it again.";
+
+/** Surely not sent, and why. An answer, not an error: the app reads an error as "may have gone out". */
+const notSent = (error: string): AppCompanyAnswer => ({ ok: true, data: { sent: false, unsure: false, error } });
+
+/** The owner's press on Send: a text back to whoever sent one. The phone app
+ *  sends it, once for each answer to a text: `key` is the same for the same
+ *  words, so a second press, or one after a lost answer, hears how the first
+ *  went. again: the owner saw that it may have gone out, and sends it anyway. */
+export async function answerText(d: PhoneDeps, a: { id: unknown; text: unknown; opts: unknown }): Promise<AppCompanyAnswer> {
+  const text = typeof a.text === "string" ? a.text.trim() : "";
+  if (typeof a.id !== "string" || !/^(SM|MM)[0-9a-f]{32}$/.test(a.id) || !text) return notSent("answerText(id, text, { again }): the id of a text from phone(), and the words.");
+  if (text.length > ANSWER_CHARS) return notSent(`A text is at most ${ANSWER_CHARS} characters; this one has ${text.length}.`);
+  let item: PhoneItem | null;
+  let app: string | null | undefined;
+  try {
+    const at = await placesOf(d);
+    if (!at) return notSent("The company's phone isn't on.");
+    const found = await recordOf(at, a.id);
+    if (!found) return notSent("This text isn't there any more.");
+    item = textItem(found.record);
+    app = item && (await liveNumbers(d.db, d.companyId)).find((n) => n.number === item!.number)?.app;
+  } catch (e) {
+    console.error("inbox app: text to answer not read", d.companyId, noNumbers(e));
+    return notSent(TWILIO_DOWN);
+  }
+  if (!item || item.out || !/^\+[1-9]\d{6,14}$/.test(item.with)) return notSent("Only a text that came in from an ordinary number can be answered.");
+  if (!app) return notSent("The number that got this text has no phone app, so it can't be answered here.");
+  const key = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${a.id}|${text}`)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const again = (a.opts as { again?: unknown } | null)?.again === true;
+  const body = new URLSearchParams({ MessageSid: a.id, To: item.with, Body: text, Key: key, ...(again ? { Again: "1" } : {}) }).toString();
+  const r = await d.apps.deliverPhone(app, "production", { method: "POST", path: "/phone/reply", query: "", contentType: "application/x-www-form-urlencoded", body }, d.companySlug);
+  if (r.status === 404) return notSent(`The phone app "${app}" can't answer texts yet.`);
+  let said: { sent?: unknown; unsure?: unknown; error?: unknown } | null = null;
+  try {
+    said = r.status === 200 ? JSON.parse(r.body) : null;
+  } catch {
+    // (not JSON: no word on the text)
+  }
+  if (said?.sent === true) return { ok: true, data: { sent: true } };
+  // No word, or the app says so itself: an answer, not an error, so the page can offer "Send again"
+  if (!said || said.unsure === true || typeof said.error !== "string") return { ok: true, data: { sent: false, unsure: true, error: typeof said?.error === "string" ? said.error.slice(0, 500) : NO_WORD } };
+  return notSent(said.error.slice(0, 500));
 }

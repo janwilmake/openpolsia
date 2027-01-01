@@ -698,13 +698,13 @@ const press = async (op: string, args: unknown[], o: { email?: string; method?: 
 
 await test("the inbox app's calls: the owner in the live app only; answering and deleting only from its own pages, never by an AI", async () => {
   resetAppCompanyBurst();
-  for (const [op, args] of [["social", []], ["phone", []], ["answerSocial", ["sm_x", "hi", { repliedAt: null }]], ["deletePhone", ["SM" + "1".repeat(32)]]] as [string, unknown[]][]) {
+  for (const [op, args] of [["social", []], ["phone", []], ["answerSocial", ["sm_x", "hi", { repliedAt: null }]], ["answerText", ["SM" + "1".repeat(32), "hi"]], ["deletePhone", ["SM" + "1".repeat(32)]]] as [string, unknown[]][]) {
     for (const who of [ADMIN, MEMBER]) assert.match((await press(op, args, { email: who })).error, /needs the owner of the company/, op);
     assert.equal((await press(op, args, { email: STRANGER })).status, 403, op);
     assert.match((await press(op, args, { app: "admin" })).error, new RegExp(`has no ${op} for this app`));
     assert.match((await press(op, args, { env: "preview" })).error, new RegExp(`has no ${op} for this app`));
   }
-  for (const op of ["answerSocial", "deletePhone"]) {
+  for (const op of ["answerSocial", "answerText", "deletePhone"]) {
     assert.match((await press(op, ["x"], { ai: true })).error, /only the owner's own press/, op);
     assert.equal((await press(op, ["x"], { method: "GET", site: "cross-site" })).status, 403, op);
     assert.equal((await press(op, ["x"], { site: "cross-site" })).status, 401, op);
@@ -815,8 +815,8 @@ await test("texts and calls as Twilio has them: who, which number, missed or ans
   const code = { body: "G-123456 is your verification code." };
   assert.deepEqual([text(code).code, text(code).text], [true, code.body]);
   assert.deepEqual([text({ ...code, date_created: when(CODE_SHOWN_MS + 1000) }).text, text({ date_created: when(CODE_SHOWN_MS + 1000) }).text], [null, "Hi"]);
-  for (const t of ["Your code is 4821", "Je inlogcode: 123 456", "Ihr Code: 998877"]) assert.ok(looksLikeCode(t), t);
-  for (const t of ["See you at 1500", "Call me on +31612345678 about the code", "That is $1500.00 with the code"]) assert.ok(!looksLikeCode(t), t);
+  for (const t of ["Your code is 4821", "Je inlogcode: 123 456", "Ihr Code: 998877", "Je beveiligingscode is 123456"]) assert.ok(looksLikeCode(t), t);
+  for (const t of ["See you at 1500", "Call me on +31612345678 about the code", "That is $1500.00 with the code", "My postcode is 1012 AB"]) assert.ok(!looksLikeCode(t), t);
   const call = (o: any, legs: any[] = []) => callItem({ sid: sid("CA", 1), direction: "inbound", from: THEM, to: US, status: "completed", duration: "40", date_created: when(1000), ...o }, legs)!;
   const leg = (o: any) => ({ sid: sid("CA", 2), parent_call_sid: sid("CA", 1), direction: "outbound-dial", from: THEM, to: "+31612345678", status: "completed", duration: "60", ...o });
   assert.equal(call({}, [leg({})]).status, "answered");
@@ -927,6 +927,40 @@ await test("phone and deletePhone: both regions in one list, page by page; a del
     store.us = [{ sid: sid("SM", 1), direction: "inbound", from: THEM, to: US, body: "Your code is 4821", status: "received", date_created: when(1000) }];
     assert.equal((await press("phone", [], { method: "GET" })).data.items[0].text, "Your code is 4821");
     assert.deepEqual([(await press("phone", [], { ai: true })).data.items[0].text, (await press("phone", [], { ai: true })).data.items[0].code], [null, true]);
+    // A text back: through the phone app of the number that got it, to its sender
+    store.us = [
+      { sid: sid("SM", 1), direction: "inbound", from: THEM, to: US, body: "Hi", status: "received", date_created: when(1000) },
+      { sid: sid("SM", 2), direction: "outbound-api", from: US, to: THEM, body: "Hi", status: "sent", date_created: when(900) },
+      { sid: sid("SM", 3), direction: "inbound", from: "22395", to: US, body: "Hi", status: "received", date_created: when(800) },
+      { sid: sid("SM", 4), direction: "inbound", from: THEM, to: "+15005550007", body: "Hi", status: "received", date_created: when(700) }
+    ];
+    resetAppCompanyBurst();
+    told.length = 0;
+    let reply: any = { status: 200, contentType: "application/json", body: JSON.stringify({ sent: true }) };
+    inboxCo.apps.deliverPhone = (async (app: string, env: string, r: any) => (told.push([app, env, r.path, Object.fromEntries(new URLSearchParams(r.body))]), reply)) as any;
+    const answer = (id: unknown, text: unknown, opts?: unknown) => press("answerText", [id, text, opts]);
+    // A refusal is an answer, not an error (the app reads an error as "may have gone out")
+    const refused = (r: any, why: RegExp) => (assert.deepEqual([r.ok, r.data?.sent, r.data?.unsure], [true, false, false]), assert.match(r.data.error, why));
+    assert.deepEqual((await answer(sid("SM", 1), " Hello & welcome ")).data, { sent: true });
+    const { Key, ...rest } = told[0][3];
+    assert.deepEqual([told[0].slice(0, 3), rest, /^[0-9a-f]{64}$/.test(Key)], [["line", "production", "/phone/reply"], { MessageSid: sid("SM", 1), To: THEM, Body: "Hello & welcome" }, true]);
+    await answer(sid("SM", 1), "Hello & welcome", { again: true });
+    assert.deepEqual([told[1][3].Key, told[1][3].Again], [Key, "1"], "the same words: the same key");
+    await answer(sid("SM", 1), "Other words");
+    assert.notEqual(told[2][3].Key, Key);
+    reply = { status: 502, contentType: "", body: "", error: "no answer" };
+    const lost = (await answer(sid("SM", 1), "Hello")).data;
+    assert.deepEqual([lost.sent, lost.unsure, /don't know/.test(lost.error)], [false, true, true]);
+    reply = { status: 200, contentType: "application/json", body: JSON.stringify({ error: "This person replied STOP." }) };
+    assert.deepEqual((await answer(sid("SM", 1), "Hello")).data, { sent: false, unsure: false, error: "This person replied STOP." });
+    reply = { status: 404, contentType: "", body: "" };
+    refused(await answer(sid("SM", 1), "Hello"), /can't answer texts yet/);
+    told.length = 0;
+    for (const n of [2, 3]) refused(await answer(sid("SM", n), "Hello"), /Only a text that came in/);
+    refused(await answer(sid("SM", 4), "Hello"), /no phone app/);
+    refused(await answer(sid("SM", 9), "Hello"), /isn't there any more/);
+    for (const [id, text] of [[sid("CA", 1), "Hello"], ["SM1", "Hello"], [sid("SM", 1), " "], [sid("SM", 1), "x".repeat(1001)], [sid("SM", 1), 5]]) refused(await answer(id, text), /./);
+    assert.deepEqual(told, [], "nothing of these reached the app");
   } finally {
     globalThis.fetch = before;
     inboxCo.apps.deliverPhone = deliver;
