@@ -45,6 +45,7 @@ export const APP_COMPANY_OPS = {
   domains: false,
   members: false,
   usage: false,
+  mail: false,
   writeFile: true,
   editFile: true,
   uploadFile: true,
@@ -158,11 +159,19 @@ export const APP_COMPANY_TOOL: Record<AppCompanyOp, string> = {
   domains: "overview",
   members: "members",
   usage: "appUsage",
+  mail: "listMail",
   writeFile: "writeFile",
   editFile: "editFile",
   uploadFile: "uploadFiles",
   deleteFile: "deleteFile"
 };
+
+/** co.mail(): the company's own emails, for a mail app. Only the owner (the
+ *  MCP's listMail: every member), and for now only in this one app of our
+ *  own company, and only its live version: any member can deploy a preview,
+ *  and its code would read what the owner who opens it may see. Reading only:
+ *  an app sends through its own email. */
+export const APP_COMPANY_MAIL = { company: "firmkit", app: "mail", page: 50, bodyChars: 200_000, pageChars: 2_000_000 } as const;
 
 /** The request comes from the app's own origin: Sec-Fetch-Site, else its
  *  Origin against its Host (the helper's fromThisSite). */
@@ -277,7 +286,8 @@ export async function runAppCompany(
     write
       ? recordAudit(deps.db, { companyId: deps.companyId, kind: "user", actorId: person.userId, label: who.email, via: `app ${app}`.slice(0, 64), signedIn: "app sign-in", action: tool === "uploadFiles" ? "uploadFile" : tool, detail: path ? `path: ${path}` : null, ok })
       : Promise.resolve();
-  const need = toolRole(tool, {});
+  if (op === "mail" && (deps.companySlug !== APP_COMPANY_MAIL.company || app !== APP_COMPANY_MAIL.app || env !== "production")) return fail("env.COMPANY has no mail for this app.", 404);
+  const need = op === "mail" ? "owner" : toolRole(tool, {});
   const role: Role = need === "member" || need === "admin" || need === "owner" ? need : "owner";
   if (!atLeast(person.role, role)) {
     await audit(false);
@@ -372,6 +382,13 @@ export async function runAppCompany(
     case "usage":
       out = await runTool(ctx, "appUsage", {});
       break;
+    case "mail": {
+      const first = args[0] === undefined || args[0] === null;
+      const cursor = first ? null : /^([0-9TZ:.-]{10,30})\|([\w-]{1,64})$/.exec(str(args[0], 100) ?? "");
+      if (!first && !cursor) return fail("mail(cursor): the cursor of the page before, or nothing for the newest.", 400);
+      out = { ok: true, data: readMail(sql, cursor ? { at: cursor[1], id: cursor[2] } : null) };
+      break;
+    }
     case "writeFile": {
       const content = str(args[1], Number.MAX_SAFE_INTEGER);
       if (!path || content === null) return (await audit(false), fail("writeFile(path, text): a document's path and its whole text.", 400));
@@ -399,6 +416,43 @@ export async function runAppCompany(
   }
   await audit("ok" in out);
   return out;
+}
+
+/** The company's emails, newest first, a page at a time. As they are
+ *  stored: someone else's words. The app shows them as text, never as HTML,
+ *  and marks them itself when it hands them to an AI. Not the copies of a colleague's own mailbox
+ *  (copied-mail.ts). */
+function readMail(sql: any, before: { at: string; id: string } | null): { emails: Record<string, unknown>[]; cursor: string | null } {
+  const emails: Record<string, unknown>[] = [];
+  let chars = 0;
+  let last: Record<string, any> | null = null;
+  let more = false;
+  for (const e of sql.exec(
+    `SELECT id, subject, body, from_addr, to_addr, reply_to, origin, created_at FROM email
+     WHERE copy_of IS NULL ${before ? "AND (created_at, id) < (?, ?)" : ""} ORDER BY created_at DESC, id DESC LIMIT ?`,
+    ...(before ? [before.at, before.id] : []),
+    APP_COMPANY_MAIL.page + 1
+  ) as Iterable<Record<string, any>>) {
+    if (emails.length >= APP_COMPANY_MAIL.page || chars >= APP_COMPANY_MAIL.pageChars) {
+      more = true;
+      break;
+    }
+    const body = String(e.body).slice(0, APP_COMPANY_MAIL.bodyChars);
+    chars += body.length;
+    last = e;
+    emails.push({
+      id: String(e.id),
+      sent: e.origin === "sent",
+      from: String(e.from_addr),
+      to: String(e.to_addr),
+      replyTo: e.reply_to ?? null,
+      subject: String(e.subject),
+      body,
+      cut: String(e.body).length > body.length,
+      at: String(e.created_at)
+    });
+  }
+  return { emails, cursor: more && last ? `${last.created_at}|${last.id}` : null };
 }
 
 /** writeFile's and editFile's answer for an app: what was written and what went to the trash. */
@@ -543,6 +597,10 @@ export class AppCompanySession extends RpcTarget {
   /** This month's usage cost, per app, against the budget */
   usage() {
     return sessionCall(this, "usage", []);
+  }
+  /** The company's emails, newest first: { emails: [{ id, sent, from, to, replyTo, subject, body, cut, at }], cursor }; cursor: the next page, or null. Only our own company's mail app (APP_COMPANY_MAIL) */
+  mail(cursor?: string) {
+    return sessionCall(this, "mail", [cursor]);
   }
   /** Write a whole document (its earlier version goes to the trash) */
   writeFile(path: string, content: string) {
