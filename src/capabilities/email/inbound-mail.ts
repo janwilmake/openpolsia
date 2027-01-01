@@ -74,7 +74,7 @@ import type { Env, Company } from "../../platform/types";
 import { timingSafeEqual } from "../../platform/encode";
 import { isAutomatedEmail } from "../../platform/cards";
 import { reserveDailyLimit } from "../../platform/caps";
-import { addressIn, decodeMimeWords, recordSentFrom, resendSend, resolveFrom, verifiedMailDomains } from "./mail";
+import { MAILBOX_COMPANY, addressIn, decodeMimeWords, recordSentFrom, resendSend, resolveFrom, verifiedMailDomains } from "./mail";
 import { companiesForRecipients, listMailDomains } from "./mail-domain";
 import { FORWARD_KIND } from "./mail-forward";
 import { APP_MAILS_PER_DAY, FORWARDS_PER_DAY, routeFor } from "./mail-routes";
@@ -84,7 +84,7 @@ import { companyBrand, type Brand } from "../../platform/brand";
 import { mailBody, textOfHtml } from "../../platform/ideas/mime";
 import { OUTBOUND_EVENT_TYPES, appMailOff, breakerTripped, handleOutboundEvent } from "./app-mail";
 import { outreachDoor } from "./outreach";
-import { copyOf, copyRecipients, type CopyInfo } from "./copied-mail";
+import { copyOf, copyRecipients, headerAddresses, type CopyInfo } from "./copied-mail";
 import { FORWARD_HEADER, forwardToOwner } from "./owner-mail";
 import { addressKey } from "./mail";
 import { companyDo } from "../../platform/company-region";
@@ -577,7 +577,11 @@ export async function handleInboundMail(
         ...(copy ? { copy } : {}),
         // An answer to it stays in its thread (owner-reply.ts)
         ...(mail.messageId ? { message_id: mail.messageId.trim() } : {}),
-        ...(mail.receivedId ? { received_id: mail.receivedId } : {})
+        ...(mail.receivedId ? { received_id: mail.receivedId } : {}),
+        // Its thread, and who else got it (mailbox.ts)
+        ...(company.slug === MAILBOX_COMPANY && !copy
+          ? { more: { refs: `${mail.references} ${mail.headers.get("in-reply-to") || ""}`, toAll: headerAddresses(mail.headers.get("to")), cc: headerAddresses(mail.headers.get("cc")) } }
+          : {})
       })
     })
   );

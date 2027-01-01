@@ -497,6 +497,10 @@ export async function shortHash(text: string): Promise<string> {
   return (await sha256Hex(text)).slice(0, 24);
 }
 
+/** The company whose mail a mail app shows (mailbox.ts): only its emails are
+ *  kept in threads, and only its answers name the email they answer */
+export const MAILBOX_COMPANY = "firmkit";
+
 /** Send one email from the company. mail.from: the address to send from
  *  (resolveFrom), refused when the company may not use it; with
  *  opts.fromFallback (a reply) the default address instead. Refused to
@@ -554,11 +558,13 @@ export async function sendCompanyEmail(
     body = extras.body;
     headers = { ...(headers || {}), ...extras.headers };
   }
+  const mailbox = from.companySlug === MAILBOX_COMPANY ? await late().catch(() => null) : null;
+  if (mailbox && opts.inReplyToEmailId) headers = { ...headers, ...mailbox.answerHeaders(sql, opts.inReplyToEmailId) };
   const kind = gate.elsewhere ? "first_contact" : "reply";
   const note = gate.optOut ? { note: "OpenPolsia added a link to stop email from the company." } : {};
   // Replies also to the sender's own mailbox (setReplyCopy)
   const replyTo: string | string[] | null = identity.replyTo && replyCopyOn(sql, fromAddr) ? [identity.replyTo, fromAddr] : identity.replyTo;
-  const store = async (emailId: string) => {
+  const store = async (emailId: string, resendId?: string) => {
     sql.exec(
       "INSERT INTO email (id, subject, body, from_addr, to_addr, origin, created_at) VALUES (?, ?, ?, ?, ?, 'sent', ?)",
       emailId,
@@ -568,6 +574,11 @@ export async function sendCompanyEmail(
       to,
       new Date().toISOString()
     );
+    try {
+      mailbox?.threadMail(sql, emailId, { resendId, answers: opts.inReplyToEmailId, toAll: [to] });
+    } catch (e) {
+      console.error("email not put in a thread", String(e).slice(0, 200));
+    }
     if (from.db && !from.mailDryRun) await countCompanyMailSent(from.db, from.companyId);
   };
 
@@ -611,7 +622,7 @@ export async function sendCompanyEmail(
   const resendId = sent.id;
   recordSent(sql, { resendId, kind, domain, to });
   const emailId = crypto.randomUUID();
-  await store(emailId);
+  await store(emailId, resendId);
   return { sent: true, resend_id: resendId, email_id: emailId, ...note };
 }
 

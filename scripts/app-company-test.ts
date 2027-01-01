@@ -636,6 +636,8 @@ await test("mail: our own company's mail app reads the company's emails for the 
   assert.equal(ids.length, APP_COMPANY_MAIL.page + 12);
   assert.equal(new Set(ids).size, ids.length, "each once");
   assert.ok(!ids.includes("copy"));
+  // Each with its thread (mailbox-test): without one of its own, itself
+  assert.ok([...one.emails, ...two.emails].every((e: any) => e.thread === e.id));
   for (const bad of ["x", "'; DROP TABLE email", 5, {}]) assert.equal((await call(OWNER, [bad])).status, 400, JSON.stringify(bad));
   for (const who of [ADMIN, MEMBER]) assert.match((await call(who)).error, /mail needs the owner of the company/);
   assert.equal((await call(STRANGER)).status, 403);
