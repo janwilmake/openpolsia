@@ -232,7 +232,7 @@ interface Told {
 }
 
 /** The customer's email as its owner gets it */
-export function ownerEmail(o: Told & { mail: Pick<InboundMail, "from" | "to" | "subject" | "text" | "attachments"> & { headers?: InboundMail["headers"] } }): OwnerEmail {
+export function ownerEmail(o: Told & { mail: Pick<InboundMail, "from" | "to" | "subject" | "text" | "attachments" | "filesKept"> & { headers?: InboundMail["headers"] } }): OwnerEmail {
   const e = escapeHtml;
   const { mail } = o;
   const company = oneLine(o.company).slice(0, 100) || "your company";
@@ -246,7 +246,7 @@ export function ownerEmail(o: Told & { mail: Pick<InboundMail, "from" | "to" | "
     // (where an answer goes, when not to the From: the reply goes there too, owner-reply.ts)
     ...(replyTo && replyTo !== address ? [unlinked(`Reply-To ${replyTo}`)] : []),
     unlinked(`To ${oneLine(mail.to).slice(0, 254)}`),
-    ...(files.length ? [unlinked(`Attachments, not kept: ${files.join(", ")}`)] : [])
+    ...(files.length ? [unlinked(`Attachments, ${mail.filesKept ? "in the company's mail app" : "not kept"}: ${files.join(", ")}`)] : [])
   ];
   const cut = mail.text.length > TEXT_MAX;
   const body = theirs(mail.text.slice(0, TEXT_MAX)) || "(empty)";

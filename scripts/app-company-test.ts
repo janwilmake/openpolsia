@@ -29,6 +29,7 @@ import { handleMcpFileLink, makeFileLink, FILE_LINK_PATH } from "../src/mcp/mcp-
 import type { McpDeps } from "../src/mcp/mcp-tools";
 import { readFileSync } from "node:fs";
 import { fileObjects } from "./file-index-fakes";
+import { noteFiles } from "../src/capabilities/email/mail-files";
 import { APP_COMPANY_TOOL } from "../src/capabilities/hosting/app-company-run";
 import { toolRole } from "../src/platform/tool-roles";
 import { forgetSwitch } from "../src/platform/subprocessors";
@@ -673,6 +674,32 @@ await test("mail: our own company's mail app reads the company's emails for the 
   // Through the app itself, as the owner
   const shown = await ask("mail", [], { co: f, app: APP_COMPANY_MAIL.app, pass: await passFor(OWNER, { co: f, app: APP_COMPANY_MAIL.app }) });
   assert.equal(shown.data.emails[0].id, "z");
+  // Its files: a download link under the name it came with, for the same person, app and version as mail()
+  noteFiles(f.sql, "z", "r1", [{ id: "a1", name: "Price list.pdf", size: 4 }]);
+  f.sql.exec("UPDATE email_file SET kept = 1");
+  const r2 = new FakeR2();
+  const index = fileObjects(DB);
+  await r2.put("c1/files/mail/z/1.pdf", "%PDF", { httpMetadata: { contentType: "application/pdf" } });
+  const had = f.deps.env;
+  f.deps.env = { ...had, FILES: r2, COMPANY_DO: index.ns } as any;
+  try {
+    assert.deepEqual((await call(OWNER)).data.emails[0].files, [{ n: 1, name: "Price list.pdf", path: "mail/z/1.pdf", size: 4, type: "application/pdf" }]);
+    const file = async (email: string, args: unknown[], app: string = APP_COMPANY_MAIL.app, env: "preview" | "production" = "production") =>
+      (await runAppCompany(f.deps, { app, env, creds: credsOf(new Headers({ cookie: `${COMPANY_PASS.cookie}=${await passFor(email, { co: f, app, env })}`, "sec-fetch-site": "same-origin" }), "GET"), op: "mailFile", args })) as any;
+    const link = (await file(OWNER, ["z", 1])).data;
+    const got = await handleMcpFileLink(new Request(link.url), { BETTER_AUTH_SECRET: SECRET, DB, FILES: r2, COMPANY_DO: index.ns } as any, new URL(link.url));
+    assert.equal(await got.text(), "%PDF");
+    assert.match(got.headers.get("content-disposition")!, /^attachment; filename="Price list\.pdf"/);
+    assert.match(got.headers.get("content-security-policy")!, /sandbox/);
+    for (const who of [ADMIN, MEMBER]) assert.match((await file(who, ["z", 1])).error, /mailFile needs the owner/);
+    for (const [args, status] of [[["z", 2], 404], [["nothing", 1], 404], [["z", "x"], 400], [[], 400]] as const) assert.equal((await file(OWNER, [...args])).status, status);
+    assert.equal((await file(OWNER, ["z", 1], "admin")).status, 404);
+    assert.equal((await file(OWNER, ["z", 1], APP_COMPANY_MAIL.app, "preview")).status, 404);
+    await r2.delete("c1/files/mail/z/1.pdf");
+    assert.match((await file(OWNER, ["z", 1])).error, /was deleted/);
+  } finally {
+    f.deps.env = had;
+  }
 });
 
 // ---------- File links ----------

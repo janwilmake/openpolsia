@@ -34,6 +34,8 @@ import type { CompanyApps } from "./apps";
 import type { ToolContext } from "../../mcp/tools/context";
 import { MAILBOX_COMPANY } from "../email/mail";
 import { readyThreads } from "../email/mailbox";
+import { filesOf, mailFile } from "../email/mail-files";
+import { FILE_LINK_TTL_MS, makeFileLink } from "../../mcp/mcp-files";
 import { companyDo } from "../../platform/company-region";
 
 /** The calls, and whether each writes. */
@@ -48,6 +50,7 @@ export const APP_COMPANY_OPS = {
   members: false,
   usage: false,
   mail: false,
+  mailFile: false,
   writeFile: true,
   editFile: true,
   uploadFile: true,
@@ -162,6 +165,7 @@ export const APP_COMPANY_TOOL: Record<AppCompanyOp, string> = {
   members: "members",
   usage: "appUsage",
   mail: "listMail",
+  mailFile: "listMail",
   writeFile: "writeFile",
   editFile: "editFile",
   uploadFile: "uploadFiles",
@@ -288,8 +292,9 @@ export async function runAppCompany(
     write
       ? recordAudit(deps.db, { companyId: deps.companyId, kind: "user", actorId: person.userId, label: who.email, via: `app ${app}`.slice(0, 64), signedIn: "app sign-in", action: tool === "uploadFiles" ? "uploadFile" : tool, detail: path ? `path: ${path}` : null, ok })
       : Promise.resolve();
-  if (op === "mail" && (deps.companySlug !== APP_COMPANY_MAIL.company || app !== APP_COMPANY_MAIL.app || env !== "production")) return fail("env.COMPANY has no mail for this app.", 404);
-  const need = op === "mail" ? "owner" : toolRole(tool, {});
+  const ofMail = op === "mail" || op === "mailFile";
+  if (ofMail && (deps.companySlug !== APP_COMPANY_MAIL.company || app !== APP_COMPANY_MAIL.app || env !== "production")) return fail("env.COMPANY has no mail for this app.", 404);
+  const need = ofMail ? "owner" : toolRole(tool, {});
   const role: Role = need === "member" || need === "admin" || need === "owner" ? need : "owner";
   if (!atLeast(person.role, role)) {
     await audit(false);
@@ -307,7 +312,7 @@ export async function runAppCompany(
     grantId: `app:${app}:${env}:${person.userId}`,
     client: `app ${app}`,
     // fileLink's links and the apps' addresses: on the company's brand's site (a D1 read: only for those)
-    origin: op === "fileLink" || op === "apps" ? await brandSiteOrigin({ DB: deps.db, BETTER_AUTH_URL: deps.env?.BETTER_AUTH_URL ?? "" }, deps.companyId).catch(() => "https://openpolsia.com") : "https://openpolsia.com",
+    origin: op === "fileLink" || op === "mailFile" || op === "apps" ? await brandSiteOrigin({ DB: deps.db, BETTER_AUTH_URL: deps.env?.BETTER_AUTH_URL ?? "" }, deps.companyId).catch(() => "https://openpolsia.com") : "https://openpolsia.com",
     role: person.role,
     actor: who.email,
     who: who.email,
@@ -391,6 +396,20 @@ export async function runAppCompany(
       out = { ok: true, data: readMail(sql, cursor ? { at: cursor[1], id: cursor[2] } : null) };
       break;
     }
+    case "mailFile": {
+      const id = str(args[0], 64);
+      const n = Number(args[1]);
+      if (!id || !Number.isInteger(n)) return fail("mailFile(id, n): an email's id and the number of its file, as mail() gives them.", 400);
+      if (!deps.env?.FILES) return fail("Files aren't available right now.", 503);
+      const f = await mailFile({ env: deps.env, companyId: deps.companyId, sql, onSize: (d) => deps.apps.noteFilesDelta(d) }, id, n);
+      if ("error" in f) return fail(f.error, f.status);
+      // (in the trash, or deleted for good: it stays so)
+      const there = await filesApi(ctx, "HEAD", apiPath(f.path));
+      if (!there.ok) return fail(there.status === 404 ? "This file was deleted from the company's files." : "This file can't be had right now. Try again in a minute.", there.status === 404 ? 404 : 503);
+      const e = Date.now() + FILE_LINK_TTL_MS;
+      out = { ok: true, data: { ...f, url: await makeFileLink(secret, String(caller.origin), { c: deps.companyId, u: person.userId, p: f.path, e, n: f.name }), expiresAt: new Date(e).toISOString() } };
+      break;
+    }
     case "writeFile": {
       const content = str(args[1], Number.MAX_SAFE_INTEGER);
       if (!path || content === null) return (await audit(false), fail("writeFile(path, text): a document's path and its whole text.", 400));
@@ -457,6 +476,8 @@ function readMail(sql: any, before: { at: string; id: string } | null): { emails
       at: String(e.created_at)
     });
   }
+  const files = filesOf(sql, emails.map((e) => String(e.id)));
+  for (const e of emails) e.files = files.get(String(e.id)) ?? [];
   return { emails, cursor: more && last ? `${last.created_at}|${last.id}` : null };
 }
 
@@ -603,9 +624,13 @@ export class AppCompanySession extends RpcTarget {
   usage() {
     return sessionCall(this, "usage", []);
   }
-  /** The company's emails, newest first: { emails: [{ id, sent, from, to, replyTo, subject, body, cut, at }], cursor }; cursor: the next page, or null. Only our own company's mail app (APP_COMPANY_MAIL) */
+  /** The company's emails, newest first: { emails: [{ id, sent, from, to, replyTo, subject, body, cut, at, files: [{ n, name, path, size, type, inline }] }], cursor }; cursor: the next page, or null. Only our own company's mail app (APP_COMPANY_MAIL) */
   mail(cursor?: string) {
     return sessionCall(this, "mail", [cursor]);
+  }
+  /** A file of an email (its id, the file's n): { url, name, size, type, expiresAt }, url a download link as fileLink's. Someone else's file: never open it on the app's own page */
+  mailFile(id: string, n: number) {
+    return sessionCall(this, "mailFile", [id, n]);
   }
   /** Write a whole document (its earlier version goes to the trash) */
   writeFile(path: string, content: string) {

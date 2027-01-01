@@ -2457,7 +2457,9 @@ export class CompanyDO extends DurableObject<Env> {
 
     // POST /emails — insert an inbound email (mailbox.ts)
     if (url.pathname === "/emails" && request.method === "POST") {
-      const { answer, block, heard } = (await late()).storeInbound(sql, await request.json());
+      const { storeInbound, keepFiles } = await late();
+      const { answer, block, heard, files } = storeInbound(sql, await request.json());
+      if (files) this.ctx.waitUntil(this.companyIdNow().then((companyId) => keepFiles({ env: this.env, companyId, sql, onSize: (d) => this.apps.noteFilesDelta(d) }, answer.id)));
       if (block) await this.blockForFounder(block.address, block.reason).catch((e) => console.error("outreach reply check failed", String(e).slice(0, 200)));
       if (heard) this.countReply(heard);
       return Response.json(answer);

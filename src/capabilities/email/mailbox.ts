@@ -14,6 +14,7 @@
 // email shows its own sender, and who may be mailed doesn't look at threads.
 import { addressIn } from "./mail";
 import { outreachInbound, recordContact, type OutreachSuppressReason } from "./outreach";
+import { noteFiles, type ReceivedFile } from "./mail-files";
 import { topicOf } from "./quoted-mail";
 
 const MORE_SQL = `CREATE TABLE IF NOT EXISTS email_more (
@@ -36,6 +37,8 @@ export interface MailMore {
   resendId?: string;
   /** Ours: the id of the email it answers */
   answers?: string;
+  /** The files it came with (mail-files.ts) */
+  files?: ReceivedFile[];
 }
 
 /** Message-IDs kept of one email: a thread's first and its last ones */
@@ -189,11 +192,12 @@ export interface InboundRow {
 }
 
 /** Store an inbound email (POST /emails); block: the address that asked
- *  clearly not to be mailed, heard: the person who wrote, as proved. */
+ *  clearly not to be mailed, heard: the person who wrote, as proved, files:
+ *  it has files to copy (mail-files.ts keepFiles). */
 export function storeInbound(
   sql: any,
   body: InboundRow
-): { answer: { id: string; before?: true; copy?: { of: string; sent: boolean } }; block?: { address: string; reason: OutreachSuppressReason }; heard?: string } {
+): { answer: { id: string; before?: true; copy?: { of: string; sent: boolean } }; block?: { address: string; reason: OutreachSuppressReason }; heard?: string; files?: true } {
   const before = body.received_id && rows(sql, "SELECT id FROM email WHERE received_id = ?", body.received_id)[0];
   if (before) return { answer: { id: String(before.id), before: true } };
   const id = crypto.randomUUID();
@@ -215,9 +219,14 @@ export function storeInbound(
     messageIdOf(body.message_id),
     body.received_id || null
   );
+  let files: { files?: true } = {};
   if (body.more) {
     try {
       threadMail(sql, id, body.more);
+      if (body.more.files?.length && body.received_id) {
+        noteFiles(sql, id, body.received_id, body.more.files);
+        files = { files: true };
+      }
     } catch (e) {
       console.error("email not put in a thread", String(e).slice(0, 200));
     }
@@ -225,7 +234,7 @@ export function storeInbound(
   const answer = { id, ...(copy ? { copy } : {}) };
   // A copy sent from the mailbox is the team's own mail to someone: no
   // contact, no answer to earlier outreach email
-  if (body.origin !== "external" || copy?.sent) return { answer };
+  if (body.origin !== "external" || copy?.sent) return { answer, ...files };
   const contact = typeof body.contact === "string" ? body.contact : "";
   let block;
   try {
@@ -237,5 +246,5 @@ export function storeInbound(
   } catch (e) {
     console.error("outreach reply check failed", String(e).slice(0, 200));
   }
-  return { answer, ...(block ? { block } : {}), ...(contact ? { heard: contact } : {}) };
+  return { answer, ...files, ...(block ? { block } : {}), ...(contact ? { heard: contact } : {}) };
 }

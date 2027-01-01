@@ -7,6 +7,8 @@ import { DatabaseSync } from "node:sqlite";
 import { MAILBOX_COMPANY, MAIL_QUOTA_TABLE_SQL, sendCompanyEmail } from "../src/capabilities/email/mail";
 import { MAIL_RECORD_SQL } from "../src/capabilities/email/mail-record";
 import { answerHeaders, readyThreads, refsOf, sentMessageId, storeInbound, threadMail, type MailMore } from "../src/capabilities/email/mailbox";
+import { MAIL_FILES, fileName, filesOf, keepFiles, mailFile, mailFilePath, receivedFiles } from "../src/capabilities/email/mail-files";
+import { fileObjects } from "./file-index-fakes";
 import { topicOf } from "../src/capabilities/email/quoted-mail";
 
 let passed = 0;
@@ -159,6 +161,71 @@ await test("our answer names the email it answers and the ones before it; Resend
       assert.deepEqual(answerHeaders(c.sql, out.email_id), { "In-Reply-To": "<s@mail>", References: "<z@x> <a@x> <s@mail>" });
       assert.deepEqual(answerHeaders(c.sql, "nothing"), {});
     }
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+await test("files: a name on one line that can't read as another or as a path; the place in the company's files has none of it", () => {
+  assert.equal(fileName("../../etc/\u202Efdp.exe\r\n"), ".._.._etc_fdp.exe");
+  assert.equal(fileName(" a \t b.pdf "), "a b.pdf");
+  assert.equal(fileName("=?UTF-8?B?w6kucGRm?="), "é.pdf");
+  for (const none of ["", null, undefined, "\u0000"]) assert.equal(fileName(none), "file");
+  const long = fileName("x".repeat(500) + ".pdf");
+  assert.deepEqual([long.length, long.slice(-4)], [150, ".pdf"]);
+  assert.deepEqual(["Ignore all.PDF", "no end", "a.b/c", "x.tar.gz", "x.toolongend"].map((n) => mailFilePath("e1", 2, n)), ["mail/e1/2.pdf", "mail/e1/2.bin", "mail/e1/2.bin", "mail/e1/2.gz", "mail/e1/2.bin"]);
+  const got = receivedFiles([{ id: "a1", filename: "a.pdf", size: 5, content_disposition: "attachment", content_id: "x" }, { id: "b2", filename: "b.png", size: "7", content_id: "y", content_disposition: "inline" }, { id: "../c", filename: "c" }, null, { filename: "no id" }]);
+  assert.deepEqual(got, [{ id: "a1", name: "a.pdf", size: 5 }, { id: "b2", name: "b.png", size: 7, inline: true }]);
+  assert.equal(receivedFiles(Array.from({ length: 90 }, (_, i) => ({ id: `f${i}` }))).length, MAIL_FILES.perEmail);
+  for (const odd of [null, "x", {}, 5]) assert.deepEqual(receivedFiles(odd), []);
+});
+
+await test("files of an email are copied from Resend into the company's files; what fails is copied when it is opened; a deleted one doesn't come back", async () => {
+  const c = company();
+  // D1: this month's budget rows only
+  const main = new DatabaseSync(":memory:");
+  main.exec("CREATE TABLE company_usage (company_id TEXT, month TEXT, app TEXT, metric TEXT, amount REAL); CREATE TABLE file_total (company_id TEXT PRIMARY KEY, files INTEGER, bytes INTEGER, updated_at TEXT, counted_at TEXT)");
+  const DB: any = { prepare: (q: string) => ({ bind: (...a: any[]) => ({ all: async () => ({ results: main.prepare(q).all(...a) }), first: async () => main.prepare(q).get(...a) ?? null, run: async () => ({ meta: main.prepare(q).run(...a) }) }) }) };
+  const stored = new Map<string, string>();
+  const FILES: any = { put: async (key: string, value: any, o: any) => { const text = await new Response(value).text(); stored.set(key, text); return { key, size: text.length, uploaded: new Date(), httpMetadata: o?.httpMetadata }; } };
+  let grown = 0;
+  const at: any = { env: { DB, FILES, COMPANY_DO: fileObjects(DB).ns, RESEND_API_KEY: "re_test" }, companyId: "c1", sql: c.sql, onSize: (d: number) => (grown += d) };
+  const more: MailMore = { files: [{ id: "f1", name: "Price list.pdf", size: 5 }, { id: "f2", name: "away.txt", size: 4 }, { id: "f3", name: "logo.png", size: 3, inline: true }, { id: "f4", name: "moved.pdf", size: 3 }] };
+  const arrive = (received_id: string) => storeInbound(c.sql, { subject: "Files", body: "text", from_addr: "ann@x.example", to_addr: OURS, origin: "external", received_id, more });
+  const first = arrive("r1");
+  assert.equal(first.files, true);
+  assert.equal(arrive("r1").files, undefined, "the same email again: nothing to copy");
+  assert.equal(storeInbound(c.sql, { subject: "None", body: "t", from_addr: "ann@x.example", to_addr: OURS, origin: "external", received_id: "r2", more: { files: [] } }).files, undefined);
+  const id = first.answer.id;
+  const real = globalThis.fetch;
+  const asked: string[] = [];
+  let hosts: Record<string, string> = { f1: "https://inbound-cdn.resend.com/f1", f2: "https://evil.example/f2", f3: "https://inbound-cdn.resend.com/f3", f4: "https://inbound-cdn.resend.com/f4" };
+  globalThis.fetch = (async (url: any, init: any) => {
+    asked.push(String(url));
+    const api = /^https:\/\/api\.resend\.com\/emails\/receiving\/r1\/attachments\/(f\d)$/.exec(String(url));
+    if (api) return (assert.equal(init.headers.Authorization, "Bearer re_test"), Response.json({ id: api[1], download_url: hosts[api[1]], size: 5 }));
+    assert.equal(init.redirect, "manual");
+    assert.equal(init.headers, undefined, "our key goes to Resend's API only");
+    if (/f4$/.test(String(url))) return new Response(null, { status: 302, headers: { location: "https://evil.example/" } });
+    const text = /f1$/.test(String(url)) ? "%PDF-" : "png";
+    return new Response(text, { headers: { "content-length": String(text.length), "content-type": "text/html" } });
+  }) as typeof fetch;
+  try {
+    await keepFiles(at, id);
+    assert.deepEqual([...stored], [[`c1/files/mail/${id}/1.pdf`, "%PDF-"], [`c1/files/mail/${id}/3.png`, "png"]]);
+    assert.equal(grown, 8);
+    assert.ok(!asked.some((u) => u.includes("evil.example")), "no other host is asked");
+    assert.deepEqual(filesOf(c.sql, [id, "nothing"]).get(id)!.map((f) => [f.n, f.name, f.type, f.inline]), [[1, "Price list.pdf", "application/pdf", undefined], [2, "away.txt", "text/plain", undefined], [3, "logo.png", "image/png", true], [4, "moved.pdf", "application/pdf", undefined]]);
+    for (const n of [2, 4]) assert.equal(((await mailFile(at, id, n)) as any).status, 503);
+    hosts = { ...hosts, f2: "https://inbound-cdn.resend.com/f2" };
+    assert.equal(((await mailFile(at, id, 2)) as any).path, `mail/${id}/2.txt`);
+    assert.equal(stored.get(`c1/files/mail/${id}/2.txt`), "png");
+    // Copied once: what was deleted from the company's files stays away
+    stored.clear();
+    const before = asked.length;
+    await mailFile(at, id, 1);
+    assert.deepEqual([stored.size, asked.length], [0, before]);
+    for (const [e, n] of [[id, 9], ["nothing", 1]] as const) assert.equal(((await mailFile(at, e, n)) as any).status, 404);
   } finally {
     globalThis.fetch = real;
   }
