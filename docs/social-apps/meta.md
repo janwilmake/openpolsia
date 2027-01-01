@@ -127,7 +127,7 @@ English UI everywhere. No audio needed: each scene gets an on-screen caption (th
 > Firmkit is used from an AI assistant. To test:
 > 1. Sign in to https://claude.ai with your own account (a free one works).
 > 2. Open https://claude.ai/customize/connectors: Add, Add custom connector, https://firmkit.ai/mcp, Continue, Add.
-> 3. Connect it. On Firmkit's sign-in page choose Other, type the email address below and continue; then enter the password. No code or email is needed.
+> 3. Connect it. On Firmkit's sign-in page choose Other, type the email address below and click "Email me a link". For this address a password field opens instead, and no email is sent. Enter the password, sign in and allow Claude.
 > 4. New chat: "Use Firmkit. What's in my social inbox?" The company "Firmkit Review" has a test Instagram account, Facebook Page and Threads profile connected.
 > 5. Comment on, mention or message those accounts from your test user, ask again, then "Reply to the newest comment: thanks!" and click Approve on the card. "Send a private reply to that comment" works on Facebook and Instagram.
 > 6. "Post photos/review.jpg on Instagram, Facebook and Threads with the text: Hello from the review", then Approve. "How did my posts do?" shows the numbers; "Delete the Threads post" deletes it.

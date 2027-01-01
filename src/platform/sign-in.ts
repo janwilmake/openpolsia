@@ -48,7 +48,7 @@
 // that makes an account in a browser without that word:
 // "email-link-other-browser".
 // A few addresses may sign in with a password, for app stores' reviewers,
-// when the secret REVIEW_LOGIN names them: review-login.ts.
+// when REVIEW_LOGIN or REVIEW_LOGIN_2 names them: review-login.ts.
 // The terms: under every way in, on the page itself (also as a step of "Get
 // started", inside an app's browser, and on the emailed link's page): "By
 // signing in you accept our Terms and confirm you're 18+ · Privacy policy"
