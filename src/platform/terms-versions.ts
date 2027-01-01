@@ -71,6 +71,8 @@ import terms20270201jHTML from "../../public/terms-2027-02-01-j.html";
 import privacy20270201jHTML from "../../public/privacy-2027-02-01-j.html";
 import terms20270201kHTML from "../../public/terms-2027-02-01-k.html";
 import privacy20270201kHTML from "../../public/privacy-2027-02-01-k.html";
+import terms20270201lHTML from "../../public/terms-2027-02-01-l.html";
+import privacy20270201lHTML from "../../public/privacy-2027-02-01-l.html";
 import { AUTO_CONNECT_TERMS } from "./auto-connect-terms";
 import { ORDER_TERMS } from "./order-terms";
 import { PHONE_AI_TERMS } from "./phone-ai-terms";
@@ -96,6 +98,12 @@ export const PREFILL_TERMS = { id: "2027-02-01-h", effectiveAt: "2026-12-28T10:5
  *  release on 31 Dec 2026 (UTC); later: that day, also in the two files' "in
  *  force from" line. Before anyone gets the page's link (research/notice-mailer.md). */
 export const OPEN_CALL_TERMS = { id: "2027-02-01-k", effectiveAt: "2026-12-31T12:00:00Z" };
+
+/** The version whose privacy page names ScrapeCreators, which we use to read
+ *  founders' public business pages on Instagram and Facebook. Its date is
+ *  the release day, in UTC: released later, set it again, also in the two files' "in force
+ *  from" line (research/notice-mailer.md). */
+export const SOCIAL_LOOKUP_TERMS = { id: "2027-02-01-l", effectiveAt: "2027-01-01T16:00:00Z" };
 
 /** Versions written before they take effect (research/notice-mailer.md):
  *  readable at /terms/<id> and /privacy/<id> from now on, and served as
@@ -176,7 +184,14 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   // under the title and their privacy link). No notice: only who fills in that
   // form.
   { ...OPEN_CALL_TERMS, terms: terms20270201kHTML, privacy: privacy20270201kHTML },
-  // 2027-02-01-k and the use of X: paid from the wallet, was free. Worse for
+  // 2027-02-01-k (locked: in force) and who reads founders' public business
+  // pages on Instagram and Facebook for us: ScrapeCreators (privacy sections 2
+  // and 5), and in the terms, "Who pays": who takes over a company needs no
+  // card to accept. No notice (Jan, 1 Jan 2027): the page said already that we
+  // look at public business profiles. Only once the data agreement with
+  // ScrapeCreators is signed by both (research/notice-mailer.md).
+  { ...SOCIAL_LOOKUP_TERMS, terms: terms20270201lHTML, privacy: privacy20270201lHTML },
+  // 2027-02-01-l and the use of X: paid from the wallet, was free. Worse for
   // users, so by our rule a notice at least 30 days before; Jan decided on 28
   // Dec 2026 to let it start without an email, because only his own X accounts
   // are connected. Another user connects X before then: look again
