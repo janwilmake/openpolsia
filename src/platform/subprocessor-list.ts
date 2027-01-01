@@ -12,6 +12,7 @@
 // Not here at all: models Cloudflare hosts itself on Workers AI (Deepgram's
 // included: Cloudflare runs them on its own infrastructure, under its DPA) and the social networks a company
 // connects with its own accounts (subprocessors.ts).
+import { RESEARCH_OPEN } from "../capabilities/research/research-price";
 import { PHONE_AI_TERMS } from "./phone-ai-terms";
 import { AI_MAKERS_FROM, PROCESSORS, type SubprocessorId } from "./subprocessors";
 import type { Env } from "./types";
@@ -85,6 +86,8 @@ const DETAILS: readonly Detail[] = [
   { id: "whatsapp", row: "whatsapp", uses: "WhatsApp messages, when a company turns WhatsApp on", region: "US", listedFrom: NOTICED, off: "WhatsApp" },
   // No 30 days' notice: only for companies whose owner turned it on (phone-ai-optin.ts), which is their permission (dpa.html section 5)
   { id: "openai-voice", row: "openai-voice", uses: "Only after your yes, for AI on the phone: the sound of the calls an AI answers or makes, what is said, and what the company's phone app tells the AI. Through our own account at OpenAI, which doesn't train its models with it. OpenAI may keep it for a while. Logs to look into abuse it keeps generally up to 30 days, it says, with exceptions, so it can be longer", region: "Ireland (our contract is with OpenAI Ireland Ltd.); also processed in the US", listedFrom: PHONE_AI_TERMS.effectiveAt.slice(0, 10), off: "An AI that answers or makes phone calls" },
+  // Only our own companies have it (RESEARCH_OPEN), so not listed. Before founders do: a day here, 30 days' notice
+  { id: "scrapecreators", row: "scrapecreators", uses: "Only when your AI looks up public pages, posts or ads for you: the page, name or words it looks for", region: "US", listedFrom: null, open: () => RESEARCH_OPEN.founders, off: "Research: looking up public pages, posts and ads of other businesses" },
   // ----- Separate controllers (Jan, 15 Dec 2026): not our sub-processors; each decides on the data under its own
   // terms. Listed apart on the page. The switch still turns off those with an `off` (unchanged) -----
   { id: "cloudflare-registrar", row: "cloudflare-registrar", controller: true, uses: "Domains bought here: the registrant's contact details, under the registrar's and the registry's own terms", region: "US; the registry's country", listedFrom: LISTED, off: null, stays: "the registrant's own details, not its customers' data" },

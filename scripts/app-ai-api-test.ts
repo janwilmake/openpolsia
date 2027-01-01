@@ -17,7 +17,7 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import { z } from "zod";
 import { readFileSync } from "node:fs";
 import { NEURON_USD, aiDeps, runAppAi, type AiDeps } from "../src/capabilities/hosting/app-ai";
-import { APP_AI_KEY, aiKeyEnv, handleAppAiApi, isAppAiRequest, resolveModel, tokenNeurons } from "../src/capabilities/hosting/app-ai-api";
+import { APP_AI_KEY, aiKeyEnv, handleAppAiApi, gptTools, isAppAiRequest, resolveModel, tokenNeurons } from "../src/capabilities/hosting/app-ai-api";
 import { parseGateway, parseWorkersAi } from "../src/capabilities/hosting/app-ai-catalog-read";
 import { UsageMeter, checkChat, checkMessages, pumpStream, type WireLimits } from "../src/capabilities/hosting/app-ai-wire";
 import { AI_HOLD_MS, USAGE_PRICES, companySink, usageBuffer } from "../src/platform/usage";
@@ -44,6 +44,9 @@ const P = { companyId: "c1", app: "chat", env: "production" as const, tier: "pai
 /** Cloudflare's catalog, a part of it as recorded 16 Dec 2026 */
 const FIXTURE = JSON.parse(readFileSync("scripts/fixtures/ai-catalog.json", "utf8"));
 const CATALOG = new Map([...parseWorkersAi(FIXTURE.workersAi), ...parseGateway(FIXTURE.gateway)].map((m) => [m.id, m]));
+/** A GPT that takes tools on the Responses API only (Luna's prices: the fixture is older) */
+const SOL = "openai/gpt-6.2-sol";
+CATALOG.set(SOL, { ...CATALOG.get(LUNA)!, id: SOL });
 /** A text call's tokens as billed (the gateway's with its 5% fee), in neurons */
 const use = (o: Partial<Record<"input" | "output" | "cacheRead" | "cacheWrite" | "cacheWriteLong", number>>) => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, ...o });
 const billed = (model: string, o: Parameters<typeof use>[0]) => tokenNeurons(CATALOG.get(model)!, use(o))!;
@@ -280,6 +283,128 @@ await test("ai-sdk as its docs say: openai(\"gpt-...\") (the Responses API), ope
   }
 });
 
+/** The Responses API's documented events: it thinks, then these items */
+const RESPONSES = (items: any[], o: { status?: string; why?: string } = {}) => {
+  const usage = { input_tokens: 100, input_tokens_details: { cached_tokens: 60, cache_write_tokens: 10 }, output_tokens: 20, output_tokens_details: { reasoning_tokens: 12 }, total_tokens: 120 };
+  const whole = { id: "resp_1", object: "response", created_at: 1797021856, status: o.status ?? "completed", incomplete_details: o.why ? { reason: o.why } : null, error: null, output: [{ type: "reasoning", id: "rs_1", summary: [] }, ...items], usage };
+  const text = events(
+    { type: "response.created", response: { ...whole, status: "in_progress", output: [], usage: null } },
+    { type: "response.output_item.added", output_index: 0, item: whole.output[0] },
+    { type: "response.output_item.done", output_index: 0, item: whole.output[0] },
+    ...items.flatMap((item, i) => {
+      const at = { output_index: i + 1 };
+      if (item.type === "message") return [{ type: "response.output_item.added", ...at, item: { ...item, content: [] } }, ...item.content[0].text.match(/.{1,5}/g).map((delta: string) => ({ type: "response.output_text.delta", ...at, content_index: 0, delta })), { type: "response.output_item.done", ...at, item }];
+      // (no pieces for "{}": only the whole item says it)
+      const pieces = item.arguments === "{}" ? [] : item.arguments.match(/.{1,5}/g);
+      return [{ type: "response.output_item.added", ...at, item: { ...item, arguments: "" } }, ...pieces.map((delta: string) => ({ type: "response.function_call_arguments.delta", ...at, delta })), { type: "response.output_item.done", ...at, item }];
+    }),
+    { type: `response.${whole.status}`, response: whole }
+  );
+  return { whole, text };
+};
+const fc = (id: string, name: string, args: string) => ({ type: "function_call", id: "fc_" + id, call_id: "call_" + id, name, arguments: args });
+const said = (text: string) => ({ type: "message", id: "msg_1", role: "assistant", content: [{ type: "output_text", text, annotations: [] }] });
+
+await test("tools on a GPT that takes them only on the Responses API (GPT-6.2 Sol): there and back, for openai, ai-sdk and env.AI, streamed or whole; billed its own counts; without tools chat completions as before", async () => {
+  const turns = [[fc("1", "weather", '{"city":"Breda"}'), fc("2", "time", "{}")], [said("Rain, at noon.")]];
+  const make = () => {
+    let turn = 0;
+    return platform({
+      frontier: (url, body) => {
+        assert.match(url, /\/accounts\/acc\/ai\/v1\/responses$/);
+        const r = RESPONSES(turns[turn++]);
+        return body.stream ? stream(r.text) : Response.json(r.whole, { headers: { "cf-aig-log-id": "log1" } });
+      }
+    });
+  };
+  const back = [
+    { type: "function_call", call_id: "call_1", name: "weather", arguments: '{"city":"Breda"}' },
+    { type: "function_call", call_id: "call_2", name: "time", arguments: "{}" },
+    { type: "function_call_output", call_id: "call_1", output: "rain in Breda" },
+    { type: "function_call_output", call_id: "call_2", output: "12:00" }
+  ];
+  const check = async (p: ReturnType<typeof platform>, way: string) => {
+    await p.done();
+    assert.equal(p.sent.length, 2, way);
+    const [a, b] = p.sent.map((s) => s.body);
+    for (const body of [a, b]) {
+      assert.equal(body.model, SOL);
+      assert.equal(body.store, false, "OpenAI keeps nothing");
+      assert.ok(body.max_output_tokens >= 1024);
+      for (const k of ["messages", "reasoning", "reasoning_effort", "max_completion_tokens", "stream_options"]) assert.ok(!(k in body), `${way}: ${k}`);
+      assert.deepEqual(body.tools.map((t: any) => [t.type, t.name, t.strict]), [["function", "weather", false], ["function", "time", false]]);
+    }
+    assert.deepEqual(b.input.filter((i: any) => i.type), back, way);
+    assert.equal(p.held.size, 0);
+    assert.equal(p.settled.length, 2);
+    for (const n of p.settled) near(n, billed(SOL, { input: 30, cacheRead: 60, cacheWrite: 10, output: 20 }), `${way}: its own counts, the thinking in them`);
+  };
+  const messages = [{ role: "system" as const, content: "Be brief." }, { role: "user" as const, content: "Weather in Breda, and the time?" }];
+  const results = [{ role: "tool" as const, tool_call_id: "call_1", content: "rain in Breda" }, { role: "tool" as const, tool_call_id: "call_2", content: "12:00" }];
+  for (const streamed of [true, false]) {
+    const p = make();
+    const client = new OpenAI({ apiKey: env.OPENAI_API_KEY, fetch: p.api, maxRetries: 0 });
+    const ask = async (m: any[]) => (streamed ? client.chat.completions.stream({ model: "gpt-6.2-sol", messages: m, tools: openAiTools, stream_options: { include_usage: true } }).finalChatCompletion() : client.chat.completions.create({ model: "gpt-6.2-sol", messages: m, tools: openAiTools }));
+    const first = await ask(messages);
+    assert.equal(first.choices[0].finish_reason, "tool_calls");
+    assert.deepEqual(first.choices[0].message.tool_calls!.map((c: any) => [c.id, c.function.name, c.function.arguments]), [["call_1", "weather", '{"city":"Breda"}'], ["call_2", "time", "{}"]]);
+    assert.deepEqual([first.usage?.prompt_tokens, first.usage?.completion_tokens], [100, 20]);
+    const last = await ask([...messages, first.choices[0].message, ...results]);
+    assert.deepEqual([last.choices[0].message.content, last.choices[0].finish_reason], ["Rain, at noon.", "stop"]);
+    await check(p, `openai, streamed ${streamed}`);
+    assert.deepEqual(p.sent[0].body.input, messages);
+  }
+  for (const how of [(o: any) => o("gpt-6.2-sol"), (o: any) => o.chat("gpt-6.2-sol")]) {
+    const p = make();
+    const r = streamText({ model: how(createOpenAI({ apiKey: env.OPENAI_API_KEY, fetch: p.api })), prompt: "Weather in Breda, and the time?", tools: aiTools, stopWhen: stepCountIs(5), maxRetries: 0, onError: () => {} });
+    assert.equal(await r.text, "Rain, at noon.");
+    await p.done();
+    assert.equal(p.settled.length, 2);
+  }
+  const p = make();
+  const first: any = await runAppAi(p.deps, P, SOL, { messages, tools: openAiTools });
+  assert.deepEqual(first.tool_calls.map((c: any) => [c.id, c.name, c.arguments]), [["call_1", "weather", { city: "Breda" }], ["call_2", "time", {}]]);
+  const last: any = await runAppAi(p.deps, P, SOL, { messages: [...messages, first.choices[0].message, ...results], tools: openAiTools });
+  assert.equal(last.response, "Rain, at noon.");
+  await check(p, "env.AI");
+  // No tools: as every GPT
+  const q = platform({ frontier: (url) => (assert.match(url, /chat\/completions$/), Response.json({ choices: [{ message: { content: "Hi" }, finish_reason: "stop" }], usage: u(5, 2) })) });
+  assert.equal(((await runAppAi(q.deps, P, SOL, { prompt: "Hi" })) as any).response, "Hi");
+  await q.done();
+});
+
+await test("the Responses API's other ends: too long, failed, broken off, and a whole answer that failed: said, and billed", async () => {
+  const run = async (answer: () => Response, streamed: boolean) => {
+    const p = platform({ frontier: answer });
+    const r = await p.api("https://api.openai.com/v1/chat/completions", { method: "POST", headers: { authorization: `Bearer ${APP_AI_KEY}` }, body: JSON.stringify({ model: "gpt-6.2-sol", messages: [{ role: "user", content: "x" }], tools: openAiTools, stream: streamed }) });
+    const text = await r.text();
+    await p.done();
+    assert.equal(p.held.size, 0);
+    return { text, settled: p.settled, status: r.status };
+  };
+  const full = billed(SOL, { input: 30, cacheRead: 60, cacheWrite: 10, output: 20 });
+  const long = RESPONSES([said("Half an")], { status: "incomplete", why: "max_output_tokens" });
+  let r = await run(() => stream(long.text), true);
+  assert.match(r.text, /"finish_reason":"length"[\s\S]*\[DONE\]/);
+  near(r.settled[0], full);
+  r = await run(() => Response.json(long.whole), false);
+  assert.equal(JSON.parse(r.text).choices[0].finish_reason, "length");
+  near(r.settled[0], full);
+  const begun = long.text.slice(0, long.text.indexOf("event: response.incomplete"));
+  for (const end of ["", events({ type: "response.failed", response: { id: "resp_1", status: "failed", error: { code: "server_error", message: "secret detail" }, usage: null } }), events({ type: "error", code: "server_error", message: "secret detail" })]) {
+    r = await run(() => stream(begun + end), true);
+    assert.match(r.text, /broke off/);
+    assert.doesNotMatch(r.text, /secret detail|\[DONE\]/);
+    assert.ok(r.settled[0] > 0, "what was written is billed");
+  }
+  r = await run(() => Response.json({ id: "resp_1", object: "response", status: "failed", output: [], error: { code: "server_error", message: "secret detail" }, usage: null }), false);
+  assert.equal(r.status, 502);
+  assert.doesNotMatch(r.text, /secret detail/);
+  r = await run(() => Response.json({ ...long.whole, status: "failed" }), false);
+  assert.equal(r.status, 502);
+  near(r.settled[0], full, "failed after it counted");
+});
+
 await test("ai-sdk: openai.chat(model), anthropic(model) and generateText with a whole answer", async () => {
   const whole = { id: "x", object: "chat.completion", created: 1, model: "m", choices: [{ index: 0, message: { role: "assistant", content: "Hello", refusal: null, tool_calls: [] }, finish_reason: "stop" }], usage: { ...u(10, 5), prompt_tokens_details: { cached_tokens: 4 }, neurons: 0.5 } };
   const p = platform({ cf: () => whole, frontier: (url) => (url.endsWith("/messages") ? stream(CLAUDE([{ type: "text", text: "Hello" }], "end_turn")) : Response.json(whole, { headers: { "cf-aig-log-id": "log2" } })) });
@@ -492,6 +617,18 @@ await test("tools on GPT go without reasoning (its chat completions refuse the t
   assert.equal(body({ reasoning_effort: "high" }, "openai").body.reasoning_effort, "high");
   for (const p of ["openai", "google"] as const) assert.ok(!("reasoning_effort" in body({}, p).body));
   assert.ok(!("reasoning_effort" in body({ tools: openAiTools }, "google").body));
+  // By model: older ones refuse "none", some take tools on the Responses API only
+  const by = { none: ["gpt-5.1", "gpt-5.4-mini", "gpt-5.5", "gpt-5.6-sol", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-terra"], plain: ["gpt-4.1", "gpt-4o-mini", "gpt-5", "gpt-5-nano", "o3", "o4-mini"], responses: ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"] };
+  for (const [way, ids] of Object.entries(by)) for (const id of ids) assert.equal(gptTools("openai/" + id), way, id);
+  const gpt = (way: WireLimits["gptTools"], b: object) => checkChat({ messages: [ask], tools: openAiTools, ...b }, { ...l, gptTools: way }) as any;
+  assert.ok(!("reasoning_effort" in gpt("plain", {}).body));
+  assert.equal(gpt("plain", { reasoning_effort: "high" }).body.reasoning_effort, "high");
+  assert.deepEqual(gpt("responses", { reasoning_effort: "high" }).body.reasoning, { effort: "high" });
+  assert.deepEqual(gpt("responses", { reasoning_effort: "none" }).body.reasoning, { effort: "low" }, "refuses none");
+  const all = gpt("responses", { tool_choice: { type: "function", function: { name: "time" } }, parallel_tool_calls: false, verbosity: "low", response_format: { type: "json_schema", json_schema: { name: "a", schema: {}, strict: true } }, messages: [{ role: "user", content: [{ type: "text", text: "x" }, { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }] }] }).body;
+  assert.deepEqual([all.tool_choice, all.parallel_tool_calls, all.text], [{ type: "function", name: "time" }, false, { format: { type: "json_schema", name: "a", schema: {}, strict: true }, verbosity: "low" }]);
+  assert.deepEqual(all.input[0].content, [{ type: "input_text", text: "x" }, { type: "input_image", image_url: "data:image/png;base64,AAAA", detail: "auto" }]);
+  assert.match(gpt("responses", { seed: 1 }).error, /seed isn't available/);
   const call = (id: string, sig?: string) => ({ id, type: "function", function: { name: "time", arguments: "{}" }, ...(sig ? { extra_content: { google: { thought_signature: sig } } } : {}) });
   const back = (provider: WireLimits["provider"], ...tool_calls: object[]) => body({ tools: openAiTools, messages: [ask, { role: "assistant", content: null, tool_calls }, { role: "tool", tool_call_id: "a", content: "12:00" }] }, provider).body.messages[1].tool_calls.map((c: any) => c.extra_content?.google.thought_signature);
   assert.deepEqual(back("google", call("a", "real"), call("b")), ["real", undefined]);

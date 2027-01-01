@@ -1242,6 +1242,12 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   // An address with "?ref=" outside quotes stops in zsh, the Mac's default shell: "no matches found"
   const bare = Object.entries(m.GUIDE_PAGES).filter(([, h]) => /mcp add [^"<\n]*https:\/\/[^\s"<]*\?ref=/.test(h.replace(/&quot;/g, '"')));
   check("every page's mcp add command has its address in quotes", bare.length === 0, bare.map(([p]) => p).join(", "));
+  // /email: the services with an MCP server, each linked to its own page, ours marked as ours with when not to pick it; linked from /agents, where Google shows the question
+  check(
+    "/email: seven email services with an MCP server, each with its own page; ours named as ours; linked from /agents",
+    ["resend.com/docs/mcp-server", "developers.mailersend.com/mcp", "sidemail.io/docs/mcp-server/", "elasticemail.com/mcp", "docs.mailtrap.io/for-ai-agents/tools/mcp-server", "github.com/mailgun/mailgun-mcp-server", "github.com/ActiveCampaign/postmark-mcp", "OpenPolsia (ours)", "Choose one of the seven"].every((t) => m.GUIDE_PAGES["/email"].includes(t)) &&
+      m.GUIDE_PAGES["/agents"].includes('href="/email#mcp-servers"')
+  );
   // Google isn't the only way in (sign-in-choices.ts): a guide that tells how to sign in to us names the others too
   const googleOnly = Object.entries(m.GUIDE_PAGES).filter(([, h]) => /[Ss]ign(s|ed)? in with Google(?!, Microsoft)|same Google account/.test(h));
   check("every guide that says how to sign in names Google, Microsoft and the emailed link", googleOnly.length === 0 && m.GUIDE_PAGES["/claude"].includes("Sign in with Google, Microsoft or a link we email you"), googleOnly.map(([p]) => p).join(", "));

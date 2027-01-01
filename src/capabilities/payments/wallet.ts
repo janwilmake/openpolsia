@@ -341,6 +341,25 @@ export async function allowanceOf(db: D1Database, userId: string, now = Date.now
   return { usd: FREE_ALLOWANCE_USD, usedUsd: Math.round(used * 100) / 100, leftUsd: Math.round(Math.max(0, FREE_ALLOWANCE_USD - used) * 100) / 100 };
 }
 
+/** What the other companies with the same payer as this one cost this month
+ *  (USD), as each last wrote it to D1 (usage.ts mirrorUsage, minutes old at
+ *  most while it runs). What they drew of the allowance says less: each
+ *  draws ahead of its use (ALLOWANCE), so many small companies empty it
+ *  long before they used it. */
+export async function othersUsed(db: D1Database, companyId: string, month: string, payerOn = false): Promise<number> {
+  const payer = `(SELECT ${PAYER_SQL(payerOn)} FROM "company" c WHERE c.id = ?1)`;
+  // (their own companies and the ones they ever paid for, by index: never every company's usage)
+  const theirs = `SELECT id FROM "company" WHERE user_id = ${payer}${payerOn ? ` UNION SELECT company_id FROM company_payer WHERE user_id = ${payer}` : ""}`;
+  const r = await db
+    .prepare(
+      `SELECT COALESCE(SUM(u.amount), 0) AS usd FROM "company" o CROSS JOIN company_usage u ON u.company_id = o.id AND u.month = ?2 AND u.app = '' AND u.metric = 'counted_usd'
+        WHERE o.id IN (${theirs}) AND o.id != ?1 AND ${PAYER_SQL(payerOn, "o")} = ${payer}`
+    )
+    .bind(companyId, month)
+    .first<{ usd: number }>();
+  return Number(r?.usd) || 0;
+}
+
 /** What a month's `cost` (USD, with the mark-up: usage.ts costOf) takes from
  *  the wallet (micro-dollars): the part above the included amount; nothing
  *  while the whole month is under a cent (USAGE_FREE_UNDER). */

@@ -8,7 +8,8 @@
 // from hosting, so a suspension over a provider's terms never touches it.
 // Its REST API (https://developers.cloudflare.com/ai-gateway/usage/rest-api/):
 // - POST /ai/v1/chat/completions and /ai/v1/messages: text models
-//   (app-ai-api.ts, which speaks both formats);
+//   (app-ai-api.ts, which speaks both formats), and /ai/v1/responses for
+//   the GPTs that take tools only there;
 // - POST /ai/run { model, input }: every other model (images, video,
 //   speech, music), in the input its catalog page documents.
 //
@@ -59,7 +60,7 @@ export function gatewayConfig(env: { AI_GATEWAY_ID?: string; AI_GATEWAY_ACCOUNT_
 const NO_BODIES = { "cf-aig-collect-log-payload": "false" };
 
 /** A call to the gateway, its answer unread. */
-export function openGateway(cfg: GatewayConfig, doFetch: typeof fetch, path: "chat/completions" | "messages" | "run", body: object, metadata: { companyId: string; app: string }, signal?: AbortSignal): Promise<Response> {
+export function openGateway(cfg: GatewayConfig, doFetch: typeof fetch, path: "chat/completions" | "messages" | "responses" | "run", body: object, metadata: { companyId: string; app: string }, signal?: AbortSignal): Promise<Response> {
   return doFetch(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfg.accountId)}/ai/${path === "run" ? "run" : `v1/${path}`}`, {
     method: "POST",
     headers: {

@@ -3,7 +3,7 @@ import { COMPANY_PAID_SQL } from "./plan";
 import { forgetSwitch } from "./subprocessors";
 import { forgetOutsideEu } from "./outside-eu";
 import { forgetDpaWaits } from "./dpa-waits";
-import { companyCap } from "../capabilities/payments/wallet";
+import { companyCap, usdOf, walletNumbers } from "../capabilities/payments/wallet";
 import { payerOf, payersReady } from "../capabilities/payments/payer-of";
 import { payerLinks, payerPageUrl, payerWalletEmpty } from "../capabilities/payments/payer";
 import { DurableObject } from "cloudflare:workers";
@@ -2622,8 +2622,8 @@ export class CompanyDO extends DurableObject<Env> {
    *  budget (the included amount and, for a paid company, what the wallet
    *  may pay): the owner gets an email (platform address, once a month
    *  each, a stop once per reason: usage_alert) and a card on the
-   *  dashboard. The account's free allowance used up: one email and card
-   *  for all its companies. */
+   *  dashboard. The account's free allowance used up (by all its companies
+   *  together: apps.ts allowanceSpent): one email and card for them all. */
   private async budgetAlert(kind: "warn" | "reached", s: UsageStatus) {
     const sql = this.ctx.storage.sql;
     const slug = await this.storedSlug();
@@ -2646,19 +2646,21 @@ export class CompanyDO extends DurableObject<Env> {
     // A company's own wallet cap, and a charge that failed in one company
     // (unchecked), stay per company.
     const accountStop = kind === "reached" && !!s.allowance && s.stop !== "cap" && s.stop !== "unchecked" && !!who && !who.arrangement;
+    // The free allowance used while there is credit: nothing stops, so the
+    // text is a note, not a warning (not read: the text for either)
+    const credit = kind === "warn" && !!s.allowance && !!who && !pays && usdOf((await walletNumbers(this.env.DB, who.userId).catch(() => null))?.balance ?? 0) >= 0.01;
     const { title, line, next } =
       texts?.owner ??
       (l
-        ? l.budgetAlertText(kind, cap === null ? s : { ...s, wallet: { ...s.wallet!, cap } }, { account: accountStop })
+        ? l.budgetAlertText(kind, cap === null ? s : { ...s, wallet: { ...s.wallet!, cap } }, { account: accountStop, credit })
         : kind === "reached"
           ? { title: "Your apps paused: this month's budget is reached", line: "Your apps used what this month allows, so their code is paused.", next: "In Claude, ask Open Polsia what costs most (appUsage) and how to start them again." }
           : { title: "Your apps used most of this month's budget", line: "Your apps used most of what this month allows.", next: "In Claude, ask Open Polsia what costs most (appUsage)." });
     // The free allowance is the account's: all its companies find it used up
-    // within minutes. One email and card, not one per company (two when the
-    // wallet pays for some and not for others: each text is told once).
+    // within minutes. One email and card a month, not one per company.
     const shared =
       kind === "warn" && s.allowance && who && !who.arrangement
-        ? `free_used:${who.userId}:${s.month}:${s.wallet ? "wallet" : "none"}`
+        ? `free_used:${who.userId}:${s.month}`
         : accountStop
           ? // per day for the wallet's stops: empty again after a top-up, or
             // paused again later, is told again; without a wallet once a month

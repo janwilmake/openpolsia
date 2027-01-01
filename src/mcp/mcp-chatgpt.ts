@@ -45,6 +45,8 @@ export const CHATGPT_HIDDEN_TOOLS = ["stripeRead", "stripeWrite", "billing", "st
   "callApp", "useAppAsFounder", "useApp",
   // One tool for any command, too, and its limit link is about our wallet
   "computer",
+  // ... and one for any of 200 reads
+  "research",
   // Moving from another host asks for that host's token, which can't be added
   // here (a file import needs none, but is one of the same tool's ways)
   "importAppData"];
@@ -154,6 +156,7 @@ export function chatGptRefusal(origin: string, tool = ""): string {
   if (KEY_TOOLS.includes(tool)) return `Not available in ChatGPT: adding an API key, token or password. Never ask for one in this chat. ${elsewhere}`;
   if (BUY_TOOLS.includes(tool)) return `Not available in ChatGPT: buying, renewing or giving up a domain or a phone number, registering for US texting, and starting or paying for ads. ${elsewhere}`;
   if (APP_TOOLS.includes(tool)) return `Not available in ChatGPT: ${tool === "importAppData" ? "moving in an app's data from another host" : "working in an app as the founder (they can do it in the app itself, signed in)"}. ${elsewhere}`;
+  if (tool === "research") return `Not available in ChatGPT: research on other businesses' pages. ${elsewhere}`;
   if (tool === "computer") return `Not available in ChatGPT: the company's computer. ${elsewhere}`;
   return `Not available in ChatGPT: manage payments and billing at ${origin} (plans: ${pricingUrl(origin)}).`;
 }

@@ -43,8 +43,9 @@ export function payerAlertText(kind: "warn" | "reached", s: UsageStatus, o: { co
 
 /** account: the one email for all the account's companies (company-do.ts
  *  budgetAlert: a stop under the account's free allowance, not a company's
- *  own wallet cap), without one company's numbers. */
-export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus, o: { account?: boolean } = {}): { title: string; line: string; next: string } {
+ *  own wallet cap), without one company's numbers. credit: the account's
+ *  wallet has credit, so a used up allowance stops nothing. */
+export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus, o: { account?: boolean; credit?: boolean } = {}): { title: string; line: string; next: string } {
   const resets = day(s.resetsAt);
   const w = s.wallet;
   const top = s.apps[0] ? ` Most of it: ${usageAppLabel(s.apps[0].app)} (${usd(s.apps[0].usd)})${s.topDriver ? `, mainly ${s.topDriver.toLowerCase()}` : ""}.` : "";
@@ -69,6 +70,13 @@ export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus, o: { a
 
   // The allowance is the account's: one email for all its companies, about
   // none of them (company-do.ts budgetAlert)
+  if (kind === "warn" && s.allowance && o.credit && w?.allowed) {
+    return {
+      title: "Your wallet credit now pays for your apps",
+      line: `Your companies together used more than this month's ${usd(FREE_ALLOWANCE_USD)} of free usage. Your wallet credit pays for the rest, up to each company's monthly limit. You don't have to do anything: your apps keep running while there is credit.`,
+      next: `The next free usage starts on ${resets}. In Claude, ask Open Polsia what costs most (appUsage) or what is left (wallet).`
+    };
+  }
   if (kind === "warn" && s.allowance) {
     const after = !w
       ? `Companies your wallet doesn't pay for pause until next month once they need more: ${PAUSED_PAGE}.`

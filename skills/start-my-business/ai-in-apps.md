@@ -58,7 +58,7 @@ const claude = createAnthropic({ apiKey: env.ANTHROPIC_API_KEY })("claude-sonnet
 - Pass the key yourself (no process.env here).
 - A founder's own OpenAI or Anthropic key: list it in "secrets" and it is used, on their bill.
 
-Tools: describe them, run the ones the model asks for in your own code, send the results back, until it answers without asking (stop after about 5 rounds). Your code decides what a tool does: check who is asking, and ask a person before anything irreversible. env.AI.run takes tools too (out.tool_calls). Function tools only, no provider web search. GPT doesn't think with tools: for harder tool work take Claude or Gemini. Claude Sonnet picks its tools itself (no forced tool_choice). Long agent loops on Claude: cache_control: { type: "ephemeral" } on each call makes what was sent before cost a tenth.
+Tools: describe them, run the ones the model asks for in your own code, send the results back, until it answers without asking (stop after about 5 rounds). Your code decides what a tool does: check who is asking, and ask a person before anything irreversible. env.AI.run takes tools too (out.tool_calls). Function tools only, no provider web search. Tools that need thinking: Claude, Gemini or openai/gpt-6.2-sol. Claude Sonnet picks its tools itself (no forced tool_choice). Long agent loops on Claude: cache_control: { type: "ephemeral" } on each call makes what was sent before cost a tenth.
 
 Without max_tokens the libraries get 4,096. A visitor who leaves halfway still costs what was written.
 

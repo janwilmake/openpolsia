@@ -163,6 +163,7 @@ import {
   type HeldMetric,
   type CloudAnswer,
   type UsageStatus,
+  budgetOf,
   BUDGET_STOPPED_METRIC,
   STORAGE_FULL_METRIC,
   STORAGE_GUARD_BYTES,
@@ -174,7 +175,7 @@ import {
   storageBillingStart,
   usageAppLabel
 } from "../../platform/usage";
-import { ALLOWANCE, CompanyWallet, WALLET, drawAllowance, holdStep } from "../payments/wallet";
+import { ALLOWANCE, CompanyWallet, WALLET, drawAllowance, holdStep, othersUsed } from "../payments/wallet";
 import { handleImageTransform, isImageTransformUrl } from "../files/image-transform";
 import { AI_DAILY_NEURONS, NEURON_USD } from "./app-ai";
 import { aliasesIn } from "./app-ai-catalog";
@@ -2518,7 +2519,7 @@ export class CompanyApps {
       // cap)
       if (this.usage.noteReached(status.month, status.reached)) this.stopObjects(true);
       if (status.stop === "unchecked" && this.usage.claimAlert(status.month, "unchecked:admins")) this.o.onUnchecked?.(status, ceiling);
-      if (status.warn && this.usage.claimAlert(status.month, "warn")) this.o.onBudget?.("warn", status);
+      if (status.warn && (!status.allowance || (await this.allowanceSpent(status, now))) && this.usage.claimAlert(status.month, "warn")) this.o.onBudget?.("warn", status);
       if (status.reached && !unsure && this.usage.claimAlert(status.month, status.stop === "included" || !status.stop ? "reached" : `reached:${status.stop}`)) this.o.onBudget?.("reached", status);
     } catch (e) {
       console.error("apps: budget alert failed", String(e).slice(0, 200));
@@ -3720,17 +3721,18 @@ export class CompanyApps {
         : STORAGE_METRICS.has(m) ? `${mbDays(n).toLocaleString("en-US", { maximumFractionDigits: 1 })} MB-days` : m.endsWith("_ms") ? `${Math.round(n).toLocaleString("en-US")} ms` : Math.round(n).toLocaleString("en-US");
     // From USAGE_MARKUP_FROM on: above the included amount, cost + 10%
     const markupOn = monthMarkedUp(s.month, this.usage.markupFrom);
+    const budget = budgetOf(s);
     return {
       month: s.month,
       cost: usd(s.cost),
       ...(s.markup > 0 ? { markup: usd(s.markup) } : {}),
       // (someone else in the team pays: their limit and what their wallet granted are theirs)
-      ...(s.othersPay ? {} : { budget: usd(s.cap) }),
+      ...(s.othersPay ? {} : { budget: usd(budget.usd) }),
       included: usd(s.included),
       // (under a plan that ended this month, or before who pays changed)
       ...(s.free ? { notCharged: usd(s.free) } : {}),
       ...(s.wallet ? { wallet: { used: usd(s.wallet.used), ...(s.othersPay ? {} : { cap: usd(s.wallet.cap), granted: usd(s.wallet.limit) }) } } : {}),
-      ...(s.othersPay ? {} : { used: `${Math.round(s.ratio * 100)}%` }),
+      ...(s.othersPay ? {} : { used: `${Math.round(budget.used * 100)}%` }),
       reached: s.reached,
       ...(s.stop ? { stoppedBy: s.othersPay ? "what its payer covers is used: they know, and can fix it (team says who)" : STOP_WORDS[s.stop] } : {}),
       resetsAt: s.resetsAt,
@@ -3749,7 +3751,7 @@ export class CompanyApps {
         (s.wallet
           ? `${s.allowance ? `The first ${usd(FREE_ALLOWANCE_USD)} a month is free, for all companies of ${s.othersPay ? "who pays for it" : "the founder"} together` : `${usd(s.included)} a month is included`}; above it ${s.othersPay ? "the wallet of who pays for it pays, up to their own limit (team says who)" : `the founder's prepaid wallet pays, up to ${usd(s.wallet.cap)} a month for this company (the founder sets it)`}. ` +
             (s.wallet.allowed ? "" : "Wallet spending is paused for now: OpenPolsia's daily check of app usage is behind, a fault on our side (its team was told). The apps stop at the included amount; the founder's credit isn't touched.")
-          : `The budget is ${usd(s.cap)} a month; above it a company needs the founder's saved card with a monthly top-up or auto-recharge (walletSettings).`).trim(),
+          : `The budget is ${usd(budget.usd)} a month; above it a company needs the founder's saved card with a monthly top-up or auto-recharge (walletSettings).`).trim(),
     };
   }
 
@@ -4004,6 +4006,24 @@ export class CompanyApps {
       else this.allowanceBroken = true;
     }
     return false;
+  }
+
+  private spentCheckedAt = 0;
+  /** Whether the account's companies together really used its free allowance
+   *  (for the email that says so, sent once: asked only until then, at most
+   *  every WALLET.checkMs). D1 down: not now, asked again. */
+  private async allowanceSpent(st: UsageStatus, now: number): Promise<boolean> {
+    if (this.usage.alertClaimed(st.month, "warn")) return false;
+    if (st.cost >= FREE_ALLOWANCE_USD) return true;
+    const db = this.o.env.DB as D1Database | undefined;
+    if (!db || now - this.spentCheckedAt < WALLET.checkMs) return false;
+    this.spentCheckedAt = now;
+    try {
+      return st.cost + (await othersUsed(db, await this.o.companyId(), st.month, await payersReady(this.o.env as Env))) >= FREE_ALLOWANCE_USD;
+    } catch (e) {
+      console.error("apps: the account's use not read", String(e).slice(0, 200));
+      return false;
+    }
   }
 
   private paidRead: Promise<void> | null = null;

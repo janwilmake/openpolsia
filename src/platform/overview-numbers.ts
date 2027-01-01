@@ -46,6 +46,7 @@
 import { SPEND_KINDS_SQL } from "./pricing";
 import { accessSql, withMembers } from "./members";
 import { formatPhone } from "../capabilities/phone/phone-format";
+import { RESEARCH_KIND, RESEARCH_LABEL } from "../capabilities/research/research-price";
 import { X_READS_KIND, X_READS_LABEL } from "../capabilities/social/x-price";
 
 export interface OverviewPhone {
@@ -137,7 +138,7 @@ export function trafficShown(visitors: number, signups: number, prevVisitors: nu
   return t;
 }
 
-const WALLET_KINDS: Record<string, string> = { spend: "Apps and AI", phone: "Phone and WhatsApp", domain: "Domains", social: "Social accounts", app_domain: "App users' domains", [X_READS_KIND]: X_READS_LABEL };
+const WALLET_KINDS: Record<string, string> = { spend: "Apps and AI", phone: "Phone and WhatsApp", domain: "Domains", social: "Social accounts", app_domain: "App users' domains", [X_READS_KIND]: X_READS_LABEL, [RESEARCH_KIND]: RESEARCH_LABEL };
 /** A domain payment whose money moved (finances.ts CHARGED) */
 const CHARGED = `('succeeded', 'claimed', 'refunded', 'refund_failed')`;
 

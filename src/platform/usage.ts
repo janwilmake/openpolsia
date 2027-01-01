@@ -75,7 +75,7 @@
 
 import { fileIndex } from "../capabilities/files/file-index";
 import type { AppEnv, CapturedLog, Tier } from "../capabilities/hosting/app-serve";
-import { pricingV3BillingStart } from "./pricing";
+import { FREE_ALLOWANCE_USD, pricingV3BillingStart } from "./pricing";
 import { companyDo } from "./company-region";
 
 /** Every metric, with what it means for the founder (dashboard, AI). */
@@ -478,13 +478,18 @@ export interface UsageStatus {
   /** The limit now (USD): the included amount plus what the wallet
    *  granted this month (held, at most the company's wallet cap) */
   cap: number;
+  /** The most the company can use this month (USD), to show (budgetOf):
+   *  the included amount plus its wallet cap while the wallet can give
+   *  more. `cap` grows towards it in small holds */
+  most: number;
   /** The included amount (USD) and whether the admin set it */
   included: number;
   capSet: boolean;
   capMax: number;
   /** cost / cap */
   ratio: number;
-  /** 80% of the included amount used */
+  /** 80% of the included amount used; with `allowance`: nothing of it is
+   *  left to draw (the account may have used less: apps.ts allowanceSpent) */
   warn: boolean;
   reached: boolean;
   /** Why it is reached (null while it isn't) */
@@ -512,6 +517,16 @@ export interface UsageStatus {
   apps: { app: string; usd: number }[];
   /** The metric that costs most, in words */
   topDriver: string | null;
+}
+
+/** The month's budget as people and AIs see it, and the share used (0 to 1
+ *  and above). Once the apps stopped, what they stopped at. Not the owner's
+ *  credit: the team reads this too. */
+export function budgetOf(s: UsageStatus): { usd: number; used: number } {
+  if (s.reached || s.unsure) return { usd: s.cap, used: s.ratio };
+  const free = s.free ?? 0;
+  const paid = s.most - free;
+  return { usd: s.most, used: paid > 0 ? Math.max(0, s.cost - free) / paid : s.ratio };
 }
 
 export const USAGE_TABLES_SQL = `CREATE TABLE IF NOT EXISTS usage_month (month TEXT NOT NULL, app TEXT NOT NULL, metric TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0, PRIMARY KEY (month, app, metric));
@@ -1164,6 +1179,12 @@ export class CompanyUsage {
     return { cap: v };
   }
 
+  /** Whether a once-a-month alert was claimed this month. */
+  alertClaimed(month: string, kind: string): boolean {
+    this.ensure();
+    return [...this.sql.exec("SELECT 1 AS n FROM usage_alert WHERE month = ? AND kind = ?", month, kind)].length > 0;
+  }
+
   /** Claim a once-a-month alert (true the first time this month). */
   claimAlert(month: string, kind: string): boolean {
     this.ensure();
@@ -1233,6 +1254,9 @@ export class CompanyUsage {
     const usable = w && w.allowed ? Math.max(0, Math.min(w.held, w.cap)) : 0;
     const limit = w && w.frozen ? Math.min(usable, over) : usable;
     const cap = included + free + limit;
+    const drawable = !!w && w.allowed && !w.frozen && !w.empty && w.held < w.cap;
+    // (the account's free allowance comes in small draws too)
+    const most = (this.allowanceMode && !this.allowanceEmpty(month) ? Math.max(included, FREE_ALLOWANCE_USD) : included) + free + (w && drawable ? w.cap : limit);
     const metrics = METRIC_NAMES.filter((k) => (amounts[k] || 0) > 0)
       .map((k) => ({ metric: k, label: USAGE_METRICS[k], amount: amounts[k] || 0, usd: cost.byMetric[k] || 0 }))
       .sort((a, b) => b.usd - a.usd);
@@ -1258,13 +1282,14 @@ export class CompanyUsage {
       cloudCost: cloudCost ? cloudCost.total : null,
       cloudThrough: cloud ? cloud.through : null,
       cap,
+      most,
       included,
       ...(free > 0 ? { free } : {}),
       ...(this.allowanceMode ? { allowance: true as const } : {}),
       capSet: this.capSetting() !== null,
       capMax: CompanyUsage.capMax(tier, raise),
       ratio,
-      // Pricing v3: the warning is the account's allowance used up (the wallet pays from here)
+      // Pricing v3: the account's allowance is all drawn (the wallet pays from here)
       warn: this.allowanceMode ? this.allowanceEmpty(month) : billed >= USAGE_CAPS.warnAt * included,
       reached,
       stop,
@@ -1280,7 +1305,7 @@ export class CompanyUsage {
             allowed: w.allowed,
             frozen: w.frozen,
             empty: w.empty,
-            drawable: w.allowed && !w.frozen && !w.empty && w.held < w.cap
+            drawable
           }
         : null,
       resetsAt: new Date(nextMonthStart(now)).toISOString(),
