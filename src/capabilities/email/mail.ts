@@ -502,11 +502,13 @@ export async function shortHash(text: string): Promise<string> {
  *  opts.fromFallback (a reply) the default address instead. Refused to
  *  someone who never wrote or signed up (outreach.ts recipientGate);
  *  opts.callGuest: the follow-up card of a call; opts.contactedVia: how
- *  they contacted the company or founder elsewhere (sendMail). */
+ *  they contacted the company or founder elsewhere (sendMail); opts.emailId:
+ *  the id it is stored under (a reply card's own, so a draft keeps its id
+ *  once it is sent), unless an email has it already. */
 export async function sendCompanyEmail(
   from: MailSender,
   mail: { to: string; subject: string; body: string; from?: string },
-  opts: { headers?: Record<string, string>; idempotencyKey?: string; fromFallback?: boolean; inReplyToEmailId?: string; callGuest?: boolean; contactedVia?: string } = {}
+  opts: { headers?: Record<string, string>; idempotencyKey?: string; fromFallback?: boolean; inReplyToEmailId?: string; callGuest?: boolean; contactedVia?: string; emailId?: string } = {}
 ): Promise<SendResult> {
   const sql = from.sql;
   // A company that holds customer data: Resend only with a DPA (subprocessors.ts)
@@ -558,7 +560,9 @@ export async function sendCompanyEmail(
   const note = gate.optOut ? { note: "OpenPolsia added a link to stop email from the company." } : {};
   // Replies also to the sender's own mailbox (setReplyCopy)
   const replyTo: string | string[] | null = identity.replyTo && replyCopyOn(sql, fromAddr) ? [identity.replyTo, fromAddr] : identity.replyTo;
-  const store = async (emailId: string) => {
+  const store = async () => {
+    const used = [...sql.exec("SELECT id FROM email WHERE id = ?", opts.emailId || "")].length;
+    const emailId = (!used && opts.emailId) || crypto.randomUUID();
     sql.exec(
       "INSERT INTO email (id, subject, body, from_addr, to_addr, origin, created_at) VALUES (?, ?, ?, ?, ?, 'sent', ?)",
       emailId,
@@ -569,12 +573,11 @@ export async function sendCompanyEmail(
       new Date().toISOString()
     );
     if (from.db && !from.mailDryRun) await countCompanyMailSent(from.db, from.companyId);
+    return emailId;
   };
 
   if (from.mailDryRun) {
-    const emailId = crypto.randomUUID();
-    await store(emailId);
-    return { sent: true, resend_id: "dry-run", email_id: emailId, dryRun: true, ...note };
+    return { sent: true, resend_id: "dry-run", email_id: await store(), dryRun: true, ...note };
   }
 
   const payload = (address: string, replyTo: string | string[] | null) => ({
@@ -610,9 +613,7 @@ export async function sendCompanyEmail(
 
   const resendId = sent.id;
   recordSent(sql, { resendId, kind, domain, to });
-  const emailId = crypto.randomUUID();
-  await store(emailId);
-  return { sent: true, resend_id: resendId, email_id: emailId, ...note };
+  return { sent: true, resend_id: resendId, email_id: await store(), ...note };
 }
 
 /** What Resend answered to one send (resendSend). fellBack: sent (or

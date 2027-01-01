@@ -997,7 +997,7 @@ export async function decideCard(
       sent = await sendCompanyEmail(
         sender,
         { to: p.to, subject: p.subject, body: p.body, ...(from ? { from } : {}) },
-        { idempotencyKey: key, fromFallback: true, callGuest: row.origin === "meeting", ...(p.inReplyToEmailId ? { inReplyToEmailId: String(p.inReplyToEmailId) } : {}) }
+        { idempotencyKey: key, emailId: id, fromFallback: true, callGuest: row.origin === "meeting", ...(p.inReplyToEmailId ? { inReplyToEmailId: String(p.inReplyToEmailId) } : {}) }
       );
     } catch (e) {
       sent = { error: "Failed to send email", details: String(e).slice(0, 300) };
