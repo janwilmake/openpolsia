@@ -270,7 +270,7 @@ export async function adsStatus(env: AdsEnv, company: { id: string; slug: string
   const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(company.id).first<{ user_id: string }>();
   const standing = owner ? await founderStanding(env, owner.user_id) : null;
   return {
-    ...(standing ? { limits: standingView(standing, balanceLimit(env, company.id, standing).text) } : {}),
+    ...(standing ? { limits: standingView(standing, balanceLimit(env, company.id, standing)) } : {}),
     open: adsOpenFor(env, company),
     live: adsLive(env),
     ...(adsKilled(env) ? { killSwitch: "on: no campaign runs for now" } : {}),

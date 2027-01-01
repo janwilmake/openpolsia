@@ -4495,8 +4495,14 @@ await test("the limit of our own company's ads: $200 per 30 days, fee included, 
   assert.match(((await balanceView(own, "c1", "u1")) as any).limit, /^\$200 per 30 days for this account, \$200\.00 of it used$/);
   assert.match(String(((await adsStatus(own, company)) as any).limits.fromTheBalance), /^\$200 per 30 days/);
   assert.match(String(((await adsStatus(other, company)) as any).limits.fromTheBalance), /^€50 \(about \$55\.00\) per 120 days/);
-  // 31 days later the first ones count no more
+  // 31 days later: what they can still spend counts, once closed nothing does
   d.db.prepare(`UPDATE ad_topup SET paid_at = ?`).run(new Date(Date.now() - 31 * DAY).toISOString());
+  const older = `id IN (SELECT substr(id, 8) FROM ad_topup WHERE id LIKE 'wallet:%')`;
+  // (pay books the money only: the campaigns' own rows, each with $25 left)
+  d.db.exec(`INSERT INTO ad_campaign (id, company_id, user_id, network, name, status, spec, spec_hash, daily_budget_cents, total_cap_cents, fee_bps, funding, reserved_micros, charged_micros, created_at, updated_at)
+    SELECT substr(id, 8), 'c1', 'u1', 'google', 'x', 'active', '{}', 'h', 500, amount_cents, 1000, 'balance', amount_cents * 10000, amount_cents * 10000 - 25000000, paid_at, paid_at FROM ad_topup WHERE id LIKE 'wallet:%'`);
+  assert.match(((await pay(own, 151)) as any).error, /\$50\.00 of it used\. Lower the total cap to at most \$150\.00\.$/);
+  d.db.exec(`UPDATE ad_campaign SET status = 'closed' WHERE ${older}`);
   assert.ok((await pay(own, 200)).ok);
   // A ban is a ban
   const b = await founderStanding(own, "u1");

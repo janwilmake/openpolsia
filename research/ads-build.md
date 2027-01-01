@@ -38,7 +38,7 @@ Ads are paid from the founder's normal balance (the wallet, `payments/wallet.ts`
   - Tier 2: €75 / €750, after 30 days and €150 of settled network spend.
   - Tier 3: €200 / €2,000, after 90 days and €1,000 settled.
   - Tiers 2 and 3 need no dispute ever and no rejected ad in 30 days. Days count from the ID check.
-- **The limit** (`AD_CARD_CAP`): what ads may use of the balance in 120 days, because a card may have paid it and a card payment can be taken back that long: €50; €250 after 60 days without a dispute; €1,000 after 120 days and €500 settled. What comes back counts no more. Our own company (`ADS_SHARED_ACCOUNT_COMPANY`) has a fixed ceiling instead (`AD_OWN_CAP`): $200 per 30 days, the 10% fee included.
+- **The limit** (`AD_CARD_CAP`): what ads may use of the balance in 120 days, because a card may have paid it and a card payment can be taken back that long: €50; €250 after 60 days without a dispute; €1,000 after 120 days and €500 settled. What comes back counts no more. Our own company (`ADS_SHARED_ACCOUNT_COMPANY`) has a fixed ceiling instead (`AD_OWN_CAP`): $200 per 30 days, the 10% fee included; what an older campaign can still spend counts too.
 - **The person** (`ad_person_key`): their ID (document number, and name with date of birth), card fingerprints (live mode only) and their verified email, hashed with `ADS_PERSON_SECRET`. That secret must never be rotated: a new one unlinks every ban. Accounts that share a key are one person:
   - a ban (`ad_ban`) follows them: no launch or resume, and their identity check goes to a person;
   - so does a network's suspension: no new account at that network.

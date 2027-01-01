@@ -199,22 +199,36 @@ export async function cardUsedCents(db: D1Database, userId: string, now: number,
   return Number(r?.n) || 0;
 }
 
-/** What a company's ads may use of its owner's balance, per how many days:
- *  by the founder's history, or our own company's fixed ceiling (banned: 0 for both). */
-export function balanceLimit(env: AdsEnv, companyId: string, s: Standing): { usd: number; days: number; text: string } {
-  if (!sharedAccountFor(env, companyId)) return { usd: s.cardCapUsd, days: AD_CARD_WINDOW_DAYS, text: `€${s.cardCapEur} (about $${s.cardCapUsd.toFixed(2)}) per ${AD_CARD_WINDOW_DAYS} days` };
-  const usd = s.cardCapUsd > 0 ? AD_OWN_CAP.usd : 0;
-  return { usd, days: AD_OWN_CAP.days, text: `$${usd} per ${AD_OWN_CAP.days} days` };
+/** What campaigns paid before these days can still spend (rounded up): in a
+ *  short window the limit would otherwise let an older campaign's rest and a
+ *  new one run in the same days. */
+export async function olderOpenCents(db: D1Database, userId: string, now: number, days: number): Promise<number> {
+  const r = await db
+    .prepare(
+      `SELECT COALESCE(SUM(MAX(c.reserved_micros - c.charged_micros, 0)), 0) AS n FROM ad_campaign c JOIN ad_topup t ON t.id = 'wallet:' || c.id
+        WHERE t.user_id = ?1 AND t.status = 'paid' AND t.paid_at <= ?2 AND c.status != 'closed'`
+    )
+    .bind(userId, nowIso(now - days * DAY_MS))
+    .first<{ n: number }>();
+  return Math.ceil((Number(r?.n) || 0) / 10_000);
 }
 
-/** For the founder's AI: the tier, its limits (limit: balanceLimit's text) and the next one. */
-export function standingView(s: Standing, limit: string) {
+/** What a company's ads may use of its owner's balance, per how many days:
+ *  by the founder's history, or our own company's fixed ceiling (banned: 0 for both). */
+export function balanceLimit(env: AdsEnv, companyId: string, s: Standing): { usd: number; days: number; text: string; why: string } {
+  if (!sharedAccountFor(env, companyId)) return { usd: s.cardCapUsd, days: AD_CARD_WINDOW_DAYS, text: `€${s.cardCapEur} (about $${s.cardCapUsd.toFixed(2)}) per ${AD_CARD_WINDOW_DAYS} days`, why: "a card payment can be taken back that long" };
+  const usd = s.cardCapUsd > 0 ? AD_OWN_CAP.usd : 0;
+  return { usd, days: AD_OWN_CAP.days, text: `$${usd} per ${AD_OWN_CAP.days} days`, why: "our own company's fixed limit, the fee included" };
+}
+
+/** For the founder's AI: the tier, its limits (limit: balanceLimit's) and the next one. */
+export function standingView(s: Standing, limit: { text: string; why: string }) {
   return {
     tier: s.tier,
     ...(s.why ? { why: s.why } : {}),
     perCompanyPerDay: `€${s.dailyEur} (about $${s.dailyUsd}): all of a company's running campaigns' daily budgets together`,
     openPerFounder: `€${s.openEur} (about $${s.openUsd}): reserved for campaigns and not used yet, across the founder's companies`,
-    fromTheBalance: `${limit}: what ads may use of the founder's balance (a card payment can be taken back that long)`,
+    fromTheBalance: `${limit.text}: what ads may use of the founder's balance (${limit.why})`,
     ...(s.next ? { next: s.next } : {}),
     stops: `${AD_STRIKES} rejected ads in ${AD_STRIKE_DAYS} days, a dispute or fraud warning, or a network's suspension stop every campaign of the founder until a person reviews it`
   };
