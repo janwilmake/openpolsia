@@ -189,7 +189,7 @@ export async function runMoveTool(env: Env, state: Mover, a: Record<string, any>
   if (kind === "repo" && as && normalizeRepoName(as) !== as) return fail(`as: a repo's name, lowercase letters, digits, dots, dashes or underscores (at most 25), e.g. "${freeRepoName(from.slug, was || "repo")}".`);
   const renamed = !!as && as !== was;
   // The account's apps: one ending for all their names (their own are in the old company's trash for 7 days: the way back)
-  const ending = kind === "payments" && a.as !== undefined ? String(a.as).trim().toLowerCase() : undefined;
+  const ending = kind === "payments" && a.as !== undefined && a.cancel !== true ? String(a.as).trim().toLowerCase() : undefined;
   if (ending !== undefined && !/^-[a-z0-9]+(-[a-z0-9]+)*$/.test(ending)) return fail('as: for kind "payments" an ending for every app\'s name there, a hyphen with lowercase letters or digits, e.g. "-back".');
   // Within one company: only an address to another app, or an app's new name
   if (from.id === to.id && !(renamed && kind === "app") && !(kind === "domain" && typeof a.app === "string" && a.app)) {
@@ -595,7 +595,7 @@ async function moveAppKind(c: Ctx, withDomains: boolean, also?: Also, inGroup = 
     const more = !(check as { taken?: true }).taken
       ? ""
       : inGroup
-        ? c.as ? " Or give another ending (as)." : ` Give it another name first, here: moveToCompany {kind: "app", name: "${name}", from: "${c.from.slug}", to: "${c.from.slug}", as: "${freeName(c.from.slug, name)}"}${served.length ? " with withDomains: true" : ""}.`
+        ? c.as ? " Or give another ending (as)." : ` Give it another name first, here: moveToCompany {kind: "app", name: "${name}", from: "${c.from.slug}", to: "${c.from.slug}", as: "${freeName(c.from.slug, name)}"}${served.length ? " with withDomains: true" : ""}. Or give all of them an ending there: the same call with as, e.g. as: "-back" (the way back while their own names are in the trash).`
         : c.numbers ? ` ${c.numbers} in ${c.from.name}.` : ` Or give it another name there: the same call with as, e.g. as: "${freeName(c.from.slug, name)}".`;
     return { ok: false, answer: fail(check.error + more), what };
   }
@@ -1128,7 +1128,7 @@ async function groupCall(c: Ctx, statusOnly = false): Promise<McpCallAnswer | nu
   if (!holds && !c.job) {
     if (c.cancel) return fail(`${none} The last one ${g.status === "done" ? "is done" : g.status === "half" ? "is half done" : "was cancelled"}.`);
     // Ended: a new one, unless it moved the account away
-    if (g.status === "cancelled" || (await getAccount(c.env.DB, c.from.id, "live")) || (await getAccount(c.env.DB, c.from.id, "test"))) return null;
+    if (g.status === "cancelled" || (await getAccount(c.env.DB, c.from.id, "live")) || (await getAccount(c.env.DB, c.from.id, "test")) || (await isSharing(c.env.DB, c.from.id))) return null;
   }
   const apps = g.apps as Record<string, any>[];
   const base = !byUs(c, g) ? { kind: "payments", from: c.from.slug } : { group: g.group, kind: "payments", from: c.from.slug, to: g.to === c.to.id ? c.to.slug : g.to, payments: g.payments };
@@ -1209,13 +1209,17 @@ async function movePaymentsKind(c: Ctx): Promise<{ ok: boolean; answer: McpCallA
   if (isErr(users)) return no(users.error);
   const names = [...new Set([...(users.apps as string[]), ...(users.links as string[])])].sort();
   if (!names.length) {
+    if (c.as) return no(`No app in ${c.from.slug} uses its Stripe account, so as has nothing to name: the same call without it.`);
     const sales = await planPaymentsMove(c.env, { from: c.from, to: c.to, owner: c.state.grant.user_id, apps: [], staying: [], linksStaying: [], uses: true });
     if (!isErr(sales) && sales.accounts.some((x) => x.founders)) return await moveSales(c, sales);
     if (isErr(sales) && (await isSharing(c.env.DB, c.from.id).catch(() => false))) return no(sales.error);
   }
   const there = (n: string) => n + (c.as ?? "");
   const unfit = c.as ? names.filter((n) => !validAppName(there(n)) || there(n).length > MAX_NEW_APP_NAME_LENGTH || previewLabelLength(there(n), c.to.slug) > HOST_LABEL_MAX) : [];
-  if (unfit.length) return no(`as: with "${c.as}" ${unfit.map(there).join(", ")} ${unfit.length === 1 ? "isn't a name an app can have" : "aren't names an app can have"} (at most ${MAX_NEW_APP_NAME_LENGTH} characters): a shorter ending.`, { apps: names });
+  if (unfit.length) return no(`as: with "${c.as}" ${unfit.map(there).join(", ")} ${unfit.length === 1 ? "isn't a name an app can have" : "aren't names an app can have"} (at most ${MAX_NEW_APP_NAME_LENGTH} characters, and its preview address must fit in a host name): a shorter ending.`, { apps: names });
+  // One's new name is another's own: Stripe's events of the two would be taken for each other's (stripe-move.ts goes by the name)
+  const chained = c.as ? names.filter((n) => names.includes(there(n))) : [];
+  if (chained.length) return no(`as: with "${c.as}" ${chained.join(", ")} would get the name of another app that moves (${chained.map(there).join(", ")}): another ending.`, { apps: names });
   if (!names.length) return no(`No app in ${c.from.slug} uses its Stripe account: move any app with withPayments: true to take the account along.`);
   if (names.length > MAX_TOGETHER) return no(`${names.length} apps use ${c.from.slug}'s Stripe account; at most ${MAX_TOGETHER} move together. Write to support.`);
   const pay = await planPaymentsMove(c.env, { from: c.from, to: c.to, owner: c.state.grant.user_id, apps: names.map((n) => ({ app: n, as: there(n) })), staying: [], linksStaying: [], uses: true });
