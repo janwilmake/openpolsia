@@ -15,10 +15,11 @@ import { MAIL_OUT, postCompanyEmail } from "./company-send";
 import { filesPrefix } from "../files/doc-files";
 import { dropSent, filesOf, keepSent, mailFile, type FilesAt } from "./mail-files";
 import { answerHeaders, readyThreads } from "./mailbox";
-import { markdownText, markdownToHtml } from "./newsletter";
+import { readAttached, type Attached } from "./mail-attach";
 import { CARD_TABLE_SQL } from "../../platform/cards";
 import { sha256Hex } from "../../platform/encode";
-import { shortHash, type MailSender } from "./mail";
+import { MAILBOX_COMPANY, replyFromFor, resolveFrom, shortHash, verifiedMailDomains, type MailSender } from "./mail";
+import { companyBrand } from "../../platform/brand";
 
 type Out = { ok: true; data: { sent: true; id: string; note?: string; already?: true } | { sent: false; planned: string; id: string } } | { error: string; status: number; unsure?: true };
 const no = (error: string, status = 400): Out => ({ error, status });
@@ -56,8 +57,8 @@ const sending = new Set<string>();
  *  new one, or a file of an email we have), formatted? (body is Markdown: it
  *  goes out formatted, and as plain text), sendAt? (ISO: later, until then
  *  cancelMail takes it back; the same id again replaces it) }. due: a planned
- *  one, from the alarm. */
-export async function sendFromMailApp(sender: MailSender & { companyId: string }, at: FilesAt, input: unknown, due = false): Promise<Out> {
+ *  one, from the alarm. card: from the founder's press on a drafted card with this id (planCard). */
+export async function sendFromMailApp(sender: MailSender & { companyId: string }, at: FilesAt, input: unknown, { due = false, card = false } = {}): Promise<Out> {
   const m = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
   const list = (v: unknown): string[] | null => (v === undefined || v === null ? [] : Array.isArray(v) && v.length <= MAIL_OUT.people && v.every((a) => typeof a === "string") ? v : null);
   const id = text(m.id, 64);
@@ -107,8 +108,8 @@ export async function sendFromMailApp(sender: MailSender & { companyId: string }
       await finish(files && "error" in files ? null : files);
       return { ok: true, data: { sent: true, id, already: true } };
     }
-    if ([...sql.exec("SELECT 1 FROM card WHERE id = ?", id)].length) return no("This reply waits in Approvals: send or reject it there.", 409);
-    if (answers && [...sql.exec(`SELECT 1 FROM card WHERE status = 'sending' AND ${REPLY_TO}`, answers)].length) return no("A drafted reply to this email is being sent from Approvals.", 409);
+    if (!card && !due && [...sql.exec("SELECT 1 FROM card WHERE id = ? AND status IN ('pending', 'sending')", id)].length) return no("This reply waits in Approvals: send or reject it there.", 409);
+    if (answers && [...sql.exec(`SELECT 1 FROM card WHERE status = 'sending' AND id IS NOT ? AND ${REPLY_TO}`, id, answers)].length) return no("A drafted reply to this email is being sent from Approvals.", 409);
     const files = await newFiles(at, given);
     if ("error" in files) return files;
     const from = typeof m.from === "string" ? m.from.slice(0, 254) : "";
@@ -119,7 +120,7 @@ export async function sendFromMailApp(sender: MailSender & { companyId: string }
     const earlier = tried();
     if (earlier && earlier.made !== made) return no("It isn't clear whether this email went out, so it can't change now. Send it again as it was, or check with the person first.", 409);
     if (earlier && Date.now() - earlier.at > AGAIN_MS) return no("This was tried too long ago to try again safely. Check with the person whether it arrived.", 409);
-    const mail = { to, cc, bcc, subject, body: m.formatted === true ? markdownText(body) : body, ...(m.formatted === true ? { html: formatted(body) } : {}), ...(from ? { from } : {}), files };
+    const mail = { to, cc, bcc, subject, body, ...(m.formatted === true ? { formatted: true } : {}), ...(from ? { from } : {}), files };
     const opts = { emailId: id, ...(answers ? { inReplyToEmailId: answers } : {}) };
     if (sendAt) {
       if (!(sendAt.getTime() > Date.now() && sendAt.getTime() < Date.now() + PLAN.toMs)) return no("An email can be planned from now to a year ahead.");
@@ -156,9 +157,6 @@ export async function sendFromMailApp(sender: MailSender & { companyId: string }
   }
 }
 
-/** An email's Markdown as a plain page: no look of ours, it is a person's letter */
-const formatted = (md: string): string => `<!doctype html><html><body style="font:15px/1.5 -apple-system,Segoe UI,Helvetica,Arial,sans-serif">${markdownToHtml(md)}</body></html>`;
-
 /** (a row holds 2 MB, counted in bytes) */
 const PLAN_CHARS = 100_000;
 type Plan = { id: string; due: number; at: number | null; made: string; mail: string; error: string | null };
@@ -184,7 +182,7 @@ export async function sendPlanned(sender: MailSender & { companyId: string }, at
     const out =
       late > PLAN.lateMs && !tryAt(sql, p.id)
         ? no("It could only go out long after its time, so it didn't.")
-        : await (async () => sendFromMailApp(sender, at, JSON.parse(p.mail), true))().catch((e): Out => (console.error("a planned email failed:", String(e).slice(0, 200)), no("Something went wrong.", 503)));
+        : await (async () => sendFromMailApp(sender, at, JSON.parse(p.mail), { due: true }))().catch((e): Out => (console.error("a planned email failed:", String(e).slice(0, 200)), no("Something went wrong.", 503)));
     if ("ok" in out) continue;
     const tried = tryAt(sql, p.id);
     const again = next < (tried ? tried + AGAIN_MS : p.due + PLAN.tryMs);
@@ -194,6 +192,27 @@ export async function sendPlanned(sender: MailSender & { companyId: string }, at
   return over;
 }
 const tryAt = (sql: any, id: string) => Number(([...sql.exec("SELECT at FROM email_try WHERE id = ?", id)][0] as { at: number } | undefined)?.at) || 0;
+
+/** A drafted card with a time (cards.ts decideCard, after the founder's press):
+ *  planned like the app's own, under the card's id */
+export async function planCard(sender: MailSender, id: string, p: { to: string; subject: string; body: string; sendAt: string; cc?: string[]; bcc?: string[]; attachments?: Attached[]; formatted?: boolean; inReplyToEmailId?: unknown }): Promise<{ planned: string } | { error: string }> {
+  const { files: at, companyId } = sender;
+  if (!at || !companyId || sender.companySlug !== MAILBOX_COMPANY) return { error: "Not sent: this company can't send email later yet." };
+  const files = await readAttached(at, p.attachments ?? []);
+  if ("error" in files) return files;
+  const from = await answersFrom(sender, p.inReplyToEmailId);
+  const out = await sendFromMailApp({ ...sender, companyId }, at, { id, to: [p.to], cc: p.cc, bcc: p.bcc, subject: p.subject, body: p.body, formatted: p.formatted, sendAt: p.sendAt, files, ...(from ? { from } : {}), ...(p.inReplyToEmailId ? { answers: String(p.inReplyToEmailId) } : {}) }, { card: true });
+  if ("error" in out) return { error: /^Not sent/.test(out.error) ? out.error : `Not sent: ${out.error}` };
+  return { planned: p.sendAt };
+}
+
+/** What became of a card that was planned */
+export function plannedState(sql: any, id: string): "sent" | "planned" | "failed" | "cancelled" {
+  sql.exec(PLAN_SQL);
+  if ([...sql.exec("SELECT 1 FROM email WHERE id = ? AND origin = 'sent'", id)].length) return "sent";
+  const plan = planOf(sql, id);
+  return !plan ? "cancelled" : plan.at === null ? "failed" : "planned";
+}
 
 /** The emails that wait for their time, and those that didn't go out then
  *  (failed: why, retry: when it is tried again, or null; unsure: it may have
@@ -229,6 +248,17 @@ export async function cancelMail(at: FilesAt, id: string): Promise<{ ok: true; d
     sending.delete(key);
   }
   return { ok: true, data: { cancelled: true } };
+}
+
+/** The address an answer to this email goes out from, as approving its card
+ *  decides (cards.ts decideCard); a new email: the company's default */
+export async function answersFrom(s: Pick<MailSender, "sql" | "db" | "companyId" | "companySlug">, inReplyToEmailId: unknown): Promise<string | undefined> {
+  const original = inReplyToEmailId ? ([...s.sql.exec("SELECT to_addr FROM email WHERE id = ?", String(inReplyToEmailId))][0] as { to_addr?: string } | undefined) : undefined;
+  const rows = await verifiedMailDomains(s.db, s.companyId);
+  const brand = await companyBrand(s.db, s.companyId);
+  const asked = resolveFrom(s.companySlug, rows, replyFromFor(original?.to_addr), brand);
+  const from = "error" in asked ? resolveFrom(s.companySlug, rows, undefined, brand) : asked;
+  return "address" in from ? from.address : undefined;
 }
 
 /** A card that drafts a reply to this email */

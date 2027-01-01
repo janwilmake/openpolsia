@@ -6,7 +6,8 @@ import { z } from "zod/v4";
 import { resolveFrom, sendCompanyEmail, shortHash, singleAddress, verifiedMailDomains } from "../../capabilities/email/mail";
 import { companyBrand } from "../../platform/brand";
 import { LIST_FOLDERS, SORT_AS, searchMail, sortMail } from "../../capabilities/email/mail-ai";
-import { draftFrom, draftMail } from "../../capabilities/email/mail-draft";
+import { draftMail } from "../../capabilities/email/mail-draft";
+import { answersFrom } from "../../capabilities/email/mailbox-send";
 
 /** sendMail: the same email to the same address this soon is a retry */
 const DUPLICATE_MS = 10 * 60_000;
@@ -282,7 +283,7 @@ export function mailTools(ctx: ToolContext) {
         const out = draftReply(sql, site(), { emailId, body, subject, to, note });
         if (!("card" in out)) return out;
         ctx.onDataChange?.("card");
-        const from = await draftFrom(ctx, emailId);
+        const from = await answersFrom(ctx, emailId);
         return { ...out, ...(from ? { from } : {}) };
       }
     }),
@@ -291,15 +292,18 @@ export function mailTools(ctx: ToolContext) {
     draftMail: tool({
       description:
         "Draft an email, new or a reply, that the founder reads and sends themselves: a card with a Send button in the chat, where they can change the text; it also waits in listApprovals. Nothing is sent by this call. Use it for every email the founder should see first. " +
-        "A reply: emailId and body, not for a copy (listMail copy). A new email: to, subject and body, only to people sendMail may write to without contactedVia. Change a draft, or show it again as it is now: its id, with only what changes.",
+        "A reply: emailId and body, not for a copy (listMail copy). A new email: to, subject and body, only to people sendMail may write to without contactedVia. A forward: forward and to; its text and files are added. Change a draft, or show it again as it is now: its id, with only what changes.",
       inputSchema: z.object({
         emailId: z.string().optional().describe("A reply: the email you answer"),
         to: z.string().optional().describe("A new email: the recipient. A reply: default the sender; or their Reply-To address"),
-        subject: z.string().max(200).optional().describe("A reply's default: Re: <their subject>"),
-        body: z.string().max(10_000).optional().describe("The whole email, plain text; a clear placeholder for what the site and documents don't answer"),
+        subject: z.string().max(200).optional().describe("Default of a reply or forward: theirs, with Re: or Fwd:"),
+        body: z.string().max(10_000).optional().describe("The whole email, plain text (a new forward: only what comes above it); a clear placeholder for what the site and documents don't answer"),
         cc: z.array(z.string()).max(20).optional().describe("Also to, seen by all; [] takes them off"),
         bcc: z.array(z.string()).max(20).optional().describe("Also to, unseen by the others; [] takes them off"),
-        attachments: z.array(z.string()).max(20).optional().describe("Paths of company files (at most 10 MB together); the whole list, [] for none"),
+        attachments: z.array(z.string()).max(20).optional().describe("Paths of company files (at most 10 MB together); the whole list, [] for none. A forward's default: the files it came with"),
+        forward: z.string().optional().describe("The id of an email to send on to someone else (to)"),
+        formatted: z.boolean().optional().describe("body is Markdown: headings, **bold**, *italic*, lists and links go out formatted. Not with forward"),
+        sendAt: z.string().optional().describe("Send later: after the founder's press it waits until this time, e.g. 2027-03-01T09:00:00+01:00; \"\" for at once. Not for every company yet"),
         note: z.string().max(300).optional().describe("One line for the founder, e.g. 'needs your price'"),
         id: z.string().optional().describe("An earlier draft's id: to change it or show it again")
       }),

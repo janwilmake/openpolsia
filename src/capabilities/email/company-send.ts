@@ -23,6 +23,7 @@ import { answerHeaders, threadMail } from "./mailbox";
 import { fileName, keepSent } from "./mail-files";
 import { readAttached } from "./mail-attach";
 import { keepHtml } from "./mail-html";
+import { markdownText, markdownToHtml } from "./newsletter";
 import {
   DAILY_EMAIL_LIMIT,
   MAILBOX_COMPANY,
@@ -75,6 +76,9 @@ function peopleOf(mail: CompanyMail): { to: string[]; cc: string[]; bcc: string[
 
 /** op_many: how many are in `to`, and who is first (app-mail.ts bouncedOf) */
 export const manyTag = async (to: string[]): Promise<string> => `${to.length}-${await shortHash(to[0].toLowerCase())}`;
+
+/** An email's Markdown as a plain page: no look of ours, it is a person's letter */
+const formatted = (md: string): string => `<!doctype html><html><body style="font:15px/1.5 -apple-system,Segoe UI,Helvetica,Arial,sans-serif">${markdownToHtml(md)}</body></html>`;
 
 function base64(data: Uint8Array): string {
   let s = "";
@@ -157,7 +161,7 @@ export async function postCompanyEmail(from: MailSender, mail: CompanyMail, opts
     }
     taken.push(() => releaseDailyCount(sql, "mail"));
   }
-  let body = mail.body;
+  let body = mail.formatted ? markdownText(mail.body) : mail.body;
   let headers = opts.headers;
   // Every company email carries its company, so a complaint about it is
   // known (outreach.ts: the pair is blocked)
@@ -169,12 +173,12 @@ export async function postCompanyEmail(from: MailSender, mail: CompanyMail, opts
       ]
     : undefined;
   if (optOut) {
-    const extras = await optOutExtras(from, to, mail.body);
+    const extras = await optOutExtras(from, to, body);
     body = extras.body;
     headers = { ...(headers || {}), ...extras.headers };
   }
   // (with the line to stop: as text only)
-  const html = optOut ? undefined : mail.html;
+  const html = mail.formatted && !optOut ? formatted(mail.body) : undefined;
   const mailbox = from.companySlug === MAILBOX_COMPANY;
   if (mailbox && opts.inReplyToEmailId && !opts.headers) {
     try {
@@ -184,7 +188,7 @@ export async function postCompanyEmail(from: MailSender, mail: CompanyMail, opts
     }
   }
   const kind = elsewhere ? "first_contact" : "reply";
-  const note = optOut ? { note: `OpenPolsia added a link to stop email from the company${mail.html ? ", so it went out as plain text" : ""}.` } : {};
+  const note = optOut ? { note: `OpenPolsia added a link to stop email from the company${mail.formatted ? ", so it went out as plain text" : ""}.` } : {};
   // Replies also to the sender's own mailbox (setReplyCopy)
   const replyTo: string | string[] | null = identity.replyTo && replyCopyOn(sql, fromAddr) ? [identity.replyTo, fromAddr] : identity.replyTo;
   const store = async (resendId?: string) => {

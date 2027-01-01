@@ -16,17 +16,19 @@
 // A client without views has no code: there an email still goes out with
 // decideApproval on the founder's word in the chat, as at /mcp.
 import { pageOf, siteOf, type ToolContext } from "../../mcp/tools/context";
-import { createCard, draftReply, editCard, formatCard, wrapUntrusted, type Card } from "../../platform/cards";
-import { companyBrand } from "../../platform/brand";
+import { createCard, draftReply, editCard, formatCard, isTrustedEmail, wrapUntrusted, type Card } from "../../platform/cards";
 import { b64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
 import { hmac } from "../../platform/hmac";
-import { replyFromFor, resolveFrom, singleAddress, verifiedMailDomains } from "./mail";
+import { MAILBOX_COMPANY, addressIn, singleAddress } from "./mail";
 import { recipientGate } from "./outreach";
 import { attach, type Attached } from "./mail-attach";
 import { MAIL_OUT } from "./company-send";
+import { filesOf, mailFile } from "./mail-files";
+import { answersFrom, plannedState } from "./mailbox-send";
+import { markdownToHtml } from "./newsletter";
 
 // A new URI per change hosts must see (mcp-apps.ts RETIRED_URIS)
-export const DRAFT_URI = "ui://openpolsia/draft-2.html";
+export const DRAFT_URI = "ui://openpolsia/draft-3.html";
 export const draftViewMeta = () => ({ ui: { resourceUri: DRAFT_URI, visibility: ["model", "app"] }, "ui/resourceUri": DRAFT_URI });
 /** The result's _meta key with the draft as it is stored, and its send code: for the view only */
 export const DRAFT_META = "com.openpolsia/draft";
@@ -71,16 +73,6 @@ export async function checkSendCode(secret: string | undefined, f: CodeFor, code
   return Number(at) > Date.now() ? "ok" : "expired";
 }
 
-/** The address an answer to this email goes out from, as approving it decides (cards.ts decideCard) */
-export async function draftFrom(ctx: ToolContext, inReplyToEmailId: unknown): Promise<string | undefined> {
-  const original = inReplyToEmailId ? ([...ctx.sql.exec("SELECT to_addr FROM email WHERE id = ?", String(inReplyToEmailId))][0] as { to_addr?: string } | undefined) : undefined;
-  const rows = await verifiedMailDomains(ctx.db, ctx.companyId);
-  const brand = await companyBrand(ctx.db, ctx.companyId);
-  const asked = resolveFrom(ctx.companySlug, rows, replyFromFor(original?.to_addr), brand);
-  const from = "error" in asked ? resolveFrom(ctx.companySlug, rows, undefined, brand) : asked;
-  return "address" in from ? from.address : undefined;
-}
-
 export interface DraftInput {
   id?: string;
   emailId?: string;
@@ -91,6 +83,9 @@ export interface DraftInput {
   cc?: string[];
   bcc?: string[];
   attachments?: string[];
+  forward?: string;
+  formatted?: boolean;
+  sendAt?: string;
 }
 
 /** What a draft can have next to one person and a text (the card's payload) */
@@ -98,21 +93,33 @@ interface More {
   cc?: string[];
   bcc?: string[];
   attachments?: Attached[];
+  /** body is the small Markdown (newsletter.ts) */
+  formatted?: boolean;
+  /** ISO: when it goes out after the press */
+  sendAt?: string;
+  /** The email it forwards */
+  forwardOf?: string;
 }
 export const hasMore = (payload: unknown): boolean => {
   const p = (payload ?? {}) as More;
   return !!(p.cc?.length || p.bcc?.length || p.attachments?.length);
 };
+/** Whether it may go only with proof that the founder saw it on its card:
+ *  a time and a layout are only there, whoever it answers */
+export const needsCard = (origin: string | null | undefined, payload: unknown): boolean => {
+  const p = (payload ?? {}) as More;
+  return !!p.sendAt || !!p.formatted || (fromOutside(origin) && hasMore(payload));
+};
 /** A file's name for a model: what a stranger called it stays out (it is in the view) */
 export const fileForAI = (f: Attached): string => (f.path.startsWith("mail/") ? f.path : f.name);
 
-export const MORE_UNSEEN = "Not sent: this reply has cc, bcc or files, so the founder sends it from its card, in an app that shows cards (draftMail made it there).";
+export const MORE_UNSEEN = "Not sent: this email has cc, bcc, files, a layout or a time, so the founder sends it from its card, in an app that shows cards (draftMail made it there).";
 /** A draft made from what someone outside wrote or said: cc, bcc and files on it only as the founder saw them */
 export const fromOutside = (origin: string | null | undefined): boolean => origin === "customer_email" || origin === "meeting";
 
 /** The approvals view's files, by card id: their version, size and page (mcp-apps.ts) */
 export const FILES_META = "com.openpolsia/files";
-export const MORE_NEEDS_CARD = "A reply with cc, bcc or attachments is sent only from its card, where the founder sees them, and this app shows no cards. Draft it without them, or the founder uses an app that shows cards.";
+export const MORE_NEEDS_CARD = "A formatted or later email, and a reply or forward with cc, bcc or attachments, is sent only from its card, where the founder sees it all, and this app shows no cards. Draft it without them, or the founder uses an app that shows cards.";
 
 const cardOf = (sql: any, id: string): Card | null => {
   const row = [...sql.exec("SELECT * FROM card WHERE id = ? AND kind = 'email_reply'", id)][0];
@@ -160,14 +167,66 @@ async function moreOf(ctx: ToolContext, a: DraftInput, to: string, was: More & {
     if ("error" in files) return files;
     more.attachments = files;
   }
+  if (a.formatted !== undefined) more.formatted = a.formatted;
+  if (a.sendAt !== undefined) {
+    const at = a.sendAt.trim();
+    if (at && ctx.companySlug !== MAILBOX_COMPANY) return { error: "This company can't send email later yet: draft it without sendAt." };
+    const t = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}.*(Z|[+-]\d{2}:?\d{2})$/.test(at) ? Date.parse(at) : NaN;
+    if (at && !(t > Date.now() && t < Date.now() + 365 * 86_400_000)) return { error: "sendAt is a time from now to a year ahead, with its zone, e.g. 2027-03-01T09:00:00+01:00." };
+    more.sendAt = at ? new Date(t).toISOString() : "";
+  }
+  if ((more.formatted ?? was.formatted) && (a.forward ?? was.forwardOf)) return { error: "A forward goes out as plain text: leave formatted out." };
   return { more };
+}
+
+/** Longest text of a card (cards.ts normalizePayload) */
+const BODY = 10_000;
+const LEFT_OUT = "\n[The rest is left out: it is too long to forward here]";
+
+/** An email as it goes on in another one: what the founder wrote above it, who wrote it, its text */
+function forwarded(mail: Record<string, any>, above: string): string {
+  const head = `${above ? `${above}\n\n` : ""}---------- Forwarded message ----------\nFrom: ${addressIn(mail.from_addr)}\nDate: ${mail.created_at}\nSubject: ${mail.subject}\nTo: ${addressIn(mail.to_addr)}\n\n`;
+  const text = String(mail.body);
+  return (head.length + text.length <= BODY ? head + text : (head + text).slice(0, BODY - LEFT_OUT.length) + LEFT_OUT).replace(/\u0000/g, "");
+}
+
+async function forward(ctx: ToolContext, a: DraftInput, to: string): Promise<{ card: Card; note?: string } | { error: string }> {
+  const { sql } = ctx;
+  const mail = [...sql.exec("SELECT * FROM email WHERE id = ?", a.forward)][0] as Record<string, any> | undefined;
+  if (!mail) return { error: "No email with this id to forward." };
+  if (mail.copy_of) return { error: "This is a copy of someone's own mailbox: they forward it themselves." };
+  if ((a.body ?? "").length > 5000) return { error: "body: at most 5,000 characters above the forwarded email." };
+  // Its files, unless others are named: each in the company's files first
+  const mailbox = ctx.companySlug === MAILBOX_COMPANY;
+  let paths = a.attachments;
+  if (!paths && mailbox && ctx.env) {
+    paths = [];
+    for (const f of filesOf(sql, [String(mail.id)]).get(String(mail.id)) ?? []) {
+      const kept = await mailFile({ env: ctx.env, companyId: ctx.companyId, sql, onSize: (d) => ctx.apps?.noteFilesDelta(d) }, String(mail.id), f.n);
+      if ("error" in kept) return { error: `Not drafted: ${f.path}: ${kept.error} Or forward it without: attachments [].` };
+      paths.push(kept.path);
+    }
+  }
+  const extra = await moreOf(ctx, { ...a, attachments: paths }, to, {}, false);
+  if ("error" in extra) return extra;
+  const ours = mail.origin === "sent" || isTrustedEmail(mail);
+  if (needsCard(ours ? "operator" : "customer_email", extra.more) && !showsCard(ctx)) return { error: MORE_NEEDS_CARD };
+  const subject = a.subject ?? (/^(fwd?|fw):/i.test(mail.subject) ? String(mail.subject) : `Fwd: ${mail.subject}`).slice(0, 200);
+  const made = createCard(sql, siteOf(ctx), { kind: "email_reply", title: `Email to ${to}`, body: a.note ?? "", payload: { to, subject, body: forwarded(mail, (a.body ?? "").trim()) } });
+  if ("error" in made) return made;
+  // Its words are an outsider's: whoever shows the card to an AI marks them, as of an answer to one
+  if (!ours) sql.exec("UPDATE card SET origin = 'customer_email' WHERE id = ?", made.card.id);
+  const out = editCard(sql, siteOf(ctx), made.card.id, { payload: { ...extra.more, forwardOf: String(mail.id) } });
+  if ("error" in out) return out;
+  return { ...out, ...(mailbox || a.attachments ? {} : { note: "Files that came with it aren't included: this company's email keeps none yet." }) };
 }
 const showsCard = (ctx: ToolContext) => sendsInView({ panel: ctx.mcp?.panel, editions: ctx.mcp?.editions });
 
-async function made(ctx: ToolContext, a: DraftInput): Promise<{ card: Card } | { error: string }> {
+async function made(ctx: ToolContext, a: DraftInput): Promise<{ card: Card; note?: string } | { error: string }> {
   const sql = ctx.sql;
   // In the same step as the card is made: it never waits without them
-  const withMore = (out: { card: Card } | { error: string }, more: More) => ("error" in out || !hasMore(more) ? out : editCard(sql, siteOf(ctx), out.card.id, { payload: { ...more } }));
+  const withMore = (out: { card: Card } | { error: string }, more: More) => ("error" in out || !(hasMore(more) || more.formatted || more.sendAt) ? out : editCard(sql, siteOf(ctx), out.card.id, { payload: { ...more } }));
+  if (a.emailId && a.forward) return { error: "emailId answers an email, forward sends it on: give one of them." };
   if (a.emailId) {
     const open = [...sql.exec("SELECT id FROM card WHERE kind = 'email_reply' AND status IN ('pending', 'sending') AND json_valid(payload) AND json_extract(payload, '$.inReplyToEmailId') = ? LIMIT 1", a.emailId)][0] as { id: string } | undefined;
     if (open) return { error: `A reply to this email already waits for the founder: change it with draftMail id ${open.id}.` };
@@ -178,25 +237,27 @@ async function made(ctx: ToolContext, a: DraftInput): Promise<{ card: Card } | {
     if (mail && a.to && !may.includes(singleAddress(a.to))) return { error: `A reply goes to who wrote it (${may.join(" or ")}). For someone else, draft a new email without emailId.` };
     const extra = await moreOf(ctx, a, singleAddress(a.to ?? "") || may[0] || "", { inReplyToEmailId: a.emailId }, false);
     if ("error" in extra) return extra;
-    if (hasMore(extra.more) && !showsCard(ctx)) return { error: MORE_NEEDS_CARD };
+    if ((hasMore(extra.more) || needsCard("customer_email", extra.more)) && !showsCard(ctx)) return { error: MORE_NEEDS_CARD };
     return withMore(draftReply(sql, siteOf(ctx), { emailId: a.emailId, body: a.body, subject: a.subject, to: a.to, note: a.note }), extra.more);
   }
   const to = singleAddress(a.to ?? "");
-  if (!to || !a.subject || !a.body) return { error: "A new email needs to (one address), subject and body; an answer needs emailId and body; a change needs the draft's id." };
+  if (!to || (!a.forward && (!a.subject || !a.body))) return { error: "A new email needs to (one address), subject and body; an answer needs emailId and body; a forward needs forward and to; a change needs the draft's id." };
   const no = await mayWriteTo(ctx, to);
   if (no) return no;
+  if (a.forward) return forward(ctx, a, to);
   const extra = await moreOf(ctx, a, to, {}, false);
   if ("error" in extra) return extra;
+  if (needsCard("operator", extra.more) && !showsCard(ctx)) return { error: MORE_NEEDS_CARD };
   return withMore(createCard(sql, siteOf(ctx), { kind: "email_reply", title: `Email to ${to}`, body: a.note ?? "", payload: { to, subject: a.subject, body: a.body } }), extra.more);
 }
 
-const asksMore = (a: DraftInput) => a.cc !== undefined || a.bcc !== undefined || a.attachments !== undefined;
+const asksMore = (a: DraftInput) => a.cc !== undefined || a.bcc !== undefined || a.attachments !== undefined || a.formatted !== undefined || a.sendAt !== undefined;
 
 async function changed(ctx: ToolContext, id: string, a: DraftInput): Promise<{ card: Card } | { error: string }> {
   const sql = ctx.sql;
   const was = cardOf(sql, id);
   if (!was) return { error: "No draft with this id." };
-  if (a.emailId) return { error: "emailId is for a new draft: a draft keeps the email it answers." };
+  if (a.emailId || a.forward) return { error: "emailId and forward are for a new draft: a draft keeps the email it answers or forwards." };
   if (a.to === undefined && a.subject === undefined && a.body === undefined && a.note === undefined && !asksMore(a)) return { card: was };
   if (was.status !== "pending") return { error: was.status === "done" ? "This email was already sent: it can't be changed any more." : "This draft can't be changed any more." };
   const p = was.payload as { to: string; toOptions?: string[]; inReplyToEmailId?: string } & More;
@@ -209,7 +270,7 @@ async function changed(ctx: ToolContext, id: string, a: DraftInput): Promise<{ c
   }
   const extra = await moreOf(ctx, a, to, p, to !== p.to);
   if ("error" in extra) return extra;
-  if (fromOutside(was.origin) && hasMore(extra.more) && !showsCard(ctx)) return { error: MORE_NEEDS_CARD };
+  if (needsCard(was.origin, extra.more) && !showsCard(ctx)) return { error: MORE_NEEDS_CARD };
   const out = editCard(sql, siteOf(ctx), id, {
     ...(a.note !== undefined ? { body: a.note } : {}),
     payload: { to, ...extra.more, ...(a.subject !== undefined ? { subject: a.subject } : {}), ...(a.body !== undefined ? { body: a.body } : {}) }
@@ -229,8 +290,10 @@ export async function draftMail(ctx: ToolContext, a: DraftInput): Promise<Record
   if (changes) ctx.onDataChange?.("card");
   const { card } = out;
   const p = card.payload as { to: string; subject: string; body: string; inReplyToEmailId?: string } & More;
-  const from = await draftFrom(ctx, p.inReplyToEmailId);
+  const from = await answersFrom(ctx, p.inReplyToEmailId);
   const waits = card.status === "pending";
+  // Planned, its press done: what became of it since
+  const later = card.status === "done" && p.sendAt ? plannedState(ctx.sql, card.id) : null;
   // Who decides cards (tool-roles.ts decideCard)
   const maySend = ctx.mcp?.role !== "member";
   const view = showsCard(ctx);
@@ -239,11 +302,15 @@ export async function draftMail(ctx: ToolContext, a: DraftInput): Promise<Record
   const shown = (what: string, text: string) => (card.origin === "operator" ? text : wrapUntrusted(`${what} of a draft that answers mail from outside`, text));
   return {
     id: card.id,
-    status: waits ? "draft" : card.status === "done" ? "sent" : card.status === "rejected" ? "discarded" : card.status,
+    status: waits ? "draft" : later ? later : card.status === "done" ? "sent" : card.status === "rejected" ? "discarded" : card.status,
     to: p.to,
     ...(p.cc ? { cc: p.cc } : {}),
     ...(p.bcc ? { bcc: p.bcc } : {}),
     ...(p.attachments ? { attachments: p.attachments.map((f) => f.path) } : {}),
+    ...(p.formatted ? { formatted: true } : {}),
+    ...(p.sendAt ? { sendAt: p.sendAt } : {}),
+    ...(p.forwardOf ? { forwards: p.forwardOf } : {}),
+    ...("note" in out && out.note ? { note: out.note } : {}),
     ...(from ? { from } : {}),
     subject: shown("subject", p.subject),
     // (The founder may have changed it in the card)
@@ -273,6 +340,11 @@ export async function draftMail(ctx: ToolContext, a: DraftInput): Promise<Record
               subject: p.subject,
               body: p.body,
               note: card.body || "",
+              // Of the small Markdown, its text escaped (newsletter.ts): what goes out formatted
+              html: p.formatted ? markdownToHtml(p.body) : null,
+              sendAt: p.sendAt ?? null,
+              later,
+              forward: !!p.forwardOf,
               reply: !!p.inReplyToEmailId,
               error: waits && card.result ? String(card.result).slice(0, 300) : null,
               code

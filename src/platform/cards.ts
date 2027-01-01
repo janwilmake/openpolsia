@@ -4,6 +4,7 @@
 // rejects it on the dashboard, in chat or by email.
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { late } from "../late";
 import { sendCompanyEmail, singleAddress, addressIn, shortHash, replyFromFor, type MailSender } from "../capabilities/email/mail";
 import type { Attached } from "../capabilities/email/mail-attach";
 import { SITES_DOMAIN, SITES_DOMAINS, companyAddress, siteHostOf } from "./hosts";
@@ -450,7 +451,9 @@ function normalizePayload(
         ...(inReplyToEmailId ? { inReplyToEmailId } : {}),
         ...(toOptions.length > 1 ? { toOptions } : {}),
         // Only on a stored card: draftMail sets them (mail-draft.ts), after its checks; proposeCard can't
-        ...(keepPosted ? Object.fromEntries(["cc", "bcc", "attachments"].filter((k) => Array.isArray(p[k]) && (p[k] as unknown[]).length).map((k) => [k, p[k]])) : {})
+        ...(keepPosted ? Object.fromEntries(["cc", "bcc", "attachments"].filter((k) => Array.isArray(p[k]) && (p[k] as unknown[]).length).map((k) => [k, p[k]])) : {}),
+        ...(keepPosted && p.formatted === true ? { formatted: true } : {}),
+        ...(keepPosted ? Object.fromEntries(["sendAt", "forwardOf"].filter((k) => typeof p[k] === "string" && p[k]).map((k) => [k, p[k]])) : {})
       }
     };
   }
@@ -987,8 +990,15 @@ export async function decideCard(
 
   if (row.kind === "email_reply" && action === "approve") {
     if (!move("pending", "sending", null)) return raced();
-    const p = next.payload as { to: string; subject: string; body: string; inReplyToEmailId?: unknown; cc?: string[]; bcc?: string[]; attachments?: Attached[] };
-    const more = { ...(p.cc ? { cc: p.cc } : {}), ...(p.bcc ? { bcc: p.bcc } : {}), ...(p.attachments ? { attached: p.attachments } : {}) };
+    const p = next.payload as { to: string; subject: string; body: string; inReplyToEmailId?: unknown; cc?: string[]; bcc?: string[]; attachments?: Attached[]; formatted?: boolean; sendAt?: string };
+    const more = { ...(p.cc ? { cc: p.cc } : {}), ...(p.bcc ? { bcc: p.bcc } : {}), ...(p.attachments ? { attached: p.attachments } : {}), ...(p.formatted ? { formatted: true } : {}) };
+    if (p.sendAt) {
+      // Later (draftMail sendAt): it waits with the mail app's planned emails
+      const plan = await late().then((l) => l.planCard(sender, id, { ...p, sendAt: p.sendAt! })).catch((e) => (console.error("card not planned", String(e).slice(0, 200)), { error: "Not sent: something went wrong. Try again in a minute." }));
+      if ("error" in plan) move("sending", "pending", plan.error.slice(0, 1000));
+      else move("sending", "done", `Planned for ${plan.planned}`);
+      return "error" in plan ? { error: plan.error, card: card() } : { card: card() };
+    }
     let sent;
     try {
       // Same card and same text: Resend sends it once, even when it is approved

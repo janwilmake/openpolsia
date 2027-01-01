@@ -514,8 +514,8 @@ export interface CompanyMail {
   files?: { name: string; data: Uint8Array }[];
   /** A card's files, read when it goes (mail-attach.ts) */
   attached?: Attached[];
-  /** Its formatted version, made by us (mailbox-send.ts) */
-  html?: string;
+  /** body is the small Markdown (newsletter.ts): out formatted, and as plain text */
+  formatted?: boolean;
 }
 export interface CompanyMailOptions {
   /** Only whether it may go to these people, from this address; nothing goes out */

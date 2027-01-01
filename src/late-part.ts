@@ -66,6 +66,7 @@ export { sentMessageId, storeInbound } from "./capabilities/email/mailbox";
 export { keepFiles } from "./capabilities/email/mail-files";
 // One email from the company (mail.ts sendCompanyEmail)
 export { postCompanyEmail } from "./capabilities/email/company-send";
+export { planCard } from "./capabilities/email/mailbox-send";
 // The owner's answer to a forward, sent from the company's object (company-do.ts ownerReply)
 export { ownerReplyInDo } from "./capabilities/email/owner-reply";
 // Our own emails and their look (mail.ts platformEmailOutcome)

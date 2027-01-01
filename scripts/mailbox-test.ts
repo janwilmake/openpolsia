@@ -9,12 +9,12 @@ import { MAIL_RECORD_SQL } from "../src/capabilities/email/mail-record";
 import { answerHeaders, readyThreads, refsOf, sentMessageId, storeInbound, threadMail, type MailMore } from "../src/capabilities/email/mailbox";
 import { MAIL_FILES, fileName, filesOf, keepFiles, mailFile, mailFilePath, noteFiles, receivedFiles } from "../src/capabilities/email/mail-files";
 import { HTML_CHARS, mailHtml, withHtml } from "../src/capabilities/email/mail-html";
-import { cancelMail, plannedMail, sendFromMailApp, sendPlanned } from "../src/capabilities/email/mailbox-send";
+import { cancelMail, plannedMail, plannedState, sendFromMailApp, sendPlanned } from "../src/capabilities/email/mailbox-send";
 import { mailChanges, mailThread, mailThreads, markSeen, moveMail } from "../src/capabilities/email/mail-folders";
 import { MAIL_OUT } from "../src/capabilities/email/company-send";
 import { fileObjects } from "./file-index-fakes";
 import { searchMail, sortMail } from "../src/capabilities/email/mail-ai";
-import { CARD_TABLE_SQL } from "../src/platform/cards";
+import { CARD_TABLE_SQL, decideCard } from "../src/platform/cards";
 import { attach, readAttached } from "../src/capabilities/email/mail-attach";
 import { nextMailAt } from "../src/platform/cards";
 import { markdownText, markdownToHtml } from "../src/capabilities/email/newsletter";
@@ -405,6 +405,28 @@ await test("the mail app's Send: to, cc and bcc in one email with its files, kep
     assert.deepEqual([calls.at(-1)!.body.cc, calls.at(-1)!.body.attachments.length, plannedMail(c.sql, 200).length, nextMailAt(c.sql), c.get("SELECT needs_reply AS n FROM email WHERE id = ?", a2).n, filesOf(c.sql, ["p1"]).get("p1")?.length], [["bob@y.example"], 1, 0, null, 0, 1]);
 
     {
+    // A drafted card with a time: planned under its own id, taken back as any other, and sent at its time although its card is there
+    const press = async (id: string, more = {}) => {
+      c.sql.exec("INSERT OR REPLACE INTO card (id, kind, title, payload, status, origin, created_at) VALUES (?, 'email_reply', 'T', ?, 'pending', 'operator', ?)", id, JSON.stringify({ to: "ann@x.example", subject: "Later", body: "**Hi**", formatted: true, sendAt, ...more }), new Date().toISOString());
+      return (await decideCard({ ...sender, companySlug: MAILBOX_COMPANY, companyId: "c1", files: { ...at, later: () => {} } } as any, id, "approve")) as any;
+    };
+    answer = () => Response.json({ id: `re${calls.length}` });
+    const asked2 = calls.length;
+    const cardIs = (id: string) => c.get("SELECT status, result FROM card WHERE id = ?", id);
+    assert.equal((await press("k1")).error, undefined);
+    assert.deepEqual([{ ...cardIs("k1") }, plannedState(c.sql, "k1"), calls.length], [{ status: "done", result: `Planned for ${sendAt}` }, "planned", asked2]);
+    assert.ok(((await cancelMail(at, "k1")) as any).ok);
+    assert.equal(plannedState(c.sql, "k1"), "cancelled");
+    assert.equal((await press("k2")).error, undefined);
+    c.sql.exec("UPDATE email_plan SET at = 1 WHERE id = 'k2'");
+    await sendPlanned(sender, at);
+    assert.deepEqual([calls.length, calls.at(-1)!.body.text, /<strong>Hi<\/strong>/.test(calls.at(-1)!.body.html), plannedState(c.sql, "k2")], [asked2 + 1, "Hi", true, "sent"]);
+    assert.match((await press("k3", { sendAt: "2020-01-01T00:00:00.000Z" })).error, /^Not sent: An email can be planned from now/);
+    assert.equal(cardIs("k3").status, "pending");
+    assert.match((await send({ id: "k3" })).error, /waits in Approvals/);
+    assert.match((await press("k4", { to: "never@wrote.example" })).error, /^Not sent/);
+    c.sql.exec("DELETE FROM card WHERE id LIKE 'k%'");
+
     // Changed: the new one in its place, with a file it has. Sent now: no plan any more, and its own files
     assert.equal((await send({ id: "p3", sendAt, files: [{ name: "x.txt", data }, { name: "y.txt", data }] })).data.sent, false);
     const after = new Date(Date.parse(sendAt) + HOUR).toISOString();

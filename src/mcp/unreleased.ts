@@ -234,7 +234,7 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
   ],
   // draftMail in place of draftReply (/mcp keeps that one: LATEST_UNLISTED), its card in the chat
   "answer-email/SKILL.md": [
-    ["- `draftMail` drafts an email the founder sends: a reply, or a new one. It is a card in `listApprovals` too. To change a draft, call it again with its id. A reply goes out from", "- `draftReply` makes an email_reply card. It goes out from"],
+    ["- `draftMail` drafts an email the founder sends: a reply, a new one, or one you forward (forward). With sendAt it goes out later: after the founder's press it is planned, not sent (its status says which; they take it back in the mail app). It is a card in `listApprovals` too. To change a draft, call it again with its id. A reply goes out from", "- `draftReply` makes an email_reply card. It goes out from"],
     ["Each draft shows as a card in the chat: the founder can change it there and sends it with its Send button. You can't send it for them, so don't try `decideApproval` approve where the card shows. In a client without cards, give who it goes to, the subject and the text: on the founder's clear word for that draft, `decideApproval` (approve, with their edits as text, or reject).", "Then `listApprovals`: the founder approves (sends), edits or rejects each draft there. Without apps it lists them as text: on the founder's clear word for a card, `decideApproval` (approve, with their edits as text, or reject)."],
     ["`draftMail`", "`draftReply`"],
     // ... and sortMail in place of markNoReply; the search and the folders
