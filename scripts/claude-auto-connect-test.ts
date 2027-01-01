@@ -2268,8 +2268,8 @@ await test("who joined through Claude is told once by email: whose address, from
     assert.equal(await tellJoined(e), 1);
     assert.equal(mails.length, 1);
     const m = mails[0];
-    assert.deepEqual([[m.to].flat()[0], m.subject, m.key], ["new@rival-shop.com", "You joined Rival on OpenPolsia", "auto-connect-told:c4:told1"]);
-    for (const part of ["We got your email address from Rival's Claude organisation", "legitimate interest", "You can object to this: reply to this email.", "/privacy#auto-connect", "/terms", "Autoriteit Persoonsgegevens", "Wilmake B.V."]) assert.ok(m.text.includes(part), part);
+    assert.deepEqual([[m.to].flat()[0], m.subject, m.key], ["new@rival-shop.com", "OpenPolsia is in your Claude at Rival", "auto-connect-told:c4:told1"]);
+    for (const part of ["Welcome to OpenPolsia!", "you came in with new@rival-shop.com", "Rival asked us to let its team in. So we got your email address from its Claude organisation", "You can object to this use of your address, or ask me anything: just reply.", "account settings: https://openpolsia.com/account", "https://openpolsia.com/for/teams", "/privacy#auto-connect", "Wilmake B.V."]) assert.ok(m.text.includes(part), part);
     // Again by a second organisation of the same company: told already
     row("tt2", "told1", 1);
     assert.equal(await tellJoined(e), 0);
@@ -2279,7 +2279,7 @@ await test("who joined through Claude is told once by email: whose address, from
     assert.equal(await tellJoined(e), 1);
     const leftMail = (m: any, to: string) => {
       assert.deepEqual([[m.to].flat()[0], m.subject], [to, "Your email address and Rival on OpenPolsia"]);
-      assert.ok(!/you are now a member|leave the team/i.test(m.text), m.text);
+      assert.ok(!/welcome|for\/teams|ask(ing)? Claude/i.test(m.text), m.text);
       for (const part of ["You aren't any more", "We still keep it", "You can object to this: reply to this email.", "/privacy#auto-connect", "Autoriteit Persoonsgegevens"]) assert.ok(m.text.includes(part), part);
     };
     leftMail(mails[1], "short@rival-shop.com");
@@ -2305,7 +2305,7 @@ await test("who joined through Claude is told once by email: whose address, from
     assert.equal(await tellJoined(e), 2);
     assert.deepEqual(counts(), [0, 0, 0]);
     const to = (a: string) => mails.slice(2).find((m) => [m.to].flat()[0] === a);
-    assert.equal(to("earlier@rival-shop.com").subject, "You joined Rival on OpenPolsia");
+    assert.equal(to("earlier@rival-shop.com").subject, "OpenPolsia is in your Claude at Rival");
     leftMail(to("gone@rival-shop.com"), "gone@rival-shop.com");
     assert.equal(await tellJoined(e), 0);
     assert.equal(mails.length, 4);
@@ -2318,14 +2318,17 @@ await test("who joined through Claude is told once by email: whose address, from
   }
   // Every language says all of it; a company's name brings no link or line of its own
   for (const lang of LANG_CODES) for (const left of [false, true]) {
-    const t = joinedEmail("Acme\nhttps://evil.example", brandOf(null), lang, left);
+    const t = joinedEmail("Acme\nhttps://evil.example", "ann@acme.example", brandOf(null), lang, left);
     assert.ok(!/\{\w+\}/.test(t.subject + t.text) && !t.text.includes("https://evil") && !t.subject.includes("\n"), lang);
     // A name is never a link: not one in pieces, not a bare domain, not an address (it still reads the same)
     for (const name of ["hthttps://tps://evil.example", "evil.example", "www.evil.example/pay", "pay@evil.example"]) {
-      const m = joinedEmail(name, brandOf(null), lang, left);
+      const m = joinedEmail(name, "ann@acme.example", brandOf(null), lang, left);
       for (const part of [m.subject, m.text]) assert.ok(!/https?:\/\/(?!openpolsia\.com\/)|evil\.example|www\.evil|pay@evil/.test(part) && part.replaceAll("\u2060", "").includes(name), `${lang}: ${name}`);
     }
-    assert.ok(/#auto-connect/.test(t.text) && /Wilmake B\.V\./.test(t.text) && t.text.includes("Autoriteit Persoonsgegevens"), lang);
+    assert.ok(/#auto-connect/.test(t.text) && /Wilmake B\.V\./.test(t.text) && t.text.includes(left ? "Autoriteit Persoonsgegevens" : "openpolsia.com/account"), lang);
+    // Each link's words are in the text right before it, so the HTML shows the words and no address
+    for (const l of t.look.links!) assert.ok(t.text.includes(`${l.words}: ${l.url}`), `${lang}: ${l.url}`);
+    assert.equal(t.text.includes("ann@acme.example"), !left, lang);
   }
 });
 
