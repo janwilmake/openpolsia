@@ -1110,7 +1110,6 @@ export async function resumeCampaign(env: AdsEnv, row: CampaignRow, now = Date.n
   if (adsKilled(env)) return { ok: false, error: "Ads are switched off platform-wide for now." };
   const pausedOnly = NETWORKS[row.network].pausedOnly?.(env);
   if (pausedOnly) return { ok: false, error: pausedOnly };
-  if (!(await clickedApproval(env.DB, row))) return { ok: false, error: "The founder didn't approve it on its confirm page (an admin's test): it stays paused. Propose a new campaign." };
   if (row.end_date && row.end_date < dayOf(now)) return { ok: false, error: "Its end date passed; stop it and draft a new one." };
   const ok = await eligible(env, row.company_id);
   if (!ok.ok) return ok;
@@ -1120,6 +1119,7 @@ export async function resumeCampaign(env: AdsEnv, row: CampaignRow, now = Date.n
     if (p?.frozen_at || p?.ended_at) return { ok: false, error: "The ads of this company are frozen or its ads service ended: it can't run." };
   }
   if (row.user_id && row.user_id !== ok.company.user_id) return { ok: false, error: "The company changed owner since it was approved: stop it." };
+  if (!(await clickedApproval(env.DB, row))) return { ok: false, error: "The owner didn't approve this version on its confirm page: it stays paused. Propose a new campaign." };
   if (!(await cleared(env.DB, row, now))) return { ok: false, error: `Money added in the last ${ADS.holdDays} days doesn't pay for ads yet (cleared funds); try again then.` };
   if (gross(row, row.spent_micros) >= capLine(row)) return { ok: false, error: "It has used its total cap; stop it." };
   const account = await accountOf(env.DB, row);

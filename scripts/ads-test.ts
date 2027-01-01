@@ -1834,9 +1834,15 @@ await test("an admin's test approval never spends, also with ADS_LIVE on: made p
   assert.equal((await admin({ action: "approve", id: made.id })).status, 200);
   const row = (await getCampaign(e.DB, "c1", made.id))!;
   assert.deepEqual([row.status, row.pause_reason, row.live], ["paused", "waiting", 0]);
-  for (const by of ["founder", "admin"] as const) assert.match(((await resumeCampaign(e, row, Date.now(), by)) as any).error, /didn't approve it on its confirm page/);
+  for (const by of ["founder", "admin"] as const) assert.match(((await resumeCampaign(e, row, Date.now(), by)) as any).error, /didn't approve this version on its confirm page/);
   await adsTick(e);
   assert.equal((await getCampaign(e.DB, "c1", made.id))!.status, "paused");
+  // An older click that never launched (over 24 hours ago: a draft again) doesn't make an admin's test go live either
+  const old = await approved(e);
+  d.db.prepare(`UPDATE ad_approval SET created_at = ?1, emailed_at = ?1 WHERE campaign_id = ?2`).run(new Date(Date.now() - 2 * DAY).toISOString(), old.id);
+  d.db.prepare(`UPDATE ad_campaign SET status = 'draft' WHERE id = ?`).run(old.id);
+  assert.equal((await admin({ action: "approve", id: old.id })).status, 200);
+  assert.equal((await getCampaign(e.DB, "c1", old.id))!.status, "paused");
   const clicked = await approved(e);
   assert.ok((await approveCampaign(e, "c1", clicked.id, clicked.spec_hash) as any).result);
   assert.equal((await getCampaign(e.DB, "c1", clicked.id))!.status, "active");

@@ -134,12 +134,14 @@ export async function approvalFor(db: D1Database, campaignId: string, hash: stri
 
 /** An admin's test approval on our own company (ads-admin.ts): no click on the confirm page, so it never spends */
 export const ADMIN_TEST = JSON.stringify(["admin test on our own company"]);
-/** The owner approved this version of the campaign on its confirm page: only then may it run. */
+/** The newest approval of this version is the owner's own, on its confirm page: only then may it run (an admin's test
+ *  after an older click isn't). */
 export async function clickedApproval(db: D1Database, row: { id: string; spec_hash: string; company_id: string }): Promise<boolean> {
-  return !!(await db
-    .prepare(`SELECT 1 AS x FROM ad_approval a JOIN "company" c ON c.id = a.company_id WHERE a.campaign_id = ? AND a.spec_hash = ? AND a.company_id = ? AND a.user_id = c.user_id AND a.declarations != ? LIMIT 1`)
-    .bind(row.id, row.spec_hash, row.company_id, ADMIN_TEST)
-    .first());
+  const a = await db
+    .prepare(`SELECT a.declarations, a.user_id = c.user_id AS own FROM ad_approval a JOIN "company" c ON c.id = a.company_id WHERE a.campaign_id = ? AND a.spec_hash = ? AND a.company_id = ? ORDER BY a.id DESC LIMIT 1`)
+    .bind(row.id, row.spec_hash, row.company_id)
+    .first<{ declarations: string; own: number }>();
+  return !!a?.own && a.declarations !== ADMIN_TEST;
 }
 
 /** The confirmation email at approval (once per approval record). */
