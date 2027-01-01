@@ -33,7 +33,7 @@ import type { AppEnv } from "./app-serve";
 import type { CompanyApps } from "./apps";
 import type { ToolContext } from "../../mcp/tools/context";
 import { companyDo } from "../../platform/company-region";
-import { answerSocial, deletePhone, pageCursor, readPhone, readSocial } from "./app-company-inbox";
+import { answerSocial, answerText, deletePhone, pageCursor, readPhone, readSocial } from "./app-company-inbox";
 
 /** The calls, and whether each writes. */
 export const APP_COMPANY_OPS = {
@@ -50,6 +50,7 @@ export const APP_COMPANY_OPS = {
   social: false,
   phone: false,
   answerSocial: true,
+  answerText: true,
   deletePhone: true,
   writeFile: true,
   editFile: true,
@@ -168,6 +169,7 @@ export const APP_COMPANY_TOOL: Record<AppCompanyOp, string> = {
   social: "socialInbox",
   phone: "phone",
   answerSocial: "replySocial",
+  answerText: "phone",
   deletePhone: "phone",
   writeFile: "writeFile",
   editFile: "editFile",
@@ -191,7 +193,7 @@ export function sameOrigin(c: AppCompanyCreds): boolean {
 
 /** The inbox's ops, all behind APP_COMPANY_MAIL's gate: the emails, and the
  *  social messages, texts and calls (app-company-inbox.ts) */
-export const APP_COMPANY_INBOX: readonly AppCompanyOp[] = ["mail", "social", "phone", "answerSocial", "deletePhone"];
+export const APP_COMPANY_INBOX: readonly AppCompanyOp[] = ["mail", "social", "phone", "answerSocial", "answerText", "deletePhone"];
 
 /** Who the app's request is: a pass the platform made for this app
  *  environment (a sign-in's, or callApp's for this method), under the
@@ -417,6 +419,9 @@ export async function runAppCompany(
     }
     case "answerSocial":
       out = await answerSocial(ctx, { id: args[0], text: args[1], opts: args[2] }, { by: who.email, app, draft: (input) => runTool(ctx, "replySocial", input) });
+      break;
+    case "answerText":
+      out = await answerText(deps, { id: args[0], text: args[1], opts: args[2] });
       break;
     case "deletePhone":
       out = await deletePhone(deps, args[0]);
@@ -645,6 +650,14 @@ export class AppCompanySession extends RpcTarget {
   /** The texts and calls of the company's numbers, newest first: { items, numbers, cursor } (app-company-inbox.ts readPhone) */
   phone(cursor?: string) {
     return sessionCall(this, "phone", [cursor]);
+  }
+  /** Answer one text now, as the owner's own press: opts { again: true to send although it may have gone out (unsure) }; { sent: true }, or { sent: false, unsure, error }, a refusal too */
+  async answerText(id: string, text: string, opts?: unknown) {
+    const h = held.get(this);
+    if (!h) throw new Error("env.COMPANY: this session isn't valid.");
+    const out = await appCompanyCall(h.env, h.p, h.creds, "answerText", [id, text, opts], h.waitUntil);
+    // (503: it broke on the way, maybe after the phone app had it)
+    return "error" in out ? { sent: false, unsure: out.status === 503, error: out.error } : out.data;
   }
   /** Delete one text or call for good: { deleted, app: whether the phone app deleted its line too } */
   deletePhone(id: string) {

@@ -36,6 +36,7 @@ import RECIPE from "../skills/start-my-business/customer-login.md";
 import { setPaid } from "./paid-fixture";
 import { CODE_SHOWN_MS, INBOX_PAGE, callItem, looksLikeCode, pageCursor, textItem } from "../src/capabilities/hosting/app-company-inbox";
 import { storeInboxMessages, type InboxMessage } from "../src/capabilities/social/inbox";
+import { wakeForMessages } from "../src/capabilities/social/inbox-wake";
 import { registerInboxProvider, InboxError } from "../src/capabilities/social/inbox-providers";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
 import { PHONE_AUTH_NAME } from "../src/capabilities/phone/phone-keys";
@@ -698,13 +699,13 @@ const press = async (op: string, args: unknown[], o: { email?: string; method?: 
 
 await test("the inbox app's calls: the owner in the live app only; answering and deleting only from its own pages, never by an AI", async () => {
   resetAppCompanyBurst();
-  for (const [op, args] of [["social", []], ["phone", []], ["answerSocial", ["sm_x", "hi", { repliedAt: null }]], ["deletePhone", ["SM" + "1".repeat(32)]]] as [string, unknown[]][]) {
+  for (const [op, args] of [["social", []], ["phone", []], ["answerSocial", ["sm_x", "hi", { repliedAt: null }]], ["answerText", ["SM" + "1".repeat(32), "hi"]], ["deletePhone", ["SM" + "1".repeat(32)]]] as [string, unknown[]][]) {
     for (const who of [ADMIN, MEMBER]) assert.match((await press(op, args, { email: who })).error, /needs the owner of the company/, op);
     assert.equal((await press(op, args, { email: STRANGER })).status, 403, op);
     assert.match((await press(op, args, { app: "admin" })).error, new RegExp(`has no ${op} for this app`));
     assert.match((await press(op, args, { env: "preview" })).error, new RegExp(`has no ${op} for this app`));
   }
-  for (const op of ["answerSocial", "deletePhone"]) {
+  for (const op of ["answerSocial", "answerText", "deletePhone"]) {
     assert.match((await press(op, ["x"], { ai: true })).error, /only the owner's own press/, op);
     assert.equal((await press(op, ["x"], { method: "GET", site: "cross-site" })).status, 403, op);
     assert.equal((await press(op, ["x"], { site: "cross-site" })).status, 401, op);
@@ -927,9 +928,62 @@ await test("phone and deletePhone: both regions in one list, page by page; a del
     store.us = [{ sid: sid("SM", 1), direction: "inbound", from: THEM, to: US, body: "Your code is 4821", status: "received", date_created: when(1000) }];
     assert.equal((await press("phone", [], { method: "GET" })).data.items[0].text, "Your code is 4821");
     assert.deepEqual([(await press("phone", [], { ai: true })).data.items[0].text, (await press("phone", [], { ai: true })).data.items[0].code], [null, true]);
+    // A text back: through the phone app of the number that got it, to its sender
+    store.us = [
+      { sid: sid("SM", 1), direction: "inbound", from: THEM, to: US, body: "Hi", status: "received", date_created: when(1000) },
+      { sid: sid("SM", 2), direction: "outbound-api", from: US, to: THEM, body: "Hi", status: "sent", date_created: when(900) },
+      { sid: sid("SM", 3), direction: "inbound", from: "22395", to: US, body: "Hi", status: "received", date_created: when(800) },
+      { sid: sid("SM", 4), direction: "inbound", from: THEM, to: "+15005550007", body: "Hi", status: "received", date_created: when(700) }
+    ];
+    resetAppCompanyBurst();
+    told.length = 0;
+    let reply: any = { status: 200, contentType: "application/json", body: JSON.stringify({ sent: true }) };
+    inboxCo.apps.deliverPhone = (async (app: string, env: string, r: any) => (told.push([app, env, r.path, Object.fromEntries(new URLSearchParams(r.body))]), reply)) as any;
+    const answer = (id: unknown, text: unknown, opts?: unknown) => press("answerText", [id, text, opts]);
+    assert.deepEqual((await answer(sid("SM", 1), " Hello & welcome ")).data, { sent: true });
+    const { Key, ...rest } = told[0][3];
+    assert.deepEqual([told[0].slice(0, 3), rest, /^[0-9a-f]{64}$/.test(Key)], [["line", "production", "/phone/reply"], { MessageSid: sid("SM", 1), To: THEM, Body: "Hello & welcome" }, true]);
+    await answer(sid("SM", 1), "Hello & welcome", { again: true });
+    assert.deepEqual([told[1][3].Key, told[1][3].Again], [Key, "1"], "the same words: the same key");
+    await answer(sid("SM", 1), "Other words");
+    assert.notEqual(told[2][3].Key, Key);
+    reply = { status: 502, contentType: "", body: "", error: "no answer" };
+    const lost = (await answer(sid("SM", 1), "Hello")).data;
+    assert.deepEqual([lost.sent, lost.unsure, /don't know/.test(lost.error)], [false, true, true]);
+    reply = { status: 200, contentType: "application/json", body: JSON.stringify({ error: "This person replied STOP." }) };
+    assert.deepEqual((await answer(sid("SM", 1), "Hello")).data, { sent: false, unsure: false, error: "This person replied STOP." });
+    reply = { status: 404, contentType: "", body: "" };
+    assert.match((await answer(sid("SM", 1), "Hello")).error, /can't answer texts yet/);
+    told.length = 0;
+    for (const n of [2, 3]) assert.match((await answer(sid("SM", n), "Hello")).error, /Only a text that came in/);
+    assert.match((await answer(sid("SM", 4), "Hello")).error, /no phone app/);
+    assert.equal((await answer(sid("SM", 9), "Hello")).status, 404);
+    for (const [id, text] of [[sid("CA", 1), "Hello"], ["SM1", "Hello"], [sid("SM", 1), " "], [sid("SM", 1), "x".repeat(1001)], [sid("SM", 1), 5]]) assert.equal((await answer(id, text)).status, 400);
+    assert.deepEqual(told, [], "nothing of these reached the app");
   } finally {
     globalThis.fetch = before;
     inboxCo.apps.deliverPhone = deliver;
+  }
+});
+
+await test("a new direct message tells our own company's phone app: which network and id, never the words; not an edit, a comment or another company's", async () => {
+  const sent: any[] = [];
+  let down = false;
+  const env: any = { DB, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ fetch: async (r: Request) => { if (down) throw new Error("reset"); sent.push(await r.json()); return Response.json({ status: 204, contentType: "", body: "" }); } }) } };
+  const dm = { id: "sm_1", network: "whatsapp", kind: "dm" };
+  const slug = (v: string) => main.prepare("UPDATE company SET slug = ? WHERE id = 'c1'").run(v);
+  await wakeForMessages(env, "c1", [dm]);
+  assert.deepEqual(sent, [], "another company");
+  slug(APP_COMPANY_MAIL.company);
+  try {
+    await wakeForMessages(env, "c1", [{ ...dm, edited: true }, { ...dm, kind: "comment" }]);
+    assert.deepEqual(sent, []);
+    await wakeForMessages(env, "c1", [dm, { id: "sm_2", network: "instagram", kind: "dm" }, { ...dm, id: "sm_3", kind: "mention" }]);
+    assert.deepEqual(sent.map((x) => [x.app, x.env, x.path, x.body]), [["line", "production", "/phone/social", "Messages=whatsapp%3Asm_1%2Cinstagram%3Asm_2"]]);
+    down = true;
+    await wakeForMessages(env, "c1", [dm]);
+  } finally {
+    slug("acme");
   }
 });
 
