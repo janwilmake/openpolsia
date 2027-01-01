@@ -234,7 +234,7 @@ await test("nothing paid: no answer, an error, not found, a redirect, a cached o
     assert.equal(seen.length, 1, what);
     assert.doesNotMatch(logged.join(), /acme/, what);
     if (what === "404") assert.match(json.error, /UNTRUSTED INPUT[^]*No such account/);
-    else if (what !== "cached") assert.match(json.error, /Nothing was charged/, what);
+    else if (what !== "cached") assert.match(json.error, /didn't answer this time|on our side/, what);
   }
 });
 
@@ -316,9 +316,12 @@ await test("cut off, D1's answer lost, or not given back: nothing stays charged 
     for (let i = 0; i < 200 && !seen.length; i++) await new Promise((ok) => setTimeout(ok, 5));
     assert.deepEqual([seen.length, paid(), openRows()], [1, 1, 1]);
     later();
-    await call({ find: "tiktok" });
-    assert.deepEqual([paid(), openRows()], [0, 0]);
+    // (the company has another owner since: who paid gets it back all the same)
+    main.exec(`UPDATE "company" SET user_id = 'u_sam' WHERE id = 'ours'`);
+    assert.equal((await call({ find: "tiktok" })).json.error, RESEARCH_CLOSED);
+    assert.deepEqual([paid(), openRows(), rows()[1].user_id], [0, 0, "u_own"]);
   } finally {
+    main.exec(`UPDATE "company" SET user_id = 'u_own' WHERE id = 'ours'`);
     broken = null;
   }
   reset();
@@ -329,7 +332,7 @@ await test("cut off, D1's answer lost, or not given back: nothing stays charged 
 });
 
 await test("the activity: the read's name only, never whose page", () => {
-  for (const a of [{ read: PROFILE, args: { handle: "jane_doe" } }, { read: PROFILE, handle: "jane_doe" }, { read: `${PROFILE}?handle=jane_doe` }, { read: "https://www.tiktok.com/@jane_doe" }, { find: "jane_doe" }, { read: PROFILE, only: ["jane_doe"] }]) assert.doesNotMatch(argsSummary(a, "research"), /jane/);
+  for (const a of [{ read: PROFILE, args: { handle: "jane_doe" } }, { read: PROFILE, handle: "jane_doe" }, { read: `${PROFILE}?handle=jane_doe` }, { read: "https://www.tiktok.com/@jane_doe" }, { read: `${PROFILE}/janedoe` }, { find: "jane_doe" }, { read: PROFILE, only: ["jane_doe"] }]) assert.doesNotMatch(argsSummary(a, "research"), /jane/);
   assert.match(argsSummary({ read: PROFILE, args: { handle: "jane_doe" } }, "research"), /tiktok\/profile/);
   const error = "Not found or not public: <<<UNTRUSTED INPUT id=1: the research service>>>\nAccount jane_doe is private\n<<<END UNTRUSTED INPUT id=1>>>";
   assert.doesNotMatch(errorSummary({ content: [{ type: "text", text: JSON.stringify({ error }) }], isError: true } as any, "research"), /jane/);

@@ -10,7 +10,8 @@
 //   owner before it is done (so two at once can't spend one dollar), and what
 //   it didn't cost is given back after: what ScrapeCreators says it charged
 //   (credits_charged), + 10%, never more than the price we named. A read that
-//   failed costs nothing. No read starts a recharge. One that costs more than
+//   failed on our or their side costs nothing; a "not found" what they charge
+//   for it. No read starts a recharge. One that costs more than
 //   a credit is done only with maxUsd, so its price was said before. Until
 //   what a read cost is booked it stays in the company's own database
 //   (research_open): one that was cut off (a deploy) or couldn't be given
@@ -176,8 +177,8 @@ function creditsOf(r: ResearchRead, { status, json }: Got): number {
   return status === 200 && json.cached !== true ? r.credits : 0;
 }
 
-const BUSY = "It didn't answer this time. Nothing was charged. Try again in a minute, or another read.";
-const OURS = "Research doesn't work right now, on our side. Nothing was charged. We've been told.";
+const BUSY = "It didn't answer this time. Try again in a minute, or another read.";
+const OURS = "Research doesn't work right now, on our side. We've been told.";
 
 /** Our account there: low, or refused */
 const tell = (env: Env, what: string) =>
@@ -244,6 +245,7 @@ async function runRead(env: Env, sql: any, companyId: string, r: ResearchRead, a
   const open: OpenCharge = { ref: `research:${companyId}:${crypto.randomUUID()}`, user_id: owner, path: r.path, micros: researchMicros(most), cost: null };
   sql.exec(`INSERT INTO research_open (ref, user_id, path, micros, at) VALUES (?, ?, ?, ?, ?)`, open.ref, owner, r.path, open.micros, Date.now());
   let taken: string;
+  let maybe = "";
   try {
     taken = await chargeWallet(db, { userId: owner, companyId, kind: RESEARCH_KIND, micros: open.micros, ref: open.ref, note: `${RESEARCH_LABEL}: ${r.path}`, prepaid: true });
     if (taken === "short") sql.exec(`DELETE FROM research_open WHERE ref = ?`, open.ref);
@@ -253,7 +255,7 @@ async function runRead(env: Env, sql: any, companyId: string, r: ResearchRead, a
     // It may be in the ledger all the same (only D1's answer was lost). Left
     // open when nothing is there yet: it can still land after this look
     const there = await db.prepare(`SELECT 1 AS x FROM wallet_ledger WHERE ref = ?`).bind(open.ref).first().catch(() => null);
-    if (there) await settle(db, sql, companyId, open);
+    if (there === null || !(await settle(db, sql, companyId, open))) maybe = " If it was charged all the same, that is given back at a later research call.";
   }
   if (taken !== "charged") {
     await release(most);
@@ -261,7 +263,7 @@ async function runRead(env: Env, sql: any, companyId: string, r: ResearchRead, a
       error:
         taken === "short"
           ? `The company's usage wallet can't pay for this (up to ${researchPrice(most)}): nothing was read. The founder adds credit (walletSettings topUp). Research never charges the card by itself.`
-          : "The wallet couldn't be charged right now: nothing was read. Try again in a minute."
+          : `The wallet couldn't be charged right now: nothing was read. Try again in a minute.${maybe}`
     };
   }
 
@@ -319,9 +321,10 @@ export function researchTool(ctx: ToolContext) {
     execute: async ({ find, read, args = {}, only, maxUsd }) => {
       const env = ctx.env;
       if (!env) return { error: RESEARCH_CLOSED };
+      // (before who may: the company can have another owner since)
+      await giveBackOpen(env.DB, ctx.sql, ctx.companyId);
       const reads = readsFor(await computerFor(env, ctx.companyId));
       if (!reads.length) return { error: RESEARCH_CLOSED };
-      await giveBackOpen(env.DB, ctx.sql, ctx.companyId);
       if ((find === undefined) === (read === undefined)) return { error: "Give find (what you look for) or read (one that find gave)." };
       if (find !== undefined) {
         if (/^\s*(all|\*)?\s*$/i.test(find)) return { reads: Object.fromEntries([...new Set(reads.map(platformOf))].map((p) => [p, reads.filter((r) => platformOf(r) === p).map((r) => r.path)])), next: "find with words gives a read's arguments and price." };

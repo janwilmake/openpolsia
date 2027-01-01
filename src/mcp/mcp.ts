@@ -58,6 +58,7 @@ import { AUTO_ACCOUNT_TOOLS, autoConnectHolds, autoInstructions, autoRefusal, au
 import { heldLine, heldSocials } from "../capabilities/social/join-share";
 import { autoConnectForUser } from "../platform/claude-org";
 import { bashSummary } from "./tools/bash";
+import { RESEARCH_READS } from "../capabilities/research/catalog";
 import { textBooleans } from "./arg-help";
 import { listedTools, resolveCall, shownAnswer } from "./tool-surface";
 import { listedHere } from "./mcp-stable";
@@ -481,8 +482,8 @@ export function argsSummary(args: unknown, tool = ""): string {
     const app: string = (args as any).app;
     args = { ...(args as object), app: app.slice(0, app.indexOf("?")) + "?…" };
   }
-  // research's read: only a name as the catalogue has them, not an address with a handle in it
-  if (bare(tool) === "research" && args && typeof args === "object" && (args as any).read !== undefined && !/^\/v\d(\/[A-Za-z0-9-]+)+$/.test(String((args as any).read))) args = { ...(args as object), read: "***" };
+  // research's read: only a name of the catalogue, not an address with a handle in it
+  if (bare(tool) === "research" && args && typeof args === "object" && (args as any).read !== undefined && !RESEARCH_READS.some((r) => r.path === (args as any).read)) args = { ...(args as object), read: "***" };
   // A Stripe or app path's query string can hold customer details (search by email)
   if (STRIPE_PATH_TOOLS.some((t) => bare(t) === bare(tool)) && args && typeof args === "object" && typeof (args as any).path === "string") {
     const path: string = (args as any).path;
