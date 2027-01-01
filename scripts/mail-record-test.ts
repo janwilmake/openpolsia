@@ -12,6 +12,7 @@ import {
 } from "../src/capabilities/email/mail-record";
 import { mailNumbers, mailNumbersForAi, mailNumbersLine, mailRecordOverview } from "../src/capabilities/email/mail-numbers";
 import { CompanyDO } from "../src/platform/company-do";
+import { APP_MAIL_SQL, COMPANY_MAIL_PAUSE, CompanyAppMail } from "../src/capabilities/email/app-mail";
 import { forgetPaidAccounts } from "../src/platform/paid-limits";
 
 let passed = 0;
@@ -340,6 +341,74 @@ await test("the company's object: the first event copies at once, the next waits
   await event(x, "r1");
   await x.settle();
   assert.equal(x.db.prepare("SELECT COUNT(*) AS n FROM sqlite_master").get()!.n, 0);
+});
+
+await test("the company's own email pauses itself to people who never wrote: 3 people bounced and 4% in 7 days, or one spam complaint; told once; app email goes on; the owner turns it back on and what came back is forgiven", async () => {
+  const company = () => {
+    const sql = sqlShim(new DatabaseSync(":memory:")) as any;
+    sql.exec(MAIL_RECORD_SQL);
+    sql.exec(APP_MAIL_SQL);
+    const mail = new CompanyAppMail({ sql } as any);
+    const told: unknown[][] = [];
+    const waits: Promise<unknown>[] = [];
+    const self: any = Object.assign(Object.create(CompanyDO.prototype), {
+      env: {},
+      ctx: { storage: { sql, get: async () => "c1" }, waitUntil: (p: Promise<unknown>) => void waits.push(p) },
+      regionGate: async () => {},
+      ensureInit: async () => {},
+      copyMailSoon: () => {},
+      apps: { mail },
+      appMailPausedAlert: async (...a: unknown[]) => void told.push(a)
+    });
+    let n = 0;
+    /** One email to them, and what came back */
+    const mailed = async (to: string, what?: "delivered" | "bounced" | "complained", o: { kind?: "reply" | "first_contact" | "app" | "newsletter"; ago?: number } = {}) => {
+      const resendId = `m${++n}`;
+      recordSent(sql, { resendId, kind: o.kind || "first_contact", domain: "", to }, Date.now() - (o.ago || 0) * DAY);
+      if (what) await self.companyMailEvent({ resendId, what, at: Date.now() });
+      return resendId;
+    };
+    return { sql, mail, told, self, mailed, paused: () => mail.paused("company_paused")?.reason ?? null };
+  };
+  assert.deepEqual([COMPANY_MAIL_PAUSE.bounces, COMPANY_MAIL_PAUSE.bounceRate, COMPANY_MAIL_PAUSE.complaints, COMPANY_MAIL_PAUSE.windowDays], [3, 0.04, 1, 7]);
+
+  let c = company();
+  for (const to of ["a@x.example", "b@x.example", "b+again@x.example"]) await c.mailed(to, "bounced");
+  assert.equal(c.paused(), null, "two people, one of them twice");
+  await c.mailed("ok@x.example", "delivered");
+  await c.mailed("c@x.example", "bounced", { kind: "reply" });
+  assert.equal(c.paused(), "3 of the 4 people your company emailed in the last 7 days bounced.");
+  assert.equal(c.mail.paused(), null, "its apps' email goes on");
+  await c.mailed("d@x.example", "bounced");
+  assert.deepEqual(c.told, [[c.paused(), false, true]], "the founder and the owner, once");
+  // Back on: what came back so far is forgiven, a late one counts again
+  const late = await c.mailed("late@x.example");
+  assert.deepEqual(c.mail.unpause(), { ok: true, wasPaused: true });
+  assert.equal(c.paused(), null);
+  await c.mailed("e@x.example", "bounced");
+  assert.equal(c.paused(), null);
+  await c.self.companyMailEvent({ resendId: late, what: "complained", at: Date.now() });
+  assert.equal(c.paused(), "1 person marked an email from your company as spam.");
+  assert.equal(c.told.length, 2);
+
+  // 3 of 76 is under 4%, 3 of 75 isn't; a bounce of over 7 days ago doesn't count, nor do its apps' and newsletters'
+  for (const [people, paused] of [[76, false], [75, true]] as const) {
+    c = company();
+    await c.mailed("old@x.example", "bounced", { ago: 8 });
+    for (const kind of ["app", "newsletter"] as const) for (let i = 0; i < 4; i++) await c.mailed(`${kind}${i}@x.example`, "bounced", { kind });
+    for (let i = 0; i < people - 3; i++) await c.mailed(`ok${i}@x.example`);
+    for (let i = 0; i < 3; i++) await c.mailed(`bad${i}@x.example`, "bounced");
+    assert.equal(!!c.paused(), paused, `3 of ${people}`);
+  }
+  // A complaint can come after more than a week
+  c = company();
+  await c.mailed("spam@x.example", "complained", { kind: "reply", ago: 9 });
+  assert.match(String(c.paused()), /^1 person marked/);
+  // Already paused for its apps: nothing to tell
+  c = company();
+  c.mail.pause("apps.", Date.now(), true);
+  await c.mailed("spam@x.example", "complained");
+  assert.deepEqual([c.paused(), c.told.length], [null, 0]);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

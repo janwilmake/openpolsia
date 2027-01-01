@@ -1262,7 +1262,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       }
       if (sub === "/apps" && method === "GET") return json(await doGet("/apps"));
       // GET /admin/api/company/:id/app-mail: its app email (paused, today's
-      // numbers, last 7 days); POST {paused: false} turns it back on (the
+      // numbers, last 7 days) and the company's own; POST {paused: false} turns both back on (the
       // counted bounces and complaints are forgiven), {paused: true, reason}
       // pauses it
       const mailStub = stub as unknown as { appMailStatus(): Promise<unknown>; appMailSetPaused(p: boolean, r?: string): Promise<unknown> };

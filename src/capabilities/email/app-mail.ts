@@ -34,6 +34,11 @@
 //   email (previews too), newsletters and sendMail to sign-ups (and contactedVia: outreach.ts);
 //   the founder gets a card and an email, the owner an alert. Only
 //   the owner turns it back on.
+// - The company's own email (sendMail, replies) has a smaller pause
+//   (COMPANY_MAIL_PAUSE), long before the breaker: what bounced or was
+//   marked as spam of it stops its email to people who never wrote
+//   (sign-ups, subscribers, contactedVia). Answers and its apps' email
+//   (sign-in links, receipts) go on. Same card, alert and way back.
 // - The company's suppression list: hard bounces, complaints, addresses
 //   Resend suppressed, and unsubscribes (List-Unsubscribe one-click on
 //   every app email, UNSUBSCRIBE_PATH). Checked before every send.
@@ -96,7 +101,7 @@ import { reserveDailyLimit } from "../../platform/caps";
 import { knownPaidCompany, payLifts } from "../../platform/paid-limits";
 import { alertOwner } from "../../platform/owner-alert";
 import { wrapUntrusted } from "../../platform/cards";
-import { MAIL_RECORD, recordDomain, recordEvent, recordRefused, recordSent } from "./mail-record";
+import { MAIL_RECORD, companyMailCounts, forgiveCompanyMail, recordDomain, recordEvent, recordRefused, recordSent } from "./mail-record";
 import { b64url, fromB64url, timingSafeEqual } from "../../platform/encode";
 import { PLATFORM_DOMAIN, SITES_DOMAINS } from "../../platform/hosts";
 import { platformAppUrl } from "../hosting/app-address";
@@ -174,6 +179,19 @@ export const APP_MAIL_PAUSE = {
   /** People whose address bounced hard: this many, and this share */
   bounces: 8,
   bounceRate: 0.05
+};
+
+/** When the company's own email (sendMail, replies: mail_sent) stops to
+ *  people who never wrote. Few such emails go out (ELSEWHERE_LIMITS,
+ *  UNPROVEN_LIMITS), so it takes few to see a bad list; rates are of the
+ *  different people mailed in those days. */
+export const COMPANY_MAIL_PAUSE = {
+  windowDays: 7,
+  /** People whose address bounced hard: this many, and this share */
+  bounces: 3,
+  bounceRate: 0.04,
+  /** People who marked one as spam, of all emails still kept (MAIL_RECORD.sentDays) */
+  complaints: 1
 };
 
 /** When all app email stops (the circuit breaker): all companies' live app
@@ -540,7 +558,7 @@ export interface AppMailDoor {
   appMailSuppress(address: string, reason: SuppressReason): Promise<{ ok: true }>;
   /** Paused because it pushed all companies' rates over (checkBreaker): whether it wasn't paused yet */
   appMailStop(reason: string): Promise<{ paused: boolean }>;
-  /** What came back for one of the company's emails (sendMail, replies): counted (mail-record.ts) */
+  /** What came back for one of the company's emails (sendMail, replies): counted (mail-record.ts), and it can pause the company's email to people who never wrote */
   companyMailEvent(ev: { resendId: string; what: "delivered" | "bounced" | "complained"; at: number }): Promise<{ ok: true }>;
 }
 
@@ -865,7 +883,7 @@ export async function appMailOverview(env: Pick<Env, "DB" | "APP_MAIL_OFF">): Pr
     companies: companies.sort((a, b) => b.bounced - a.bounced || b.complained - a.complained).slice(0, 50),
     days: r.days,
     shareCapToday: shareCap(g),
-    thresholds: { limits: APP_MAIL_LIMITS, pause: APP_MAIL_PAUSE, breaker: APP_MAIL_BREAKER }
+    thresholds: { limits: APP_MAIL_LIMITS, pause: APP_MAIL_PAUSE, companyPause: COMPANY_MAIL_PAUSE, breaker: APP_MAIL_BREAKER }
   };
 }
 
@@ -1017,13 +1035,22 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
       }
     }
   }
-  // How well the company's email arrives (mail-record.ts): only counted, so
-  // a failure isn't tried again
+  // How well the company's email arrives (mail-record.ts). A bounce or a
+  // complaint can pause the company (COMPANY_MAIL_PAUSE), before the breaker
+  // below looks: tried again when it failed. Only counted: not
   const mailOf = companyMailTag(d.tags);
   const what = type === "email.delivered" ? "delivered" : countedBounce ? "bounced" : complaint ? "complained" : null;
   if (mailOf && what && resendId) {
     const at = Date.parse(String(event.created_at || "")) || Date.now();
-    await appMailDoor(env, mailOf).companyMailEvent({ resendId, what, at }).catch((e) => console.log("company mail not counted", String(e).slice(0, 120)));
+    try {
+      await appMailDoor(env, mailOf).companyMailEvent({ resendId, what, at });
+    } catch (e) {
+      console.log("company mail not counted", String(e).slice(0, 120));
+      if (what !== "delivered") {
+        await env.DB.prepare(`DELETE FROM mail_inbound_seen WHERE email_id = ?`).bind(key).run().catch(() => null);
+        return json({ error: "failed" }, 500);
+      }
+    }
   }
   // A forward of inbound mail (mail-routes.ts) bounced hard or was marked
   // as spam: its destination has to confirm again
@@ -1300,9 +1327,10 @@ export class CompanyAppMail {
     return { secret: auth.secret, hosts };
   }
 
-  /** Paused live app email: when and why, or null. */
-  paused(): { at: string; reason: string } | null {
-    const row = [...this.sql.exec("SELECT value FROM app_mail_state WHERE key = 'paused'")][0] as { value: string } | undefined;
+  /** Paused live app email: when and why, or null ("company_paused": the
+   *  company's own email to people who never wrote, outreach.ts). */
+  paused(key: "paused" | "company_paused" = "paused"): { at: string; reason: string } | null {
+    const row = [...this.sql.exec("SELECT value FROM app_mail_state WHERE key = ?", key)][0] as { value: string } | undefined;
     if (!row) return null;
     try {
       const v = JSON.parse(row.value);
@@ -1320,12 +1348,31 @@ export class CompanyAppMail {
     return true;
   }
 
-  /** The owner turns it back on (admin API): the counted bounces and
-   *  complaints so far are forgiven, the suppression list stays. */
+  /** After a bounce or complaint of the company's own email: pause it to
+   *  people who never wrote (COMPANY_MAIL_PAUSE). The reason when it was
+   *  paused now (the caller tells the founder and the owner), or null. */
+  pauseCompanyMail(now = Date.now()): string | null {
+    if (this.paused() || this.paused("company_paused")) return null;
+    const P = COMPANY_MAIL_PAUSE;
+    const c = companyMailCounts(this.sql, now - P.windowDays * DAY_MS);
+    const reason =
+      c.complained >= P.complaints
+        ? `${c.complained === 1 ? "1 person" : `${c.complained} people`} marked an email from your company as spam.`
+        : c.bounced >= P.bounces && c.bounced >= P.bounceRate * c.people
+          ? `${c.bounced} of the ${c.people} people your company emailed in the last ${P.windowDays} days bounced.`
+          : null;
+    if (reason) this.sql.exec("INSERT INTO app_mail_state (key, value) VALUES ('company_paused', ?) ON CONFLICT(key) DO NOTHING", JSON.stringify({ at: new Date(now).toISOString(), reason }));
+    return reason;
+  }
+
+  /** The owner turns it back on (admin API), the company's own email too:
+   *  the counted bounces and complaints so far are forgiven, the suppression
+   *  lists stay. */
   unpause(): { ok: true; wasPaused: boolean } {
-    const was = !!this.paused();
-    this.sql.exec("DELETE FROM app_mail_state WHERE key = 'paused'");
+    const was = !!this.paused() || !!this.paused("company_paused");
+    this.sql.exec("DELETE FROM app_mail_state WHERE key IN ('paused', 'company_paused')");
     this.sql.exec("DELETE FROM app_mail_event");
+    forgiveCompanyMail(this.sql);
     return { ok: true, wasPaused: was };
   }
 
@@ -1758,6 +1805,7 @@ export class CompanyAppMail {
       paused: this.paused(),
       today: { sent: dailyCount(this.sql, "app_mail"), limit, previewSent: dailyCount(this.sql, "app_mail_preview"), previewLimit: APP_MAIL_LIMITS.previewDaily },
       last7Days: { sent: this.sentInWindow(now), people: this.peopleInWindow(now), hardBounces: this.countEvents("bounce", since), complaints: this.countEvents("complaint", since) },
+      companyMail: { paused: this.paused("company_paused"), last7Days: companyMailCounts(this.sql, now - COMPANY_MAIL_PAUSE.windowDays * DAY_MS) },
       suppressed: Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM app_mail_suppression")][0] as any)?.n) || 0
     };
   }
