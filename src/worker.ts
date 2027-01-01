@@ -22,6 +22,7 @@ import { CONNECT_BACK_SECONDS, endConnect, hasConnect } from "./platform/connect
 import { SIGN_IN_LINK_PATH, SIGN_IN_PATH, handleSignIn, signInRedirect } from "./platform/sign-in";
 import type { Env, Company } from "./platform/types";
 import { accountPageHTML, companyPageHTML, dashboardHTML, movedNotice, signedInPage, type SecretsCardView, type TeamCardView } from "./platform/pages/account-pages";
+import { TEXT_US_PATH, handleTextUs } from "./platform/text-us";
 import { ACCOUNT_PATH, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN } from "./platform/pages/account-nav";
 import { accountOverview, companyOverview, looseDomains } from "./platform/overview";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capabilities/payments/stripe";
@@ -1555,6 +1556,9 @@ const worker = {
         headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" }
       });
     }
+
+    // --- "Text us" (text-us.ts) ---
+    if (url.pathname === TEXT_US_PATH) return handleTextUs(request, env, url, auth);
 
     // --- The old "start a company" page: companies start in Claude now
     // (createCompany and the start-my-business skill) ---

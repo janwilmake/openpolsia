@@ -161,6 +161,7 @@ const TESTS = {
   "setup-card": ["setup-card-test"], // the dashboard's Setup card (pages/setup-card.ts, step 5): the open and begun items, the done line, Not for us and its undo (POST /api/setup/hide: the owner, same origin), one Set up button with the menu's words only; on the company page in the Next line's place (a guard step kept above it) and on /connect with its rows' controls; the real worker, every migration
   "founder-step": ["founder-step-test"], // where a founder stands: milestones, the one step, /admin/stuck, the dashboard line (founder-step.ts)
   "reminder-stop": ["reminder-stop-test"], // the founder's stop link for our reminders (reminder-stop.ts): GET asks, POST stops, bad links refused, both brands
+  "text-us": ["text-us-test"], // the "Text us" page and the code that links a number to an account (text-us.ts, migration 0225): off but for admins, once, half an hour, only our own company, disconnect
   "signup-mail": ["signup-mail-test"], // no sign-up emails to founders (signup-mail.ts, 24 Dec): a live sign-up is saved and sends nothing; the links in the emails sent before (stop: they have ended; next: their AI); updateCompany signupMail a no-op
   "owner-mail": ["owner-mail-test"], // a company's email sent on to its owner's own mailbox (owner-mail.ts): what is sent and how it looks, every case not sent on, the limits, off by link, page, AI and bounce, the follow link
   ideas: ["ideas-test"], // daily ideas: dailyIdeas, sendIdeas and startIdea, the email, its links, the answers to ideas@, stop, handover, deletion, export
