@@ -2557,6 +2557,11 @@ await test("copies: never a founder instruction, never waiting for a reply, noth
   let b = doCalls.find((c) => c.path === "/emails")!.body;
   assert.equal(b.origin, "external");
   assert.equal(b.needs_reply, false);
+  // (what its thread needs goes along for the one company with a mail app only)
+  assert.equal(b.more, undefined);
+  doCalls.length = 0;
+  for (const slug of ["firmkit", "acme"]) await handleInboundMail(env, { ...company, slug }, await fromCloudflare(cfMessage(["From: a@shop.example", `To: "Us, all" <${slug}@openpolsia.app>, c@shop.example`, "Cc: d@shop.example", "In-Reply-To: <b@x>", "References: <a@x>", "Subject: Re: Price?"], "a@shop.example")));
+  assert.deepEqual(doCalls.filter((c) => c.path === "/emails").map((c) => c.body.more), [{ refs: "<a@x> <b@x>", toAll: ["firmkit@openpolsia.app", "c@shop.example"], cc: ["d@shop.example"] }, undefined]);
   // Received by it: no email routine, no reply waiting
   doCalls.length = 0;
   r = await handleInboundMail(env, company, await fromCloudflare(cfMessage(["From: buyer@shop.example", "To: founder@gmail.com", "Subject: Price?"], "buyer@shop.example")));
