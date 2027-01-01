@@ -212,7 +212,7 @@ export function looksLikeCode(text: string): boolean {
 
 /** One of Twilio's messages as the app gets it; null: WhatsApp's (in the social inbox) or unusable */
 export function textItem(m: any, now = Date.now()): PhoneItem | null {
-  const at = isoOf(m?.date_created, m?.date_sent);
+  const at = isoOf(m?.date_sent, m?.date_created);
   if (!at || !/^(SM|MM)[0-9a-f]{32}$/.test(String(m?.sid)) || /^whatsapp:/i.test(String(m.from)) || /^whatsapp:/i.test(String(m.to))) return null;
   const out = m.direction !== "inbound";
   const body = String(m.body ?? "").slice(0, 4000);
@@ -235,7 +235,7 @@ export function textItem(m: any, now = Date.now()): PhoneItem | null {
 
 /** One call with its legs (the calls a <Dial> in it made) as the app gets it. */
 export function callItem(c: any, legs: any[]): PhoneItem | null {
-  const at = isoOf(c?.date_created, c?.start_time);
+  const at = isoOf(c?.start_time, c?.date_created);
   if (!at || !/^CA[0-9a-f]{32}$/.test(String(c?.sid))) return null;
   // A call from the browser (client:...) comes in at Twilio, and goes out to its leg's number
   const browser = /^client:/i.test(String(c.from));
@@ -321,7 +321,7 @@ export async function readPhone(d: PhoneDeps, before: PageCursor | null, ai = fa
   // A list that was cut says nothing of what is older than its last row
   let horizon = "";
   for (const l of lists) {
-    const times = l.rows.map((r) => isoOf(r?.date_created, r?.date_sent, r?.start_time)).filter((t): t is string => !!t);
+    const times = l.rows.map((r) => isoOf(r?.date_sent, r?.start_time, r?.date_created)).filter((t): t is string => !!t);
     if (l.full && times.length) horizon = [horizon, times.reduce((a, b) => (a < b ? a : b))].sort()[1];
     const legs = new Map<string, any[]>();
     if (l.kind === "call") for (const c of l.rows) if (c?.parent_call_sid) legs.set(c.parent_call_sid, [...(legs.get(c.parent_call_sid) ?? []), c]);
@@ -373,7 +373,7 @@ export async function deletePhone(d: PhoneDeps, id: unknown): Promise<AppCompany
     if (!item || record.parent_call_sid) return fail("This text or call can't be deleted here.", 400);
     if (item.status === "ongoing") return fail("This call is still going on. Delete it when it is over.", 409);
     const app = await forgetInApps(d, sid, call);
-    if (app === null) return fail("The phone app didn't answer, so nothing is deleted at Twilio yet. Try again in a minute.", 503);
+    if (typeof app === "string") return fail(`The phone app "${app}" didn't answer, so nothing is deleted at Twilio yet. Try again in a minute.`, 503);
     const drop = (path: string) => asEither(place, (c) => twilio(c, "DELETE", `${base(row)}/${path}.json`)).catch(missing);
     if (call) {
       const legSids = legs.map((l) => String(l?.sid)).filter((s) => /^CA[0-9a-f]{32}$/.test(s));
@@ -392,13 +392,13 @@ export async function deletePhone(d: PhoneDeps, id: unknown): Promise<AppCompany
 
 /** Every phone app of the company's numbers deletes its own line, sound and
  *  text of it (one app can text from another's number). false: one has no way
- *  to (an older one); null: one failed, so try again. */
-async function forgetInApps(d: PhoneDeps, sid: string, call: boolean): Promise<boolean | null> {
+ *  to (an older one), or there is none to ask; a name: that one failed, so try again. */
+async function forgetInApps(d: PhoneDeps, sid: string, call: boolean): Promise<boolean | string> {
   const names = [...new Set((await liveNumbers(d.db, d.companyId)).map((n) => n.app).filter((a): a is string => !!a))];
   const body = new URLSearchParams({ [call ? "CallSid" : "MessageSid"]: sid }).toString();
   const said = await Promise.all(
     names.map((app) => d.apps.deliverPhone(app, "production", { method: "POST", path: "/phone/forget", query: "", contentType: "application/x-www-form-urlencoded", body }, d.companySlug))
   );
-  if (said.some((r) => r.status >= 500 || r.moving)) return null;
-  return said.every((r) => r.status >= 200 && r.status < 300);
+  const failed = names.find((_, i) => said[i].status >= 500 || said[i].moving);
+  return failed ?? (names.length > 0 && said.every((r) => r.status >= 200 && r.status < 300));
 }

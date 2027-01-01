@@ -904,7 +904,7 @@ await test("phone and deletePhone: both regions in one list, page by page; a del
     assert.deepEqual(store.ie, []);
     // A phone app that fails: nothing goes at Twilio, so it can be tried again
     appSays = 502;
-    assert.match((await press("deletePhone", [sid("SM", 0)])).error, /phone app didn't answer/);
+    assert.match((await press("deletePhone", [sid("SM", 0)])).error, /phone app "line" didn't answer/);
     assert.ok(store.us.some((r) => r.sid === sid("SM", 0)));
     appSays = 404;
     assert.deepEqual((await press("deletePhone", [sid("SM", 0)])).data, { deleted: true, app: false });
