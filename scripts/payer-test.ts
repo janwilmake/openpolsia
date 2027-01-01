@@ -1422,7 +1422,7 @@ await test("the account's free $2 used up: one email and card, not one per compa
   assert.equal(got(free), 1);
   assert.deepEqual([cards("c4", free), cards("c5", free)], [1, 0]);
   const text = mails.find((m) => free.test(m.subject))!.text;
-  assert.match(text, /From here your wallet credit pays/);
+  assert.match(text, /Your wallet credit pays for the rest/);
   assert.doesNotMatch(text, /Your apps cost/);
   // Their apps stopped: the wallet is the account's, so one email that day
   // (not one per company), with no one company's numbers
@@ -1472,7 +1472,7 @@ await test("the free $2 all drawn but hardly used: no email; really used by all 
   await w.use("c2", 0.01);
   assert.equal(got().length, 1, "$2.15 used by all together");
   assert.equal(got()[0].subject, "Your wallet credit now pays for your apps");
-  assert.match(got()[0].text, /Your account used this month's \$2\.00 of free usage \(all your companies together\)\. From here your wallet credit pays/);
+  assert.match(got()[0].text, /Your companies together used more than this month's \$2\.00 of free usage\. Your wallet credit pays for the rest/);
   assert.doesNotMatch(got()[0].text, /paused|add credit|topUp/);
   await mirror("c2");
   later();

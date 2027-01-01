@@ -347,10 +347,13 @@ export async function allowanceOf(db: D1Database, userId: string, now = Date.now
  *  draws ahead of its use (ALLOWANCE), so many small companies empty it
  *  long before they used it. */
 export async function othersUsed(db: D1Database, companyId: string, month: string, payerOn = false): Promise<number> {
+  const payer = `(SELECT ${PAYER_SQL(payerOn)} FROM "company" c WHERE c.id = ?1)`;
+  // (their own companies and the ones they ever paid for, by index: never every company's usage)
+  const theirs = `SELECT id FROM "company" WHERE user_id = ${payer}${payerOn ? ` UNION SELECT company_id FROM company_payer WHERE user_id = ${payer}` : ""}`;
   const r = await db
     .prepare(
-      `SELECT COALESCE(SUM(u.amount), 0) AS usd FROM "company" o JOIN company_usage u ON u.company_id = o.id AND u.month = ?2 AND u.app = '' AND u.metric = 'counted_usd'
-        WHERE o.id != ?1 AND ${PAYER_SQL(payerOn, "o")} = (SELECT ${PAYER_SQL(payerOn)} FROM "company" c WHERE c.id = ?1)`
+      `SELECT COALESCE(SUM(u.amount), 0) AS usd FROM "company" o CROSS JOIN company_usage u ON u.company_id = o.id AND u.month = ?2 AND u.app = '' AND u.metric = 'counted_usd'
+        WHERE o.id IN (${theirs}) AND o.id != ?1 AND ${PAYER_SQL(payerOn, "o")} = ${payer}`
     )
     .bind(companyId, month)
     .first<{ usd: number }>();

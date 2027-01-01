@@ -400,6 +400,9 @@ await test("the Responses API's other ends: too long, failed, broken off, and a 
   r = await run(() => Response.json({ id: "resp_1", object: "response", status: "failed", output: [], error: { code: "server_error", message: "secret detail" }, usage: null }), false);
   assert.equal(r.status, 502);
   assert.doesNotMatch(r.text, /secret detail/);
+  r = await run(() => Response.json({ ...long.whole, status: "failed" }), false);
+  assert.equal(r.status, 502);
+  near(r.settled[0], full, "failed after it counted");
 });
 
 await test("ai-sdk: openai.chat(model), anthropic(model) and generateText with a whole answer", async () => {

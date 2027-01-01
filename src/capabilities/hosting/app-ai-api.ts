@@ -223,7 +223,7 @@ export async function runWire(deps: AiDeps, caller: { companyId: string; tier: A
     const raw: unknown = answer instanceof Response ? JSON.parse(await answer.text()) : answer;
     // The gateway may wrap the answer ({ result, success })
     out = isObj(raw) && "result" in raw && "success" in raw ? raw.result : raw;
-    if (!isObj(out) || (call.viaResponses && (out.status === "failed" || !Array.isArray(out.output)))) throw new Error("no answer");
+    if (!isObj(out)) throw new Error("no answer");
   } catch {
     await settle(promptOnly, headerNeurons, false);
     throw new AiError("AI: the answer couldn't be read.", 502, "model_failed");
@@ -231,6 +231,11 @@ export async function runWire(deps: AiDeps, caller: { companyId: string; tier: A
   const meter = new UsageMeter(provider);
   meter.add(out);
   const use = meter.use(call.inTokens);
+  // (a 200 that says it failed: what it counted, else the prompt)
+  if (call.viaResponses && (out.status === "failed" || !Array.isArray(out.output))) {
+    await settle(use, null, false);
+    throw new AiError("AI: the answer couldn't be read.", 502, "model_failed");
+  }
   if (!meter.exact) use.output = Math.max(use.output, estimateTokens(JSON.stringify(out)));
   await settle(use, provider === "workers-ai" ? meter.neurons ?? (out.meta as Obj | undefined)?.neurons ?? headerNeurons : null);
   if (shape === "messages") return { json: { ...out, model } };

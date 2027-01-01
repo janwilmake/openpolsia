@@ -143,7 +143,9 @@ import { build, type Metafile } from "esbuild";
 // 1396: the poll asks a company's object which people on X it knows by name, so
 // the founder doesn't pay for one twice (30 Dec 2026, company-do.ts
 // socialXNames; the look itself, x-known.ts, is behind late()); 0.2 KB
-const MAX_FIRST_KB = 1396;
+// 1399: tools on a GPT that takes them on the Responses API only, translated there
+// and back (app-ai-wire.ts, in the AI path of every app), 1 Jan 2027; 3 KB
+const MAX_FIRST_KB = 1399;
 /** The app's own door and everything its sandbox calls (entry.ts exports) */
 const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "app-cache", "app-assets", "app-tail", "app-ai", "app-cron-runner", "app-import-runner"];
 // 381: App Provenance's second review (21 Dec 2026): the app's Link parsed
@@ -176,7 +178,8 @@ const DOOR = ["app-edge", "app-host", "app-region", "app-front", "app-files", "a
 // door was at 401.998
 // 404: an object at rest for a move (27 Dec 2026, app-host.ts rest), 1 KB
 // 406: ... and that mark is this release's only, and goes with its alarm
-const MAX_DOOR_KB = 406;
+// 409: tools on a GPT that takes them on the Responses API only (app-ai-wire.ts), 1 Jan 2027; 3 KB
+const MAX_DOOR_KB = 409;
 
 const options = {
   bundle: true,

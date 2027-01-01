@@ -73,7 +73,7 @@ export function budgetAlertText(kind: "warn" | "reached", s: UsageStatus, o: { a
   if (kind === "warn" && s.allowance && o.credit && w?.allowed) {
     return {
       title: "Your wallet credit now pays for your apps",
-      line: `Your account used this month's ${usd(FREE_ALLOWANCE_USD)} of free usage (all your companies together). From here your wallet credit pays, up to each company's monthly limit. You don't have to do anything: your apps keep running while there is credit.`,
+      line: `Your companies together used more than this month's ${usd(FREE_ALLOWANCE_USD)} of free usage. Your wallet credit pays for the rest, up to each company's monthly limit. You don't have to do anything: your apps keep running while there is credit.`,
       next: `The next free usage starts on ${resets}. In Claude, ask Open Polsia what costs most (appUsage) or what is left (wallet).`
     };
   }
