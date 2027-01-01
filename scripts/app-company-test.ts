@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import { fakeCompany } from "./app-fakes";
 import { APP_AUTH_API_HOST, COMPANY_PASS, appSessionSecret, sealForApp } from "../src/capabilities/hosting/app-auth";
 import { AppCompany } from "../src/capabilities/hosting/app-company";
-import { APP_COMPANY_LIMITS, credsOf, runAppCompany, resetAppCompanyBurst, signCompanyPass } from "../src/capabilities/hosting/app-company-run";
+import { APP_COMPANY_LIMITS, APP_COMPANY_MAIL, credsOf, runAppCompany, resetAppCompanyBurst, signCompanyPass } from "../src/capabilities/hosting/app-company-run";
 import { PASSES_LATER, teamShrank } from "../src/platform/team-shrank";
 import { CompanyTrash } from "../src/platform/trash";
 import { deleteForGood } from "./app-fakes";
@@ -29,7 +29,6 @@ import { handleMcpFileLink, makeFileLink, FILE_LINK_PATH } from "../src/mcp/mcp-
 import type { McpDeps } from "../src/mcp/mcp-tools";
 import { readFileSync } from "node:fs";
 import { fileObjects } from "./file-index-fakes";
-import { APP_COMPANY_MAIL } from "../src/capabilities/hosting/app-company-mail";
 import { APP_COMPANY_TOOL } from "../src/capabilities/hosting/app-company-run";
 import { toolRole } from "../src/platform/tool-roles";
 import { forgetSwitch } from "../src/platform/subprocessors";
@@ -37,7 +36,6 @@ import RECIPE from "../skills/start-my-business/customer-login.md";
 import { setPaid } from "./paid-fixture";
 import { CODE_SHOWN_MS, INBOX_PAGE, callItem, looksLikeCode, pageCursor, textItem } from "../src/capabilities/hosting/app-company-inbox";
 import { storeInboxMessages, type InboxMessage } from "../src/capabilities/social/inbox";
-import { wakeForMessages } from "../src/capabilities/social/inbox-wake";
 import { registerInboxProvider, InboxError } from "../src/capabilities/social/inbox-providers";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
 import { PHONE_AUTH_NAME } from "../src/capabilities/phone/phone-keys";
@@ -964,27 +962,6 @@ await test("phone and deletePhone: both regions in one list, page by page; a del
   } finally {
     globalThis.fetch = before;
     inboxCo.apps.deliverPhone = deliver;
-  }
-});
-
-await test("a new direct message tells our own company's phone app: which network and id, never the words; not an edit, a comment or another company's", async () => {
-  const sent: any[] = [];
-  let down = false;
-  const env: any = { DB, COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ fetch: async (r: Request) => { if (down) throw new Error("reset"); sent.push(await r.json()); return Response.json({ status: 204, contentType: "", body: "" }); } }) } };
-  const dm = { id: "sm_1", network: "whatsapp", kind: "dm" };
-  const slug = (v: string) => main.prepare("UPDATE company SET slug = ? WHERE id = 'c1'").run(v);
-  await wakeForMessages(env, "c1", [dm]);
-  assert.deepEqual(sent, [], "another company");
-  slug(APP_COMPANY_MAIL.company);
-  try {
-    await wakeForMessages(env, "c1", [{ ...dm, edited: true }, { ...dm, kind: "comment" }]);
-    assert.deepEqual(sent, []);
-    await wakeForMessages(env, "c1", [dm, { id: "sm_2", network: "instagram", kind: "dm" }, { ...dm, id: "sm_3", kind: "mention" }]);
-    assert.deepEqual(sent.map((x) => [x.app, x.env, x.path, x.body]), [["line", "production", "/phone/social", "Messages=whatsapp%3Asm_1%2Cinstagram%3Asm_2"]]);
-    down = true;
-    await wakeForMessages(env, "c1", [dm]);
-  } finally {
-    slug("acme");
   }
 });
 

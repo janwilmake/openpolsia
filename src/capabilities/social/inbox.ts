@@ -70,7 +70,6 @@ import {
 } from "./social";
 import { forgetSocialData, keptSince, pruneSocialData } from "./social-retention";
 import { unipileAgain } from "./unipile";
-import { wakeForMessages } from "./inbox-wake";
 import { companyDo } from "../../platform/company-region";
 
 export const INBOX_KINDS = ["comment", "mention", "dm", "review"] as const;
@@ -393,7 +392,6 @@ export async function storeSocialMessages(env: Env, companyId: string, msgs: Inb
   } catch {
     added = await store();
   }
-  await wakeForMessages(env, companyId, added);
   return added.length;
 }
 

@@ -33,7 +33,6 @@ import type { AppEnv } from "./app-serve";
 import type { CompanyApps } from "./apps";
 import type { ToolContext } from "../../mcp/tools/context";
 import { companyDo } from "../../platform/company-region";
-import { APP_COMPANY_MAIL } from "./app-company-mail";
 import { answerSocial, answerText, deletePhone, pageCursor, readPhone, readSocial } from "./app-company-inbox";
 
 /** The calls, and whether each writes. */
@@ -177,6 +176,13 @@ export const APP_COMPANY_TOOL: Record<AppCompanyOp, string> = {
   uploadFile: "uploadFiles",
   deleteFile: "deleteFile"
 };
+
+/** co.mail(): the company's own emails, for a mail app. Only the owner (the
+ *  MCP's listMail: every member), and for now only in this one app of our
+ *  own company, and only its live version: any member can deploy a preview,
+ *  and its code would read what the owner who opens it may see. Reading only:
+ *  an app sends through its own email. */
+export const APP_COMPANY_MAIL = { company: "firmkit", app: "mail", page: 50, bodyChars: 200_000, pageChars: 2_000_000 } as const;
 
 /** The request comes from the app's own origin: Sec-Fetch-Site, else its
  *  Origin against its Host (the helper's fromThisSite). */
