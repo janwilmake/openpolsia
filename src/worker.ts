@@ -663,6 +663,11 @@ const worker = {
     const www = wwwSiteOf(hostname);
     if (www) return Response.redirect(`https://${www}${url.pathname}${url.search}`, 301);
 
+    // --- mail.firmkit.ai: on to our own company's mail app. Only a redirect:
+    // app code never runs on the site's domain (hosts.ts). Not a feature for
+    // other companies or names ---
+    if (hostname === "mail.firmkit.ai") return Response.redirect("https://mail--firmkit.firmkit.cloud/", 302);
+
     // --- A former site (firmkit.cc): browsers' pages on to firmkit.ai; what
     // clients hold (MCP, OAuth, callbacks, webhooks, API) stays (brand.ts) ---
     const moved = formerSiteRedirect(request, url, hostname);
