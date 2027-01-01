@@ -113,7 +113,7 @@ export interface InboundMail {
   /** The names of its attachments: the files themselves are kept only for a
    *  company with a mail app (files) */
   attachments?: string[];
-  /** Resend: its files, also the pictures in its text */
+  /** Resend: its files, also the pictures in its text (Cloudflare's route: not kept) */
   files?: ReceivedFile[];
   /** The inbox keeps its files (mailbox.ts) */
   filesKept?: boolean;
@@ -614,7 +614,7 @@ export async function handleInboundMail(
   // off, or a rule sends this address elsewhere. It is in the inbox already:
   // what goes wrong here stops nothing
   if (!automated && !fromFounder && !fromMember && !copy && !opts.ruled && emailId && env.RESEND_API_KEY && env.BETTER_AUTH_SECRET && !(before && (await env.DB.prepare(`SELECT 1 AS x FROM mail_inbound_seen WHERE email_id = ?`).bind(did("owner")).first().catch(() => null)))) {
-    const sent = forwardToOwner({ DB: env.DB, RESEND_API_KEY: env.RESEND_API_KEY, BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET, APP_MAIL_OFF: env.APP_MAIL_OFF }, company.id, { ...mail, filesKept: mailbox }, emailId).then(
+    const sent = forwardToOwner({ DB: env.DB, RESEND_API_KEY: env.RESEND_API_KEY, BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET, APP_MAIL_OFF: env.APP_MAIL_OFF }, company.id, { ...mail, filesKept: mailbox && !!mail.files?.length }, emailId).then(
       async (r) => {
         console.log("mail to the owner:", r);
         if (mail.receivedId) await note("owner").catch(() => null);

@@ -2618,6 +2618,10 @@ await test("copies: draftReply, reply cards and sendMail never answer a copy fro
   let r: any = await decideCard(sender, d.card.id, "approve");
   assert.ok(!("error" in r), JSON.stringify(r));
   assert.equal(sent("/emails").length, 1, "the reply-all's reply went");
+  // Sent under the card's id: a draft keeps its id. An id that is taken: a new one
+  assert.equal((c.db.prepare(`SELECT body FROM email WHERE id = ? AND origin = 'sent'`).get(d.card.id) as any)?.body, "Here is our price");
+  out = await sendCompanyEmail(sender, { to: "b@customer.example", subject: "Re: Hello", body: "Once more" }, { emailId: d.card.id });
+  assert.ok(out.sent && out.email_id && out.email_id !== d.card.id, JSON.stringify(out));
 
   // The copy's Reply-To counts like its From
   c.db.prepare(`INSERT INTO email (id, subject, body, from_addr, reply_to, to_addr, origin, needs_reply, created_at, copy_of) VALUES ('form1', 'Quote', 'text', 'noreply@forms.example', 'c@customer.example', 'acme@openpolsia.app', 'external', 0, ?, 'you@theirco.com')`).run(now);

@@ -36,6 +36,7 @@ import { MAILBOX_COMPANY } from "../email/mail";
 import { readyThreads } from "../email/mailbox";
 import { filesOf, mailFile } from "../email/mail-files";
 import { FILE_LINK_TTL_MS, makeFileLink } from "../../mcp/mcp-files";
+import { CARD_TABLE_SQL } from "../../platform/cards";
 import { companyDo } from "../../platform/company-region";
 
 /** The calls, and whether each writes. */
@@ -288,10 +289,13 @@ export async function runAppCompany(
   const tool = APP_COMPANY_TOOL[op];
   const write = APP_COMPANY_OPS[op];
   const path = write || op === "readFile" || op === "fileLink" ? cleanPath(args[0]) : null;
+  // The files of the company's emails (mail-files.ts): only by mailFile, not for a member's other app
+  const mailsOwn = deps.companySlug === MAILBOX_COMPANY && /^mail(\/|$)/.test(path ?? (op === "listFiles" ? cleanPath(args[0]) : null) ?? "");
   const audit = (ok: boolean) =>
     write
       ? recordAudit(deps.db, { companyId: deps.companyId, kind: "user", actorId: person.userId, label: who.email, via: `app ${app}`.slice(0, 64), signedIn: "app sign-in", action: tool === "uploadFiles" ? "uploadFile" : tool, detail: path ? `path: ${path}` : null, ok })
       : Promise.resolve();
+  if (mailsOwn) return (await audit(false), fail("The files of the company's emails aren't open to apps.", 403));
   const ofMail = op === "mail" || op === "mailFile";
   if (ofMail && (deps.companySlug !== APP_COMPANY_MAIL.company || app !== APP_COMPANY_MAIL.app || env !== "production")) return fail("env.COMPANY has no mail for this app.", 404);
   const need = ofMail ? "owner" : toolRole(tool, {});
@@ -393,7 +397,7 @@ export async function runAppCompany(
       const first = args[0] === undefined || args[0] === null;
       const cursor = first ? null : /^([0-9TZ:.-]{10,30})\|([\w-]{1,64})$/.exec(str(args[0], 100) ?? "");
       if (!first && !cursor) return fail("mail(cursor): the cursor of the page before, or nothing for the newest.", 400);
-      out = { ok: true, data: readMail(sql, cursor ? { at: cursor[1], id: cursor[2] } : null) };
+      out = { ok: true, data: cursor ? readMail(sql, { at: cursor[1], id: cursor[2] }) : { ...readMail(sql, null), waiting: waitingReplies(sql) } };
       break;
     }
     case "mailFile": {
@@ -437,6 +441,19 @@ export async function runAppCompany(
   }
   await audit("ok" in out);
   return out;
+}
+
+/** The drafted replies that wait for the founder in Approvals (draftReply),
+ *  newest first. Approved, one is sent under the same id (cards.ts); one
+ *  that was sent though its card waits again (a restart) is left out. To
+ *  show only: it is changed, sent or rejected in Approvals. */
+function waitingReplies(sql: any): Record<string, unknown>[] {
+  sql.exec(CARD_TABLE_SQL);
+  return [...sql.exec(
+    `SELECT id, payload ->> '$.to' AS "to", coalesce(payload ->> '$.subject', '') AS subject, substr(coalesce(payload ->> '$.body', ''), 1, ?) AS body, payload ->> '$.inReplyToEmailId' AS inReplyTo, created_at AS at
+     FROM card WHERE kind = 'email_reply' AND status = 'pending' AND CASE WHEN json_valid(payload) THEN payload ->> '$.to' END IS NOT NULL AND id NOT IN (SELECT id FROM email) ORDER BY created_at DESC LIMIT 100`,
+    APP_COMPANY_MAIL.bodyChars
+  )];
 }
 
 /** The company's emails, newest first, a page at a time. As they are
@@ -624,7 +641,7 @@ export class AppCompanySession extends RpcTarget {
   usage() {
     return sessionCall(this, "usage", []);
   }
-  /** The company's emails, newest first: { emails: [{ id, sent, from, to, replyTo, subject, body, cut, at, files: [{ n, name, path, size, type, inline }] }], cursor }; cursor: the next page, or null. Only our own company's mail app (APP_COMPANY_MAIL) */
+  /** The company's emails, newest first: { emails: [{ id, sent, from, to, replyTo, subject, body, cut, at, files: [{ n, name, path, size, type, inline }] }], cursor }; cursor: the next page, or null; the first page also has waiting: [{ id, to, subject, body, inReplyTo, at }], the drafted replies that wait in Approvals (sent, one keeps its id). Only our own company's mail app (APP_COMPANY_MAIL) */
   mail(cursor?: string) {
     return sessionCall(this, "mail", [cursor]);
   }

@@ -223,12 +223,16 @@ export function storeInbound(
   if (body.more) {
     try {
       threadMail(sql, id, body.more);
-      if (body.more.files?.length && body.received_id) {
-        noteFiles(sql, id, body.received_id, body.more.files);
-        files = { files: true };
-      }
     } catch (e) {
       console.error("email not put in a thread", String(e).slice(0, 200));
+    }
+  }
+  if (body.more?.files?.length && body.received_id) {
+    try {
+      noteFiles(sql, id, body.received_id, body.more.files);
+      files = { files: true };
+    } catch (e) {
+      console.error("files of an email not noted", String(e).slice(0, 200));
     }
   }
   const answer = { id, ...(copy ? { copy } : {}) };

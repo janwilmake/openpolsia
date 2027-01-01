@@ -633,6 +633,18 @@ await test("mail: our own company's mail app reads the company's emails for the 
   assert.deepEqual(one.emails.slice(0, 2).map((e: any) => [e.id, e.sent, e.cut, e.body.length, e.replyTo]), [["long", false, true, APP_COMPANY_MAIL.bodyChars, "other@x.example"], ["s1", true, false, 7, null]]);
   const two = (await call(OWNER, [one.cursor])).data;
   assert.equal(two.cursor, null);
+  // The drafted replies that wait in Approvals: on the first page
+  assert.deepEqual([one.waiting, "waiting" in two], [[], false]);
+  const card = (id: string, kind: string, status: string, payload: string) => f.sql.exec("INSERT INTO card (id, kind, title, payload, status, created_at) VALUES (?, ?, 'T', ?, ?, '2026-12-05T10:00:00.000Z')", id, kind, payload, status);
+  const reply = JSON.stringify({ to: "ann@x.example", subject: "Re: Hello", body: "Hi Ann", inReplyToEmailId: "long" });
+  card("w1", "email_reply", "pending", reply);
+  card("w2", "email_reply", "done", reply);
+  card("w3", "email_reply", "rejected", reply);
+  card("w4", "decision", "pending", reply);
+  card("w5", "email_reply", "pending", "not json");
+  // Sent, but a restart put its card back
+  card("s1", "email_reply", "pending", reply);
+  assert.deepEqual((await call(OWNER)).data.waiting, [{ id: "w1", to: "ann@x.example", subject: "Re: Hello", body: "Hi Ann", inReplyTo: "long", at: "2026-12-05T10:00:00.000Z" }]);
   const ids = [...one.emails, ...two.emails].map((e: any) => e.id);
   assert.equal(ids.length, APP_COMPANY_MAIL.page + 12);
   assert.equal(new Set(ids).size, ids.length, "each once");
@@ -695,6 +707,8 @@ await test("mail: our own company's mail app reads the company's emails for the 
     for (const [args, status] of [[["z", 2], 404], [["nothing", 1], 404], [["z", "x"], 400], [[], 400]] as const) assert.equal((await file(OWNER, [...args])).status, status);
     assert.equal((await file(OWNER, ["z", 1], "admin")).status, 404);
     assert.equal((await file(OWNER, ["z", 1], APP_COMPANY_MAIL.app, "preview")).status, 404);
+    // Not by the calls every member's app has
+    for (const [op, a] of [["listFiles", "mail/"], ["listFiles", "/mail/z/"], ["readFile", "mail/z/1.pdf"], ["fileLink", "mail/z/1.pdf"], ["deleteFile", "mail/z/1.pdf"]]) assert.equal((await ask(op, [a], { co: f, app: APP_COMPANY_MAIL.app, pass: await passFor(MEMBER, { co: f, app: APP_COMPANY_MAIL.app }) })).status, 403, `${op} ${a}`);
     await r2.delete("c1/files/mail/z/1.pdf");
     assert.match((await file(OWNER, ["z", 1])).error, /was deleted/);
   } finally {

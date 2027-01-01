@@ -200,10 +200,14 @@ await test("files of an email are copied from Resend into the company's files; w
   const real = globalThis.fetch;
   const asked: string[] = [];
   let hosts: Record<string, string> = { f1: "https://inbound-cdn.resend.com/f1", f2: "https://evil.example/f2", f3: "https://inbound-cdn.resend.com/f3", f4: "https://inbound-cdn.resend.com/f4" };
+  let status = 200;
   globalThis.fetch = (async (url: any, init: any) => {
     asked.push(String(url));
-    const api = /^https:\/\/api\.resend\.com\/emails\/receiving\/r1\/attachments\/(f\d)$/.exec(String(url));
-    if (api) return (assert.equal(init.headers.Authorization, "Bearer re_test"), Response.json({ id: api[1], download_url: hosts[api[1]], size: 5 }));
+    if (String(url).startsWith("https://api.resend.com/emails/receiving/r1/attachments?")) {
+      assert.equal(init.headers.Authorization, "Bearer re_test");
+      if (status !== 200) return new Response("{}", { status });
+      return Response.json({ object: "list", data: Object.entries(hosts).map(([id, download_url]) => ({ id, download_url, size: 5 })) });
+    }
     assert.equal(init.redirect, "manual");
     assert.equal(init.headers, undefined, "our key goes to Resend's API only");
     if (/f4$/.test(String(url))) return new Response(null, { status: 302, headers: { location: "https://evil.example/" } });
@@ -211,8 +215,17 @@ await test("files of an email are copied from Resend into the company's files; w
     return new Response(text, { headers: { "content-length": String(text.length), "content-type": "text/html" } });
   }) as typeof fetch;
   try {
+    // Resend down: nothing yet; then with the next email
+    status = 500;
     await keepFiles(at, id);
+    assert.equal(stored.size, 0);
+    status = 200;
+    asked.length = 0;
+    // (opened meanwhile: copied once)
+    await Promise.all([keepFiles(at, "the next one"), mailFile(at, id, 1)]);
     assert.deepEqual([...stored], [[`c1/files/mail/${id}/1.pdf`, "%PDF-"], [`c1/files/mail/${id}/3.png`, "png"]]);
+    assert.equal(asked.filter((u) => u.endsWith("/f1")).length, 1);
+    assert.equal(asked.filter((u) => u.includes("api.resend.com")).length, 2, "one call to Resend for all files of an email");
     assert.equal(grown, 8);
     assert.ok(!asked.some((u) => u.includes("evil.example")), "no other host is asked");
     assert.deepEqual(filesOf(c.sql, [id, "nothing"]).get(id)!.map((f) => [f.n, f.name, f.type, f.inline]), [[1, "Price list.pdf", "application/pdf", undefined], [2, "away.txt", "text/plain", undefined], [3, "logo.png", "image/png", true], [4, "moved.pdf", "application/pdf", undefined]]);
@@ -226,6 +239,22 @@ await test("files of an email are copied from Resend into the company's files; w
     await mailFile(at, id, 1);
     assert.deepEqual([stored.size, asked.length], [0, before]);
     for (const [e, n] of [[id, 9], ["nothing", 1]] as const) assert.equal(((await mailFile(at, e, n)) as any).status, 404);
+    // Gone at Resend: said so, and not asked again
+    status = 404;
+    assert.match(((await mailFile(at, id, 4)) as any).error, /doesn't have it any more/);
+    const gone = asked.length;
+    assert.equal(((await mailFile(at, id, 4)) as any).status, 404);
+    assert.equal(asked.length, gone);
+    // The day's bytes: the rest waits until it is opened
+    status = 200;
+    const big = storeInbound(c.sql, { subject: "Big", body: "t", from_addr: "ann@x.example", to_addr: OURS, origin: "external", received_id: "r1b", more: { files: [{ id: "f1", name: "big.pdf", size: MAIL_FILES.bytesPerDay + 1 }] } }).answer.id;
+    c.db.prepare("UPDATE email_file SET received_id = 'r1' WHERE email_id = ?").run(big);
+    await keepFiles(at, big);
+    assert.equal(c.get("SELECT kept FROM email_file WHERE email_id = ?", big).kept, 0);
+    assert.equal(((await mailFile(at, big, 1)) as any).size, 5);
+    // The company is deleted meanwhile: no error
+    c.db.exec("DROP TABLE email_file");
+    await keepFiles(at, id);
   } finally {
     globalThis.fetch = real;
   }
