@@ -26,7 +26,7 @@ import { companyPath } from "../../platform/company-path";
 import { releaseDailyAmount, reserveDailyLimit } from "../../platform/caps";
 import { mailName, personName, posesAsUs } from "../../platform/invite-why";
 import { alertOwner } from "../../platform/owner-alert";
-import { isReviewAddress } from "../../platform/review-login";
+import { isReviewAddress, type ReviewEnv } from "../../platform/review-login";
 import { ipPrefix } from "../../platform/sign-in";
 import { brandOfHost, type Brand } from "../../platform/brand";
 import type { Env } from "../../platform/types";
@@ -69,7 +69,7 @@ export interface RegistrantProof {
 /** Whether this buyer may register a domain with this address: its proof,
  *  null (not confirmed), or an error when that can't be read (then nothing
  *  is bought). */
-export async function registrantProof(env: Pick<Env, "DB" | "REVIEW_LOGIN">, o: { userId: string; email: string }, now = Date.now()): Promise<RegistrantProof | null | { error: string }> {
+export async function registrantProof(env: Pick<Env, "DB"> & ReviewEnv, o: { userId: string; email: string }, now = Date.now()): Promise<RegistrantProof | null | { error: string }> {
   const email = lower(o.email);
   try {
     const own = await env.DB.prepare(`SELECT 1 AS x FROM "user" WHERE id = ? AND lower(email) = ? AND emailVerified = 1`).bind(o.userId, email).first();
@@ -86,7 +86,7 @@ export async function registrantProof(env: Pick<Env, "DB" | "REVIEW_LOGIN">, o: 
 
 /** The address on the purchase page: confirmed, or not yet, and whose the
  *  buyer said it is when they last asked (client). Never throws. */
-export async function registrantState(env: Pick<Env, "DB" | "REVIEW_LOGIN">, o: { userId: string; email: string }): Promise<{ confirmed: boolean; client: boolean }> {
+export async function registrantState(env: Pick<Env, "DB"> & ReviewEnv, o: { userId: string; email: string }): Promise<{ confirmed: boolean; client: boolean }> {
   const proof = await registrantProof(env, o);
   const last = await env.DB.prepare(`SELECT client FROM registrant_email_link WHERE email = ? AND user_id = ? ORDER BY created_at DESC LIMIT 1`)
     .bind(lower(o.email), o.userId)
