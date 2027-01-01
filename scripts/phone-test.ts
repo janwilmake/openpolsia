@@ -25,6 +25,7 @@ import {
   releaseNumber,
   meterPhoneUsage,
   phoneTick,
+  phoneHandedOver,
   setDailyCap,
   phoneAccount,
   phoneView,
@@ -622,6 +623,37 @@ await test("the 15-minute tick: the cap stops for the day and lifts the next; mo
   g.db.exec(`DELETE FROM "company" WHERE id = 'c1'`);
   await phoneTick(envOf(g.d1));
   assert.equal((await phoneAccount(g.d1, "c1"))!.status, "closed");
+});
+
+await test("a handover: an owner without a card has the phone stopped at once, with all the days to add one; one with a card keeps it running", async () => {
+  resetTwilio();
+  const { db, d1 } = freshDb(30);
+  const env = envOf(d1);
+  assert.ok((await enablePhone(env, "c1")).ok);
+  assert.ok((await buyNumber(env, "c1", { number: "+14155550100" })).ok);
+  await phoneHandedOver(env, "c1");
+  assert.equal((await phoneAccount(d1, "c1"))!.status, "active", "the new owner has a card");
+  setPaid(db, "u1", false);
+  const t0 = Date.now();
+  await phoneHandedOver(env, "c1", t0);
+  let row = (await phoneAccount(d1, "c1"))!;
+  assert.deepEqual([row.status, row.suspend_reason, tw.accountStatus], ["suspended", "plan", "suspended"]);
+  // Stopped for 13 days under the old owner: the new one's 14 days start now
+  const later = t0 + (PHONE.graceDays - 1) * DAY;
+  await phoneHandedOver(env, "c1", later);
+  row = (await phoneAccount(d1, "c1"))!;
+  assert.equal(row.suspended_at, new Date(later).toISOString());
+  assert.equal((await liveNumbers(d1, "c1"))[0].release_after, new Date(later + PHONE.graceDays * DAY).toISOString());
+  await phoneTick(env, later + 2 * DAY);
+  assert.equal((await phoneAccount(d1, "c1"))!.status, "suspended", "not released on the old owner's day");
+  // Stopped at the month's cap long ago: for the card from now on, its days from now too
+  db.exec(`UPDATE phone_account SET suspend_reason = 'month', suspended_at = '2026-01-01T00:00:00.000Z'; UPDATE phone_number SET release_after = NULL`);
+  const last = later + 3 * DAY;
+  await phoneHandedOver(env, "c1", last);
+  await phoneTick(env, last + DAY);
+  row = (await phoneAccount(d1, "c1"))!;
+  assert.deepEqual([row.status, row.suspend_reason, row.suspended_at], ["suspended", "plan", new Date(last).toISOString()]);
+  assert.equal((await liveNumbers(d1, "c1")).length, 1, "its number is kept");
 });
 
 await test("the gate: an owner without auto-charge is stopped (grace), back when past the gate again; the cap can be set within bounds and remakes the trigger", async () => {

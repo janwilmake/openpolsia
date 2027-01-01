@@ -607,13 +607,13 @@ async function companyOf(db: D1Database, userId: string, flow: StartFlow | null)
 
 /** Someone joined a company by an invite (mcp-members.ts): the same steps
  *  from here, which AI, connect it, then the first message for that
- *  company. Where they go on: the last step when an AI is connected. byLink
- *  (invite-link.ts, a friend on a phone): straight to their AI, without the
- *  socials first (they stay on /account). */
-export async function startForMember(env: Env, request: Request, userId: string, companyId: string, brand: Brand, o: { byLink?: boolean } = {}): Promise<string> {
+ *  company. Where they go on: the last step when an AI is connected. aiFirst
+ *  (invite-link.ts, a friend on a phone; a handover's new owner): straight to
+ *  their AI, without the socials first (they stay on /account). */
+export async function startForMember(env: Env, request: Request, userId: string, companyId: string, brand: Brand, o: { aiFirst?: boolean } = {}): Promise<string> {
   const lang = chosenLang(request) ?? browserLang(request.headers.get("accept-language")) ?? DEFAULT_LANG;
   await noteFlow(env.DB, userId, { method: INVITED, companyId, lang, brand });
-  return o.byLink ? aiStep(env.DB, userId) : stepsFor(env, userId);
+  return o.aiFirst ? aiStep(env.DB, userId) : stepsFor(env, userId);
 }
 
 /** Their own social accounts first, once (socialsToAdd), then their AI */

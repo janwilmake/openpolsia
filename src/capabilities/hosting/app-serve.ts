@@ -963,7 +963,7 @@ export function codePaused(rec: AppRecord, read: boolean): boolean {
 
 /** A worker version has website pages to serve as files: index.html in its
  *  assets folder, or at the top without one. */
-export function hasWebsite(v: RecordVersion): boolean {
+export function hasWebsite(v: Pick<RecordVersion, "files" | "assets">): boolean {
   return v.files.includes(v.assets ? inDir(v.assets.dir, "index.html") : "index.html");
 }
 

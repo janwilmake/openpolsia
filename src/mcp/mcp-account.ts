@@ -1183,7 +1183,7 @@ async function billingV3(request: Request, env: Env, url: URL, user: { id: strin
         monthly && ["trialing", "active", "paused", "past_due"].includes(monthly.status)
           ? { amountUsd: monthly.amount_cents / 100, status: monthly.status, nextChargeOn: monthly.next_charge_at ? monthly.next_charge_at.slice(0, 10) : null }
           : null,
-      monthlyAsk: Number.isFinite(ask) && ask >= MONTHLY.min && ask <= MONTHLY.max ? Math.round(ask) : MONTHLY.defaultUsd,
+      monthlyAsk: Number.isFinite(ask) && ask >= MONTHLY.min && ask <= MONTHLY.max ? Math.round(ask) : undefined,
       monthlyMin: MONTHLY.min,
       monthlyMax: MONTHLY.max,
       bonusUsd: MONTHLY.bonusUsd,

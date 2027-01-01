@@ -273,7 +273,7 @@ async function answerLink(request: Request, env: Env, ctx: Pick<ExecutionContext
   const path = INVITE_PATH + token;
   const view = viewOf(request, url, path);
   const post = request.method === "POST";
-  const onward = async (userId: string) => see(await askAfterJoin(env, userId, row.company_id, await startForMember(env, request, userId, row.company_id, view.brand, { byLink: true })));
+  const onward = async (userId: string) => see(await askAfterJoin(env, userId, row.company_id, await startForMember(env, request, userId, row.company_id, view.brand, { aiFirst: true })));
   const user = session ? { id: session.user.id, email: String(session.user.email || ""), name: session.user.name } : null;
   const joined = (u: NonNullable<typeof user>) => {
     ctx.waitUntil(tellJoined(env, url, row, u));

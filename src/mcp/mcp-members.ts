@@ -44,6 +44,11 @@
 //   owner's wallet and their hold goes back; the company's wallet cap is
 //   reset. For the rest of that month it runs on its included amount; from
 //   the next month on the new owner's wallet pays (default cap).
+// - The card: none is asked to take a company over (Jan, 1 Jan 2027: first
+//   they get to their company with their own AI). What needs one pauses until
+//   they add it (withoutCard; the same rules as for any owner who loses it:
+//   phone.ts, mail-domain.ts, apps.ts freeWorkerNeeds): nothing runs on the
+//   old owner's wallet, and the page and the email say what pauses.
 // - Live payments: a Stripe account never changes hands. Set up in the new
 //   owner's name (setupPayments for: the link went to their verified email)
 //   they stay on, nothing changes at Stripe, and the owner's live powers
@@ -73,7 +78,8 @@
 import { LINKS_LATER, PASSES_LATER, teamLinksOff, teamShrank } from "../platform/team-shrank";
 import { requireResend } from "../platform/dpa-waits";
 import { attestations, customerDataSince } from "../platform/customer-data";
-import { PAID_THINGS, autoChargeOf, usesPaidThings } from "../platform/pricing";
+import { GATE_GRACE_DAYS, autoChargeOf } from "../platform/pricing";
+import { meterPhoneUsage, phoneHandedOver } from "../capabilities/phone/phone";
 import { shownAction, workingTools } from "./tool-surface";
 import { ACTIVITY_MAX, readActivity, recordAudit, type SignIn, signInOf } from "../platform/audit";
 import { endOthers } from "../platform/connect-back";
@@ -87,7 +93,7 @@ import { companyBrand, linkSite } from "../platform/brand";
 import { TASK_MAX, WHY_MAX, companyCard, foreignAddress, inviteMail, posesAsUs, oneLine, personName, saveInviteWhy, whyOfInvite, whysOfCompany } from "../platform/invite-why";
 import { FEW_MAX, acceptInvite, cameByLink, isFew, joinedByFew, seatsUsed } from "../platform/invite-accept";
 import { BACK_PATH, backCookie, waitingPath } from "../platform/key-path";
-import { startForMember } from "../platform/start-flow";
+import { START_PATH, startForMember } from "../platform/start-flow";
 import { askAfterJoin } from "../platform/ai-confirm";
 import { INVITE_PATH, closedLink, emailReadyLink, hashOf, inviteLinkPage, makeInviteLink, mask, newInviteId, randomToken, sharePath, takeInvite, teamNote, userOf } from "../platform/invite-link";
 import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
@@ -243,10 +249,38 @@ type HandoverCarries = Awaited<ReturnType<typeof transferCarries>>;
 
 /** The plan, for the old owner or the new one (pricing v3, pricing.ts:
  *  companies are free; the owner pays its use). */
-function planLine(to: "owner" | "new", origin: string): string {
+function planLine(to: "owner" | "new"): string {
   return to === "owner"
-    ? "Companies are free: nothing to move. Once they accept, they pay for what it uses (their card with auto-recharge, if it uses paid things); until then you do."
-    : `Companies are free. From now on you pay for what it uses (above the free allowance); worker apps, phone, ads and email on its own domain need your card with auto-recharge (${billingUrl(origin)}).`;
+    ? "Companies are free: nothing to move. Once they accept, they pay for what it uses; until then you do. They need no card to accept."
+    : "Companies are free. From now on you pay for what it uses (above the free allowance). You need no card to take it over: add one later, if you want something that needs it.";
+}
+
+const list = (l: string[]) => (l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}`);
+
+/** What pauses at the handover while the new owner has no card, in one
+ *  line, or null: nothing of it needs one. */
+async function withoutCard(env: Env, companyId: string, c: HandoverCarries): Promise<string | null> {
+  // Its apps could run before cards were asked for (plan.ts COMPANY_PAID_SQL): they still do
+  const old = await env.DB.prepare(`SELECT 1 AS x FROM v3_grandfather WHERE company_id = ?`).bind(companyId).first().catch(() => null);
+  const apps = old
+    ? []
+    : await Promise.resolve()
+        .then(() => stubOf(env, companyId).appsNeedCard())
+        .then((a) => (Array.isArray(a) ? a : null))
+        .catch((e) => (console.error("handover: apps not read", String(e).slice(0, 120)), null));
+  const whole = (apps ?? []).filter((a) => !a.pages && a.app !== "site").map((a) => a.app);
+  const what = [
+    ...(apps === null ? ["apps that need a card"] : []),
+    ...(apps?.some((a) => a.pages) ? ["the website's forms and sign-in (its pages stay up)"] : []),
+    ...(apps?.some((a) => a.app === "site" && !a.pages) ? ["the website"] : []),
+    ...(whole.length ? [`the app${whole.length === 1 ? "" : "s"} ${list(whole)}`] : []),
+    ...(c.calls && !old ? ["what its apps fetch from other sites"] : []),
+    ...(c.phone ? ["its phone"] : []),
+    ...(c.mail.length ? [`email on ${list(c.mail)}`] : [])
+  ];
+  if (!what.length) return null;
+  const gone = [...(c.phone ? ["the phone number is given up for good"] : []), ...(c.mail.length ? ["that email is removed"] : [])];
+  return `Until you add a card, this pauses: ${list(what)}.${gone.length ? ` After ${GATE_GRACE_DAYS} days without one, ${list(gone)}.` : ""}`;
 }
 
 /** Live payments: whether they come along (blockers were checked before). */
@@ -264,14 +298,16 @@ function paymentsLine(c: HandoverCarries, to: "owner" | "new"): string {
       : "Live payments: you set them up in your own name (setupPayments).";
 }
 
-/** What moves, for the old owner (the tool's answer). */
-function movesForOwner(c: HandoverCarries, origin: string) {
+/** What moves, for the old owner (the tool's answer). cardless: withoutCard,
+ *  the same whether the other has a card: that is not theirs to know. */
+function movesForOwner(c: HandoverCarries, cardless: string | null) {
   return {
-    plan: planLine("owner", origin),
+    plan: planLine("owner"),
+    ...(cardless ? { withoutCard: `If the new owner has no card, they read: "${cardless}"` } : {}),
     wallet: "Usage so far is booked to the founder's wallet. The rest of this month: the included amount only. From next month: the new owner's wallet pays its phone and app usage.",
     payments: paymentsLine(c, "owner"),
     ...(c.domains.length
-      ? { domains: `${c.domains.join(", ")}: registered in their name, so they come along. Renewals come from their usage wallet from now on (they keep a card with auto-recharge); yours is no longer charged.` }
+      ? { domains: `${c.domains.join(", ")}: registered in their name, so they come along. Renewals come from their usage wallet from now on (they add a card before the next one); yours is no longer charged.` }
       : {}),
     ...(c.catchalls.length ? { subdomains: `Every subdomain of ${c.catchalls.join(", ")} goes to an app in another company than the domain: that stops when they accept. To keep it, move the app or the domain first (moveToCompany).` } : {}),
     ...(c.ownKeys ? { secrets: "Secrets on your account (not the company's) stop reaching its apps." } : {}),
@@ -282,16 +318,18 @@ function movesForOwner(c: HandoverCarries, origin: string) {
 /** "jan@x.com", at the start of a sentence "The owner" */
 const named = (from: string) => (from === "the owner" ? "The owner" : from);
 
-/** What moves, for the new owner (the email and the page), one line each. */
-function movesForNew(c: HandoverCarries, from: string, origin: string): string[] {
+/** What moves, for the new owner (the email and the page), one line each.
+ *  pauses: withoutCard, null when they have a card. */
+function movesForNew(c: HandoverCarries, from: string, pauses: string | null): string[] {
   return [
     `Its apps, documents, email, domains, files and repos stay as they are${c.ownKeys ? `; keys on ${from}'s own account stop working in its apps` : ""}.`,
     ...(c.phone ? [`Calls to its phone may still ring ${from}'s mobile: ask your AI to change it.`] : []),
-    planLine("new", origin),
+    planLine("new"),
+    ...(pauses ? [pauses] : []),
     `Usage so far is paid from ${from}'s wallet; the rest of this month runs on the included amount only. From next month your wallet pays its phone and app usage above what's included.`,
     paymentsLine(c, "new"),
     ...(c.catchalls.length ? [`The subdomains of ${c.catchalls.join(", ")} stop going to its app: the domain and the app are in different companies.`] : []),
-    ...(c.domains.length ? [`${c.domains.join(", ")}: registered in your name. Renewals come from your usage wallet: keep a card with auto-recharge on your billing page.`] : [])
+    ...(c.domains.length ? [`${c.domains.join(", ")}: registered in your name. Renewals come from your usage wallet: add a card before the next one (we email you the date).`] : [])
   ];
 }
 
@@ -300,12 +338,13 @@ type Stub = {
   teamOwner(email: string, name: string): Promise<void>;
   teamCloseCards(actions: string[], why: string): Promise<number>;
   appWalletFinal(): Promise<unknown>;
+  appsNeedCard(): Promise<{ app: string; pages: boolean }[]>;
 };
 const stubOf = (env: Env, companyId: string) => companyDo(env, companyId) as unknown as Stub;
 /** The handover email: what moves, the link, who may use it. A letter
  *  from the owner, sent by us for them (PlatformEmail.sentFor), as the
  *  invite (invite-why.ts inviteMail). */
-function handoverMailOf(v: { to: string; url: string; company: string; by: { email: string; name: string | null; verified?: boolean }; carries: HandoverCarries; origin: string; invite: boolean; days: number }) {
+function handoverMailOf(v: { to: string; url: string; company: string; by: { email: string; name: string | null; verified?: boolean }; carries: HandoverCarries; pauses: string | null; invite: boolean; days: number }) {
   const name = personName(v.by.name);
   const from = name || v.by.email;
   // (one that could pass for us isn't said: invite-why.ts)
@@ -319,7 +358,7 @@ function handoverMailOf(v: { to: string; url: string; company: string; by: { ema
       `${name ? `${name} (${v.by.email})` : v.by.email} wants to hand ${v.company} over to you on OpenPolsia: you would own it.`,
       "",
       "What moves to you:",
-      ...movesForNew(v.carries, from, v.origin).map((l) => `- ${l}`),
+      ...movesForNew(v.carries, from, v.pauses).map((l) => `- ${l}`),
       `- You choose whether ${from} stays as an admin to help.`,
       "",
       `Review and accept: ${v.url}`,
@@ -330,7 +369,6 @@ function handoverMailOf(v: { to: string; url: string; company: string; by: { ema
       "",
       `Sent by OpenPolsia for ${from}`
     ].join("\n"),
-    look: { links: [{ url: billingUrl(v.origin), words: "your card with auto-recharge" }] },
     sentFor: { name, email: v.by.email, verified: !!v.by.verified }
   };
 }
@@ -555,7 +593,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
   const by = `${me.email}`;
   const days = INVITE_TTL_MS / 86400_000;
 
-  const handoverMail = (to: string, url: string, carries: HandoverCarries, invite = false) => handoverMailOf({ to, url, company: c.name, by: me, carries, origin: state.origin, invite, days: TRANSFER_TTL_MS / 86400_000 });
+  const handoverMail = (to: string, url: string, carries: HandoverCarries, pauses: string | null, invite = false) => handoverMailOf({ to, url, company: c.name, by: me, carries, pauses, invite, days: TRANSFER_TTL_MS / 86400_000 });
 
   /** A handover, an admin invite, a member made admin: only the founder's
    *  own confirm in their browser, with a passkey (confirmations.ts). Nothing
@@ -624,6 +662,8 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     const blockers = await transferBlockers(db, c.id, p.user_id);
     if (blockers.length) return fail(`Not yet: the company can't go to ${p.email} until this is settled.`, { blockers });
     const carries = await transferCarries(db, c.id, p.user_id);
+    const cardless = await withoutCard(env, c.id, carries);
+    const pauses = (await autoChargeOf(db, p.user_id)).ready ? null : cardless;
     if (!(await reserveDailyLimit(db, `team_transfer:${c.id}`, TRANSFERS_PER_DAY))) return fail(`Limit: ${TRANSFERS_PER_DAY} transfer proposals a day. Try again tomorrow (UTC).`);
     const token = randomToken("opxf_");
     const now = Date.now();
@@ -631,7 +671,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       return fail((await otherHandover()) || "Another handover opened just now: list shows it.");
     }
     const url = state.origin + TRANSFER_PATH + token;
-    const emailed = await sendPlatformEmail(env.RESEND_API_KEY, { ...handoverMail(p.email, url, carries), brand: await companyBrand(db, c.id) }, `team-transfer:${c.id}:${now}`).catch(() => false);
+    const emailed = await sendPlatformEmail(env.RESEND_API_KEY, { ...handoverMail(p.email, url, carries, pauses), brand: await companyBrand(db, c.id) }, `team-transfer:${c.id}:${now}`).catch(() => false);
     waitUntil(teamNote(env, c.id, `${by} proposed ${p.email} as the new owner.`));
     return answer({
       proposed: p.email,
@@ -639,7 +679,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       url,
       expiresAt: new Date(now + TRANSFER_TTL_MS).toISOString(),
       emailed,
-      moves: movesForOwner(carries, state.origin),
+      moves: movesForOwner(carries, cardless),
       note: `${emailed ? "We emailed them the link." : "The email didn't go out: give them the link yourself."} Nothing changes until they accept, signed in. cancelTransfer withdraws it.`
     });
   };
@@ -653,6 +693,8 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     const blockers = await transferBlockers(db, c.id, known?.id ?? null, email);
     if (blockers.length) return fail(`Not yet: the company can't go to ${email} until this is settled.`, { blockers });
     const carries = await transferCarries(db, c.id, known?.id ?? null, email);
+    const cardless = await withoutCard(env, c.id, carries);
+    const pauses = known && (await autoChargeOf(db, known.id)).ready ? null : cardless;
     const limit = await takeInvite(db, c.id, userId);
     if (limit) return fail(limit);
     if (!(await reserveDailyLimit(db, `team_transfer:${c.id}`, TRANSFERS_PER_DAY))) return fail(`Limit: ${TRANSFERS_PER_DAY} handovers a day. Try again tomorrow (UTC).`);
@@ -663,7 +705,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       return fail((await otherHandover()) || full());
     }
     const url = state.origin + INVITE_PATH + token;
-    const emailed = await sendPlatformEmail(env.RESEND_API_KEY, { ...handoverMail(email, url, carries, true), brand: await companyBrand(db, c.id) }, `team-invite:${id}`).catch(() => false);
+    const emailed = await sendPlatformEmail(env.RESEND_API_KEY, { ...handoverMail(email, url, carries, pauses, true), brand: await companyBrand(db, c.id) }, `team-invite:${id}`).catch(() => false);
     waitUntil(teamNote(env, c.id, `${by} invited ${email} as the owner (handover).`));
     return answer({
       invited: email,
@@ -671,7 +713,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       url,
       expiresAt: new Date(now + INVITE_TTL_MS).toISOString(),
       emailed,
-      moves: movesForOwner(carries, state.origin),
+      moves: movesForOwner(carries, cardless),
       note: `${emailed ? "We emailed them the link." : "The email didn't go out: give them the link yourself."} Only ${email} can accept it (signed in with Google or a sign-in link we email them); then they own "${c.name}" at once, and choose whether you stay as an admin. Nothing changes until then. revoke (their email) withdraws it.`
     });
   };
@@ -1114,7 +1156,7 @@ async function ownInvite(request: Request, env: Env, ctx: Pick<ExecutionContext,
   if (row.accepted_at || row.revoked_at || row.expires_at <= Date.now()) return pageOf("Invite closed", "It was used, withdrawn or ran out. Ask for a new one.", 410);
   const form = request.method === "POST" ? await request.formData().catch(() => null) : null;
   if (form?.get("intent") !== SEND_AGAIN) return pageOf(title, `Open the link in our email to ${row.email}.`, request.method === "POST" ? 403 : 200, { button: { label: "Send it again", action: url.pathname, intent: SEND_AGAIN } });
-  return sendInviteAgain(env, ctx, url, row, title);
+  return sendInviteAgain(env, ctx, url, row, title, user.id);
 }
 const SEND_AGAIN = "send-again";
 type OwnInvite = { id: string; hash: string; role: string; email: string; company_id: string; invited_by: string; expires_at: number; accepted_at: number | null; revoked_at: number | null; name: string };
@@ -1123,7 +1165,7 @@ type OwnInvite = { id: string; hash: string; role: string; email: string; compan
  *  place of the old one, good until the same time. The inviter must still be
  *  the owner; limits as for sign-in links on an invite's page. Not out: the
  *  old link works again. */
-async function sendInviteAgain(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, row: OwnInvite, title: string): Promise<Response> {
+async function sendInviteAgain(env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, row: OwnInvite, title: string, userId: string): Promise<Response> {
   const db = env.DB;
   const by = await userOf(db, row.invited_by);
   if (!by || (await roleOf(db, row.company_id, by.id)) !== "owner") return pageOf("Invite withdrawn", "Whoever invited you no longer owns this company. Ask for a new invite.", 410);
@@ -1140,10 +1182,12 @@ async function sendInviteAgain(env: Env, ctx: Pick<ExecutionContext, "waitUntil"
   const base = authBaseURL(env, url).baseURL;
   const link = base + INVITE_PATH + token;
   const again = { days: Math.max(1, Math.floor((row.expires_at - Date.now()) / 86400_000)), key: hash.slice(0, 16) };
+  // (ownInvite is only for the invited person, signed in: their card)
+  const ready = row.role === "owner" && (await autoChargeOf(db, userId)).ready;
   const sent =
     row.role === "owner"
       ? await Promise.all([transferCarries(db, row.company_id, null, row.email), companyBrand(db, row.company_id)])
-          .then(([carries, brand]) => sendMail(env.RESEND_API_KEY, { ...handoverMailOf({ to: row.email, url: link, company: row.name, by, carries, origin: base, invite: true, days: again.days }), brand }, `team-invite:${row.id}:${again.key}`))
+          .then(async ([carries, brand]) => sendMail(env.RESEND_API_KEY, { ...handoverMailOf({ to: row.email, url: link, company: row.name, by, carries, pauses: ready ? null : await withoutCard(env, row.company_id, carries), invite: true, days: again.days }), brand }, `team-invite:${row.id}:${again.key}`))
           .catch(() => false)
       : await emailInvite(env, sendMail, { id: row.id, email: row.email, url: link, companyId: row.company_id, company: row.name, why: (await whyOfInvite(db, row.id)).why, by, again });
   if (!sent) {
@@ -1272,7 +1316,7 @@ export async function invitePage(request: Request, env: Env, ctx: Pick<Execution
   async function proceed(user: { id: string; email: string; name: string | null }, act: boolean, signIn: "google" | "email-link" | "chat"): Promise<Response> {
     const r = row!;
     const mine = await roleOf(env.DB, r.company_id, user.id);
-    if (r.accepted_at) return r.accepted_by === user.id && mine ? (mine === "owner" ? pageOf(`You're in ${r.name}`, connect) : onward(user.id)) : pageOf("Link used", "This invite was used already.", 410);
+    if (r.accepted_at) return r.accepted_by === user.id && mine ? (mine === "owner" ? pageOf(`You're in ${r.name}`, connect, 200, chat ? {} : { button: OPEN_IN_AI }) : onward(user.id)) : pageOf("Link used", "This invite was used already.", 410);
     const closed = shut();
     if (closed) return closed;
     // Signed in as someone else: the "Sign in as" button (a same-origin POST,
@@ -1439,8 +1483,8 @@ export async function transferPage(request: Request, env: Env, ctx: Pick<Executi
 }
 
 /** The handover's page, both ways (a transfer, an owner invite), once the
- *  link is theirs and open: what blocks it, the new owner's card (when it
- *  uses paid things), what moves, whether the old owner stays and the terms
+ *  link is theirs and open: what blocks it, what moves, what pauses while
+ *  they have no card (never asked for here), whether the old owner stays and the terms
  *  (GET; also a POST from a page without those), the move (POST: the terms
  *  stored as accepted, handover.ts handOver, then afterTransfer). In the chat
  *  (confirm-in-chat.ts) there is no box to leave empty: there the old owner
@@ -1458,18 +1502,11 @@ async function handoverPage(
   const blockers = await transferBlockers(env.DB, companyId, user.id);
   if (blockers.length) return pageOf("Not yet", "The company can't be handed over until this is settled:", 409, { points: blockers });
   const carries = await transferCarries(env.DB, companyId, user.id);
-  // A company that uses paid things asks the new owner for a card with
-  // auto-recharge first (they pay from then on); until they accept, the
-  // old owner pays
-  if ((await usesPaidThings(env.DB, companyId)) && !(await autoChargeOf(env.DB, user.id)).ready) {
-    return pageOf(`Take over ${name}?`, `It uses paid things (${PAID_THINGS}). Once it's yours, you pay for them: add a card with auto-recharge first. Until you accept, ${from === "the owner" ? "the owner" : from} pays.`, request.method === "POST" ? 409 : 200, {
-      box: `Add a card with auto-recharge at ${billingUrl(url.origin)}, then open this link again.`
-    });
-  }
   if (chat && (await unacceptedTerms(env.DB, user.id))) return pageOf(`Take over ${name}?`, `Open the link in the email from us: you agree to our terms there.`, 409);
   if (request.method === "GET" || (!chat && v.form?.get(AGREED) !== "1")) {
     const stops = await stopsWith(env.DB, companyId, v.fromUser);
-    const points = [...movesForNew(carries, from, url.origin), JOIN_SHARES(name)];
+    const pauses = (await autoChargeOf(env.DB, user.id)).ready ? null : await withoutCard(env, companyId, carries);
+    const points = [...movesForNew(carries, from, pauses), JOIN_SHARES(name)];
     return pageOf(`Take over ${name}?`, `${named(from)} hands it over to you, ${user.email}.`, 200, {
       points: chat ? [...points, `${named(from)} leaves the team${stops ? `: ${stops} stop` : ""}. To let them stay as an admin to help, use the link in the email instead.`] : points,
       button: {
@@ -1495,6 +1532,13 @@ async function handoverPage(
     .bind(companyId)
     .first<{ account_id: string }>()
     .catch(() => null);
+  // Calls and texts until now are the old owner's: charged to them before it
+  // moves (Twilio slow: the page doesn't wait, and it still charges them)
+  if (carries.phone) {
+    const metered = meterPhoneUsage(env, Date.now(), { companyId, today: true }).catch((e) => console.error("handover: phone not metered", String(e).slice(0, 120)));
+    ctx.waitUntil(metered);
+    await Promise.race([metered, new Promise((r) => setTimeout(r, 5000))]);
+  }
   // One batch, the activity's row in it: nothing moved when it fails
   const done = await v.complete(stays, { label: user.email, via: v.via, signedIn: v.signedIn, detail: v.detail }).catch((e) => {
     console.error("handover failed", String((e as Error)?.message || e).slice(0, 200));
@@ -1512,10 +1556,16 @@ async function handoverPage(
         .catch(() => null)
     );
   }
-  return pageOf(`${name} is yours`, "Your agent works on it now with the owner's rights. Ask it for members to see the team." + (stays ? "" : ` ${named(from)} left the team; repo links and preview addresses from before stopped (your AI makes new ones).`));
+  const left = stays ? "" : ` ${named(from)} left the team; repo links and preview addresses from before stopped (your AI makes new ones).`;
+  if (chat) return pageOf(`${name} is yours`, "Your agent works on it now with the owner's rights. Ask it for members to see the team." + left);
+  // On to their own AI, with this company's first message (start-flow.ts)
+  await startForMember(env, request, user.id, companyId, linkSite(url.origin).brand, { aiFirst: true });
+  return pageOf(`${name} is yours`, "Now open it in your own AI, like Claude or ChatGPT: you run the company from there." + left, 200, { button: OPEN_IN_AI });
 }
 /** The box on a handover's page: the old owner stays as an admin */
 const STAYS = "stays";
+/** To the start flow, where they are in it: a POST there leads on to its page */
+const OPEN_IN_AI = { label: "Open it in my AI", action: START_PATH };
 
 /** After a transfer (the batch did the owner, roles, the company's details
  *  and an unfinished Stripe onboarding: handover.ts completeTransfer): the DO
@@ -1575,6 +1625,8 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
   // Access first, and what of it failed told at once: the calls below can
   // take long, and this runs after the page's answer
   if (failed.length) await alertFailed("access");
+  // Nobody to pay for calls: the phone stops now (phone.ts; else at its next check)
+  await step("stopping the phone of an owner without a card", () => phoneHandedOver(env, companyId));
   await step("the company's owner address", () => stub.teamOwner(to.email, to.name || ""));
   await step("closing the old owner's live Stripe cards", () => stub.teamCloseCards([...STRIPE_OWNER_ACTIONS, ADS_CAMPAIGN_ACTION, POST_RULE_ACTION], "Closed: the company changed owner. The new owner asks again if they want it."));
   // The old owner's posting rule (post-rule.ts) goes, so it can't come back after a hand-back

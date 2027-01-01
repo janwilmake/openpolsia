@@ -786,6 +786,14 @@ export class CompanyDO extends DurableObject<Env> {
     if (await payerWalletEmpty(this.env, companyId, userId)) await this.apps.payerChanged();
   }
 
+  /** The live apps that stop when its owner has no saved card (mcp-members.ts, a handover) */
+  async appsNeedCard(): Promise<{ app: string; pages: boolean }[]> {
+    await this.regionGate();
+    if (!this.hasApps()) return [];
+    await this.ensureInit();
+    return this.apps.needCard();
+  }
+
   /** The company is being deleted (companies.ts): what its apps used of the
    *  owner's wallet is booked for the last time, and its months close.
    *  toTrash: what a restore in the same month needs is kept. */

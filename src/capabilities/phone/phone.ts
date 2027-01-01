@@ -1558,6 +1558,27 @@ async function renewNumber(env: PhoneEnv, n: PhoneNumberRow, now: number): Promi
   await env.DB.prepare(`UPDATE phone_number SET paid_until = ?, updated_at = ? WHERE sid = ? AND paid_until = ?`).bind(nowIso(addMonth(Date.parse(n.paid_until))), nowIso(now), n.sid, n.paid_until).run();
 }
 
+/** The company has a new owner (mcp-members.ts afterTransfer). Without the
+ *  card gate its phone stops now, not at the next check: nothing is called on
+ *  a wallet that can't pay. Stopped already for the old owner's wallet or
+ *  card, or at a cap and now for the card: the grace starts again, so the new one has all its days (as email on
+ *  own domains does: mailDomainGate). Throws when it couldn't be stopped. */
+export async function phoneHandedOver(env: PhoneEnv, companyId: string, now = Date.now()): Promise<void> {
+  if (!phoneConfigured(env)) return;
+  const row = await phoneAccount(env.DB, companyId);
+  if (!row?.account_sid || (row.status !== "active" && row.status !== "suspended")) return;
+  const pays = (await eligible(env, companyId)).ok;
+  if (row.status === "suspended" && row.suspend_reason !== "admin" && (!pays || row.suspend_reason === "wallet" || row.suspend_reason === "plan")) {
+    await updateAccount(env.DB, row, { suspended_at: nowIso(now) }, now);
+    await env.DB.prepare(`UPDATE phone_number SET release_after = ?, updated_at = ? WHERE ${NUMBERS_OF}`)
+      .bind(nowIso(now + PHONE.graceDays * DAY_MS), nowIso(now), row.account_sid)
+      .run();
+  }
+  if (pays) return;
+  await suspendPhone(env, companyId, "plan", now);
+  if ((await phoneAccount(env.DB, companyId))?.status === "active") throw new Error("the phone still runs");
+}
+
 async function checkAccount(env: PhoneEnv, row: PhoneAccountRow, now: number): Promise<void> {
   await updateAccount(env.DB, row, { checked_at: nowIso(now) }, now);
   // The company gone: closed at once
@@ -1572,13 +1593,14 @@ async function checkAccount(env: PhoneEnv, row: PhoneAccountRow, now: number): P
     await emailOwner(env, row, "Your company's phone numbers were released", ["Your company's phone stayed paused for " + PHONE.graceDays + " days, so its numbers were released. Turn phone on again to get new ones."], `phone-closed-${row.company_id}`);
     return;
   }
+  // The owner who pays, kept here too (a deleted company's last charge); also
+  // one without a card: after a handover never the old owner
+  if (row.paid_by !== row.user_id) await env.DB.prepare(`UPDATE phone_account SET user_id = ? WHERE company_id = ? AND account_sid = ?`).bind(row.user_id, row.company_id, row.account_sid).run();
   const el = await eligible(env, row.company_id);
   if (!el.ok) {
     if (row.status === "active" || row.suspend_reason === "cap" || row.suspend_reason === "eu" || row.suspend_reason === "block") await suspendPhone(env, row.company_id, "plan", now);
     return;
   }
-  // The owner who pays, kept here too (a deleted company's last charge)
-  if (row.paid_by !== el.company.user_id) await env.DB.prepare(`UPDATE phone_account SET user_id = ? WHERE company_id = ? AND account_sid = ?`).bind(el.company.user_id, row.company_id, row.account_sid).run();
   const available = await availableUsd(env.DB, row.user_id);
   const creds = await subCreds(env, row);
   const monthCap = await companyCap(env.DB, row.company_id);

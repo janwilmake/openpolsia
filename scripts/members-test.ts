@@ -177,6 +177,7 @@ const doCalls: { company: string; name: string; args: any; caller: any }[] = [];
 const notes: { company: string; text: string }[] = [];
 const owners: { company: string; email: string }[] = [];
 const walletFinals: string[] = [];
+const needCard: Record<string, { app: string; pages: boolean }[]> = {};
 const cards: Record<string, any[]> = {};
 const decided: { company: string; cardId: string; op: string; input: any; by?: string }[] = [];
 const closedCards: { company: string; actions: string[] }[] = [];
@@ -196,6 +197,7 @@ const COMPANY_DO = {
     teamNote: async (text: string) => void notes.push({ company: id, text }),
     teamOwner: async (email: string) => void owners.push({ company: id, email }),
     appWalletFinal: async () => void walletFinals.push(id),
+    appsNeedCard: async () => needCard[id] ?? [],
     trashOn: async () => {},
     trashOff: async () => {},
     // Cards (decideCard): what cards[id] holds; deciding records it
@@ -1478,7 +1480,8 @@ await test("owner invite: only the owner; the answer and list say \"invited as o
   assert.equal(mails[0].subject, "Olive Owner wants to hand Delta over to you");
   assert.ok(mails[0].text.includes(hankInvite), "the email has the link");
   assert.match(mails[0].text, /What moves to you:\n- Its apps, documents, email, domains, files and repos stay as they are\./);
-  assert.match(mails[0].text, /\n- Companies are free\. From now on you pay for what it uses \(above the free allowance\); worker apps, phone, ads and email on its own domain need your card with auto-recharge \(https:\/\/openpolsia\.com\/billing\)\./);
+  assert.match(mails[0].text, /\n- Companies are free\. From now on you pay for what it uses \(above the free allowance\)\. You need no card to take it over: add one later, if you want something that needs it\./);
+  assert.doesNotMatch(mails[0].text, /billing|Until you add a card/, "nothing of it needs a card: none is asked for");
   assert.match(mails[0].text, /\n- Usage so far is paid from Olive Owner's wallet; the rest of this month runs on the included amount only\. From next month your wallet pays its phone and app usage above what's included\./);
   assert.match(mails[0].text, /\n- Live payments: you set them up in your own name/);
   assert.match(mails[0].text, /\n- You choose whether Olive Owner stays as an admin to help\./);
@@ -1811,6 +1814,48 @@ await test("takeover page and email: keys on the old owner's own account and a p
   assert.match(html, /repos stay as they are; keys on maker@example\.com's own account stop working in its apps\.<\/li><li>Calls to its phone may still ring maker@example\.com's mobile: ask your AI to change it\.<\/li>/);
   assert.doesNotMatch(html, /OPENAI_KEY/);
   main.exec(`DROP TABLE phone_number; DROP TABLE phone_account; DROP TABLE phone_usage_day; DROP TABLE phone_compliance`);
+});
+
+await test("takeover without a card: a company with a phone, email on its own domain and apps that need one moves at once; the page and the email say what pauses; then on to their own AI", async () => {
+  for (const m of ["0080_phone", "0026_mail_domain", "0064_mail_domains", "0030_company_usage"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+  const path = await handedOver("c38", "papa");
+  const cookie = await sessionCookie("u131");
+  const page = async () => (await (await call(ORIGIN + path, { headers: { cookie } })).text()).replaceAll("&#39;", "'");
+  // A page alone, looked at: its CPU is no reason for a card
+  main.prepare(`INSERT INTO company_usage (company_id, month, app, metric, amount) VALUES ('c38', ?, 'site', 'cpu_ms', 152)`).run(nowIso.slice(0, 7));
+  const plain = await page();
+  assert.match(plain, /You need no card to take it over/);
+  assert.match(plain, /<button type="submit" class="primary">Take over papa<\/button>/);
+  assert.doesNotMatch(plain, /Until you add a card|\/billing/);
+  // What needs one: named, and still no card asked for
+  needCard.c38 = [{ app: "site", pages: false }];
+  assert.ok((await page()).includes("<li>Until you add a card, this pauses: the website.</li>"), "a website its code renders stops whole");
+  needCard.c38 = [{ app: "crm", pages: false }, { app: "site", pages: true }];
+  main.prepare(`INSERT INTO company_usage (company_id, month, app, metric, amount) VALUES ('c38', ?, 'crm', 'fetches', 3)`).run(nowIso.slice(0, 7));
+  main.prepare(`INSERT INTO phone_number (sid, company_id, number, country, type, monthly_micros, paid_until, created_at, updated_at) VALUES ('PN8', 'c38', '+31971', 'NL', 'mobile', 1, ?, ?, ?)`).run(nowIso, nowIso, nowIso);
+  main.prepare(`INSERT INTO mail_domain (domain, company_id, created_at) VALUES ('papa.example', 'c38', ?)`).run(nowIso);
+  const said = "Until you add a card, this pauses: the website's forms and sign-in (its pages stay up), the app crm, what its apps fetch from other sites, its phone and email on papa.example. After 14 days without one, the phone number is given up for good and that email is removed.";
+  const html = await page();
+  assert.ok(html.includes(`<li>${said}</li>`), html);
+  assert.match(html, /<button type="submit" class="primary">Take over papa<\/button>/);
+  mails.length = 0;
+  const again = await tool(maker.token, "members", { action: "invite", email: "noor@example.com", role: "owner", company: "papa" });
+  assert.equal(again.isError, false, JSON.stringify(again.data));
+  assert.ok(mails.find((m) => m.to === "noor@example.com")!.text.includes(`\n- ${said}\n`), "the email too");
+  assert.ok(again.data.moves.withoutCard.includes(said), "and the old owner's AI");
+  // With a card: nothing pauses
+  setPaid(main, "u131");
+  const carded = await tool(maker.token, "members", { action: "invite", email: "noor@example.com", role: "owner", company: "papa" });
+  assert.deepEqual(carded.data.moves, again.data.moves, "the old owner doesn't learn whether they have a card");
+  const now = new URL(carded.data.url).pathname;
+  assert.doesNotMatch(await (await call(ORIGIN + now, { headers: { cookie } })).text(), /Until you add a card/);
+  main.exec(`DELETE FROM wallet WHERE user_id = 'u131'; DELETE FROM monthly_topup WHERE user_id = 'u131'`);
+  const done = await takeOver(now, cookie, false);
+  assert.equal(done.status, 200);
+  assert.match(await done.text(), /papa is yours[^]*<form method="post" action="\/start">[^]*Open it in my AI/);
+  assert.equal(ownerOf("c38"), "u131");
+  assert.equal(q(`SELECT company_id FROM start_flow WHERE user_id = 'u131'`)[0]?.company_id, "c38", "the start flow's first message is about this company");
+  for (const t of ["phone_number", "phone_account", "phone_usage_day", "phone_compliance", "mail_domain", "mail_domain_v1", "company_usage"]) main.exec(`DROP TABLE IF EXISTS ${t}`);
 });
 
 await test("after a takeover: the old owner's access ends before anything slow, and what of it failed is told before that", async () => {

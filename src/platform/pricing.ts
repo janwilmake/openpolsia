@@ -110,32 +110,6 @@ export const CARD_WHY = "Companies are free; a saved card (with a monthly top-up
 /** The gate in words, inside a refusal ("Phone needs …"). */
 export const CARD_GATE = "a saved card with a monthly top-up or auto-recharge (walletSettings monthlyTopUp with step \"propose\", or walletSettings topUp with saveCard: true, then walletSettings autoRecharge on: true)";
 
-/** What needs the gate, in words. */
-export const PAID_THINGS = "apps with code, a phone number, ads, a domain bought here or email on its own domain";
-
-/** SQL: company ?c uses something paid now (PAID_THINGS): a phone number,
- *  ads under way, a domain bought here, a mail domain, or apps with code
- *  that ran this month or last (company_usage: CPU, databases, outbound
- *  requests). ?m: last month (YYYY-MM). */
-export const USES_PAID_SQL = (c: string, m: string) => `(
-  EXISTS (SELECT 1 FROM phone_number WHERE company_id = ${c} AND released_at IS NULL)
-  OR EXISTS (SELECT 1 FROM ad_campaign WHERE company_id = ${c} AND status IN ('approved', 'launching', 'active', 'paused'))
-  OR EXISTS (SELECT 1 FROM domain_registration WHERE company_id = ${c} AND state = 'registered')
-  OR EXISTS (SELECT 1 FROM mail_domain WHERE company_id = ${c})
-  OR EXISTS (SELECT 1 FROM company_usage WHERE company_id = ${c} AND metric IN ('cpu_ms', 'do_requests', 'fetches') AND amount > 0 AND month >= ${m}))`;
-
-/** USES_PAID_SQL for one company; a table missing (an old database) counts as unused. */
-export async function usesPaidThings(db: D1Database, companyId: string, now = Date.now()): Promise<boolean> {
-  const d = new Date(now);
-  const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
-  try {
-    const r = await db.prepare(`SELECT ${USES_PAID_SQL("?1", "?2")} AS x`).bind(companyId, last).first<{ x: number }>();
-    return r?.x === 1;
-  } catch {
-    return false;
-  }
-}
-
 // ---------- The billing lifecycle (Firmkit company files: research/pricing-v3.md "Running out") ----------
 
 export const LIFECYCLE = {
