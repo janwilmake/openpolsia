@@ -55,7 +55,7 @@
 // RPC methods (mcpFounderCard, mcpAppData in company-do.ts) that call the
 // functions here and in founder-cards.ts.
 import { emailOf } from "../platform/audit";
-import { usageAppLabel } from "../platform/usage";
+import { budgetOf, USAGE_CAPS, usageAppLabel } from "../platform/usage";
 import {
   listCards,
   formatCard,
@@ -620,8 +620,9 @@ export async function appDataInDo(o: { sql: any; apps: CompanyApps; slug: string
           month: u.month,
           usd: Math.round(u.cost * 100) / 100,
           // (null: someone else in the team pays, up to their own limit)
-          budgetUsd: u.othersPay ? null : u.cap,
-          warn: u.warn,
+          budgetUsd: u.othersPay ? null : budgetOf(u).usd,
+          // (of the budget shown; u.warn is for the emails: the included amount nearly used)
+          warn: u.othersPay ? u.warn : budgetOf(u).used >= USAGE_CAPS.warnAt,
           reached: u.reached,
           resetsAt: u.resetsAt,
           topApps: u.apps.slice(0, 3).map((x) => ({ app: usageAppLabel(x.app), usd: Math.round(x.usd * 100) / 100 })),

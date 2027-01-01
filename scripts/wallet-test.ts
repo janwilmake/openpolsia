@@ -1049,6 +1049,9 @@ await test("CompanyApps with USAGE_MARKUP_FROM: the wallet pays and books the pa
       assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
       await credit(d1, 20);
       await c.apps.walletChanged();
+      // What appUsage shows is the real limit ($10 and the $50 wallet cap), not what was held so far
+      const idle = await c.apps.usageReport();
+      assert.deepEqual([idle.budget, idle.used], ["$60.00", "0%"]);
       c.apps.usage.add("shop", { rows_written: 9.5e6 }); // $9.50
       await c.apps.usageStatus(true);
       c.apps.usage.add("shop", { rows_written: 2.5e6 }); // $12
@@ -1064,6 +1067,7 @@ await test("CompanyApps with USAGE_MARKUP_FROM: the wallet pays and books the pa
       assert.deepEqual(spend.map((r) => r.amount_micros), [-Math.round((3.1 + want) * M)], markup ? "$3.10 above $10, + 10% of its $2.84 without a mark-up of its own" : "at cost");
       const r = await c.apps.usageReport();
       assert.equal(r.markup, markup ? "$0.28" : undefined);
+      assert.deepEqual([r.budget, r.used], ["$60.00", "22%"]);
     } finally {
       c.cleanup();
     }

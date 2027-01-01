@@ -77,6 +77,7 @@ import { switchedOff } from "../../platform/subprocessor-list";
 import { phoneOffForCustomerData } from "../../capabilities/phone/phone";
 import { invitedFor } from "../../platform/invite-why";
 import { signInOfGrant } from "../../platform/audit";
+import { budgetOf } from "../../platform/usage";
 import { MAX_NESTING, checkPlacement, savePlacement } from "../../platform/company-tree";
 
 /** The site the founder's agent came through (firmkit.ai or openpolsia.com:
@@ -824,7 +825,7 @@ export function whoamiTool(ctx: ToolContext) {
               month: usage.month,
               usedUsd: Math.round(usage.cost * 100) / 100,
               // (someone else pays: their limit is theirs, apps.ts usageReport)
-              ...(usage.othersPay ? {} : { budgetUsd: Math.round(usage.cap * 100) / 100 }),
+              ...(usage.othersPay ? {} : { budgetUsd: Math.round(budgetOf(usage).usd * 100) / 100 }),
               includedUsd: usage.included,
               ...(usage.wallet ? { walletUsedUsd: Math.round(usage.wallet.used * 100) / 100, ...(usage.othersPay ? {} : { walletCapUsd: usage.wallet.cap }) } : {}),
               reached: usage.reached
