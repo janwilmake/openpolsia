@@ -59,7 +59,7 @@ Migration `0090_ads_landing_notice.sql`.
 - **Landing page** (`ads-landing.ts`):
   - When the founder clicks Confirm, the page's visible text is stored. A page that doesn't load (or isn't the company's own) blocks the approval, and the link stays unused.
   - While the campaign runs, the page is read hourly through the worker's own handler (`self-fetch.ts`: our hosts don't route back to us from a subrequest).
-  - It is paused (`landing`) when, on two readings in a row an hour apart, fewer than 70% of its words are the same, a redirect leaves the company's pages, or the page is gone (404, 410). The company's pages: its addresses here and every verified domain of its.
+  - It is paused (`landing`) when, on two readings in a row an hour apart, fewer than 70% of its words are the same, a redirect leaves the company's pages, or the page is gone (404, 410). The company's pages: its addresses here and every verified domain of its. Our own company (`ADS_SHARED_ACCOUNT_COMPANY`) may also land on firmkit.ai itself (`ourSite`).
   - A timeout, 408, 429, 5xx, or a database error reading the company's domains is "not read now". A page with almost no text (drawn in the browser) is watched only for redirects and removal. Hidden text isn't counted; the page is asked for as a browser would.
   - At most 25 pages are read per tick, the longest unread first. The text is read in one pass over the page.
   - Admin paths read no pages: only the cron, with the worker's handler, does.
@@ -119,7 +119,7 @@ Migration `0090_ads_landing_notice.sql`.
 ## Switches and numbers
 
 - `ADS`: who may launch (`1`, or company ids or slugs). Prod: the Firmkit company's id only.
-- `ADS_LIVE`: real spend. Off by default.
+- `ADS_LIVE`: real spend. Off by default; on in production, where `ADS` names only our own company.
 - `ADS_KILL`: the kill switch.
 - `TIKTOK_ADS_OPEN`: TikTok open to founders, its campaigns may run. Unset.
 - `ADS_FEE_BPS` = 1000: network spend + 10% (`ads-const.ts`). Each campaign keeps the fee it was approved with.

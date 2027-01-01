@@ -57,7 +57,7 @@ import { snapAds } from "./ads-snap";
 import { cutOffTransfers, tiktokAds, TIKTOK_AGE_MINS, TIKTOK_MIN } from "./ads-tiktok";
 import { approvalFor, sendApprovalEmail, GOOGLE_THIRD_PARTY_GUIDE } from "./ads-approval";
 import { campaignsForKeys, NOTICE, noticeHostOf, noticeHostsOf, noticeKeys, siteKeyOfUrl, tellNotice, type NoticeRow, type SiteKeyCache } from "./ads-notice";
-import { checkLanding, landingOf, landingsDue } from "./ads-landing";
+import { checkLanding, landingOf, landingsDue, ourSite } from "./ads-landing";
 import { kycOf, screenFounder } from "./ads-kyc";
 import { microsoftAds } from "./ads-microsoft";
 import { usdPerUnit } from "./ads-fx";
@@ -385,7 +385,7 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
     url = new URL(landingUrl);
   } catch {}
   if (!url || url.protocol !== "https:" || url.username || url.password || landingUrl.length > 500) return { ok: false, error: "landingUrl: an https address, up to 500 characters (the company's site or a page of it)." };
-  if (landing && !ownLanding(url.hostname, company.slug, landing)) return { ok: false, error: "landingUrl: a page of the company's own site (its address here or its own domain: setupDomain address)." };
+  if (landing && !ownLanding(url.hostname, company.slug, landing) && !ourSite(env, company.id, url.hostname)) return { ok: false, error: "landingUrl: a page of the company's own site (its address here or its own domain: setupDomain address)." };
   const daily = Math.round(Number(pick(input.dailyBudgetUsd, before ? before.daily_budget_cents / 100 : undefined)) * 100);
   const total = Math.round(Number(pick(input.totalCapUsd, before ? before.total_cap_cents / 100 : undefined)) * 100);
   if (!Number.isFinite(daily) || daily < ADS.minDailyUsd * 100 || daily > ADS.maxDailyUsd * 100) return { ok: false, error: `dailyBudgetUsd: what the network may spend a day, ${ADS.minDailyUsd} to ${ADS.maxDailyUsd} (you pay network spend + ${ADS_FEE_BPS / 100}%).` };

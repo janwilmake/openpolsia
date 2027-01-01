@@ -8,7 +8,7 @@
 // one-time sign-in storing a sealed refresh token.
 // Node's SQLite stands in for D1, with every migration applied.
 // Run: node scripts/check.mjs ads
-import { BRANDS } from "../src/platform/brand";
+import { BRANDS, OUR_COMPANY_ID } from "../src/platform/brand";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -27,7 +27,7 @@ import { WALLET_REFUND_DELAY_MS } from "../src/capabilities/payments/credit-lots
 import { creditDisputeWon, debitRefund } from "../src/capabilities/payments/wallet";
 import { moneyByWeek } from "../src/platform/pages/admin-metrics";
 import { recordKey, founderStanding, normEmail, linkedUsers } from "../src/capabilities/ads/ads-risk";
-import { landingText, similarity, snapshotLanding, checkLanding, landingOf, acceptLanding } from "../src/capabilities/ads/ads-landing";
+import { landingText, similarity, snapshotLanding, checkLanding, landingOf, acceptLanding, ourSite } from "../src/capabilities/ads/ads-landing";
 import { handleNotice, ipBucket, siteKeyOf } from "../src/capabilities/ads/ads-notice";
 import { startKyc, loadSanctionList, loadSanctionText, listsReady, ofacState, ofacStaleAlert, screenName, screenFounder, ageOn, blockedRegion } from "../src/capabilities/ads/ads-kyc";
 import { adsApprovalView, adsApprovalPageHTML, recordApproval, statusKey } from "../src/capabilities/ads/ads-approval";
@@ -1802,6 +1802,31 @@ await test("ads land only on the company's own pages (its live addresses, its ow
   const out = await draftCampaign(env(d), company, { ...googleDraft, landingUrl: "https://evil.example/x" }, undefined, Date.now(), ["acme.example"]);
   assert.match((out as any).error, /company's own site/);
   assert.ok((await draftCampaign(env(d), company, { ...googleDraft, landingUrl: "https://acme.openpolsia.app/x" }, undefined, Date.now(), [])).ok);
+});
+
+await test("our own company (ADS_SHARED_ACCOUNT_COMPANY) also lands on firmkit.ai itself; no other company does, and no other host of ours", async () => {
+  const d = fresh();
+  const draft = (e: any, landingUrl: string) => draftCampaign(e, company, { ...googleDraft, landingUrl }, undefined, Date.now(), []);
+  assert.ok((await draft(env(d), "https://firmkit.ai/?ref=google-ad-1")).ok);
+  for (const other of ["beta", ""]) assert.match(((await draft(env(d, { ADS_SHARED_ACCOUNT_COMPANY: other }), "https://firmkit.ai/")) as any).error, /company's own site/);
+  for (const host of ["www.firmkit.ai", "mail.firmkit.ai", "firmkit.cc", "openpolsia.com", "firmkit.ai.evil.example", "other.firmkit.cloud"]) {
+    assert.ok(!ourSite(env(d), "c1", host), host);
+    assert.match(((await draft(env(d), `https://${host}/`)) as any).error, /company's own site/, host);
+  }
+  // The same at approval and in the hourly reading; a redirect to another host of ours is off its pages
+  const pages: Record<string, () => Response> = { "https://firmkit.ai/?ref=google-ad-1": () => new Response("<p>Run your business with the AI you already use.</p>") };
+  const reads = (more: Record<string, string> = {}) => Object.assign(env(d, more), { adsPageFetch: async (r: Request) => pages[r.url]?.() ?? new Response("not found", { status: 404 }) });
+  const o = { campaignId: "adc_ours", companyId: "c1", hash: "h", url: "https://firmkit.ai/?ref=google-ad-1" };
+  assert.match(((await snapshotLanding(reads({ ADS_SHARED_ACCOUNT_COMPANY: "beta" }), o)) as any).why, /not the company's own pages/);
+  pages["https://firmkit.ai/?ref=google-ad-1"] = () => new Response(null, { status: 302, headers: { location: "https://firmkit.cc/" } });
+  assert.match(((await snapshotLanding(reads(), o)) as any).why, /firmkit\.cc, not the company's own pages/);
+  pages["https://firmkit.ai/?ref=google-ad-1"] = () => new Response("<p>Run your business with the AI you already use.</p>");
+  assert.ok((await snapshotLanding(reads(), o)).ok);
+});
+
+await test("production: real ad spend (ADS_LIVE) is on for our own company only", () => {
+  const vars = JSON.parse(readFileSync(new URL("../wrangler.json", import.meta.url), "utf8")).env.prod.vars;
+  assert.deepEqual([vars.ADS_LIVE, vars.ADS, vars.ADS_SHARED_ACCOUNT_COMPANY], ["1", OUR_COMPANY_ID, OUR_COMPANY_ID]);
 });
 
 // ---------- One advertiser per account; suspensions ----------
