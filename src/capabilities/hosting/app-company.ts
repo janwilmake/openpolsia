@@ -11,7 +11,11 @@
 //
 // Reads: me, overview, listFiles, readFile, fileLink, apps, domains,
 // members, usage; and mail, the company's emails, only for the owner and
-// only for our own company's mail app for now (APP_COMPANY_MAIL). Writes: the company's files only (writeFile, editFile,
+// only for our own company's mail app for now (APP_COMPANY_MAIL); that app
+// also reads the social inbox (social) and the texts and calls (phone), and
+// its owner's own press answers a social message (answerSocial) or deletes a
+// text or call (deletePhone): app-company-inbox.ts. Writes otherwise: the
+// company's files only (writeFile, editFile,
 // uploadFile, deleteFile: the MCP's rules, limits and 7-day trash).
 // Never: deploys, the team, secrets, money, domains or settings, nor
 // another company. A preview's writes change the real files too (there
@@ -75,7 +79,7 @@ export interface AppCompanyCreds {
 }
 
 /** The calls (app-company-run.ts APP_COMPANY_OPS says which write) */
-export type AppCompanyOp = "me" | "overview" | "listFiles" | "readFile" | "fileLink" | "apps" | "domains" | "members" | "usage" | "mail" | "mailFile" | "mailHtml" | "sendMail" | "cancelMail" | "moveMail" | "markSeen" | "writeFile" | "editFile" | "uploadFile" | "deleteFile";
+export type AppCompanyOp = "me" | "overview" | "listFiles" | "readFile" | "fileLink" | "apps" | "domains" | "members" | "usage" | "mail" | "mailFile" | "mailHtml" | "sendMail" | "cancelMail" | "moveMail" | "markSeen" | "social" | "phone" | "answerSocial" | "deletePhone" | "writeFile" | "editFile" | "uploadFile" | "deleteFile";
 
 /** The company DO's answer to one call. status: 401 not signed in, 403 not
  *  allowed, 404 nothing there, 400 a bad argument, 503 try again. unsure:
