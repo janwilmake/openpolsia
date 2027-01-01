@@ -23,7 +23,7 @@ const VERSIONS = {
   "2027-02-01-i": { file: "src/platform/phone-ai-terms.ts", date: /PHONE_AI_TERMS = \{ id: "2027-02-01-i", effectiveAt: "([^"]+)"/, note: "2027-02-01-h plus AI on companies' phones (no notice: opt-in)" },
   "2027-02-01-j": { file: "src/platform/auto-connect-terms.ts", date: /AUTO_CONNECT_TERMS = \{ id: "2027-02-01-j", effectiveAt: "([^"]+)"/, note: "2027-02-01-i plus joining a company through its Claude organisation" },
   "2027-02-01-k": { file: "src/platform/terms-versions.ts", date: /OPEN_CALL_TERMS = \{ id: "2027-02-01-k", effectiveAt: "([^"]+)"/, note: "2027-02-01-j plus RSVPs for the open call (no notice: only who RSVPs)" },
-  "2027-02-01-l": { file: "src/platform/terms-versions.ts", date: /SOCIAL_LOOKUP_TERMS = \{ id: "2027-02-01-l", effectiveAt: "([^"]+)"/, note: "2027-02-01-k plus ScrapeCreators, who reads founders' public business pages for us (no notice: looking them up was on the page)" },
+  "2027-02-01-l": { file: "src/platform/terms-versions.ts", date: /SOCIAL_LOOKUP_TERMS = \{ id: "2027-02-01-l", effectiveAt: "([^"]+)"/, note: "2027-02-01-k plus ScrapeCreators, who reads founders' public business pages for us, and no card to take over a company (no notice: looking them up was on the page)" },
   "2027-02-01-e": { file: "src/capabilities/social/x-price.ts", date: /X_CHARGED = \{ from: "([^"]+)"/, note: "2027-02-01-l plus the use of X, paid (no notice: only our own X accounts are connected)" }
 };
 

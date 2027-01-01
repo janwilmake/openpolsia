@@ -186,8 +186,8 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   { ...OPEN_CALL_TERMS, terms: terms20270201kHTML, privacy: privacy20270201kHTML },
   // 2027-02-01-k (locked: in force) and who reads founders' public business
   // pages on Instagram and Facebook for us: ScrapeCreators (privacy sections 2
-  // and 5 only; the terms differ in their line under the title and their
-  // privacy link). No notice (Jan, 1 Jan 2027): the page said already that we
+  // and 5), and in the terms, "Who pays": who takes over a company needs no
+  // card to accept. No notice (Jan, 1 Jan 2027): the page said already that we
   // look at public business profiles. Only once the data agreement with
   // ScrapeCreators is signed by both (research/notice-mailer.md).
   { ...SOCIAL_LOOKUP_TERMS, terms: terms20270201lHTML, privacy: privacy20270201lHTML },

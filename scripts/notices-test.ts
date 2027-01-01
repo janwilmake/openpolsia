@@ -1004,7 +1004,7 @@ await test("the terms of 2027-02-01-e: 2027-02-01-l plus only the use of X, paid
   assert.ok(notice.includes(`From ${X_FROM_LABEL} it comes from your wallet`) && notice.includes("/terms/2027-02-01-e"));
 });
 
-await test("the terms of 2027-02-01-l: 2027-02-01-k (in force) plus only ScrapeCreators, who reads founders' public business pages for us, the same in every later page; its date the same in the files", async () => {
+await test("the terms of 2027-02-01-l: 2027-02-01-k (in force) plus only ScrapeCreators, who reads founders' public business pages for us, and no card to take over a company, the same in every later page; its date the same in the files", async () => {
   const raw = (f: string) => readFileSync(join(ROOT, `public/${f}.html`), "utf8");
   const at = Date.parse(SOCIAL_LOOKUP_TERMS.effectiveAt);
   assert.ok(Date.parse(OPEN_CALL_TERMS.effectiveAt) < at && at < Date.parse(X_CHARGED.from), "between -k and -e");
@@ -1012,7 +1012,10 @@ await test("the terms of 2027-02-01-l: 2027-02-01-k (in force) plus only ScrapeC
   assert.deepEqual([legalPageAt("terms", at - 1), legalPageAt("privacy", at - 1)], [raw("terms-2027-02-01-k"), raw("privacy-2027-02-01-k")]);
   const day = (t: number) => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
   const back = (h: string) => h.replace(`Version 2027-02-01-l, in force from ${day(at)}. Last changed: 1 January 2027`, `Version 2027-02-01-k, in force from ${day(Date.parse(OPEN_CALL_TERMS.effectiveAt))}. Last changed: 30 December 2026`).replace('<a href="/privacy/2027-02-01-l">', '<a href="/privacy/2027-02-01-k">');
-  assert.equal(back(raw("terms-2027-02-01-l")), raw("terms-2027-02-01-k"));
+  // "Who pays": who takes over a company needs no card to accept, here and in -e
+  const [was, now] = [/After a handover the new owner pays; if the company uses paid things, they add a card when they\s+accept, and until then you keep paying\./, /After a handover the new owner pays\. They need no card to accept; what needs a card pauses until\s+they add one\./];
+  assert.match(raw("terms-2027-02-01-e"), now);
+  assert.equal(back(raw("terms-2027-02-01-l")).replace(now, raw("terms-2027-02-01-k").match(was)![0]), raw("terms-2027-02-01-k"));
   const added = [/ For a business page on Instagram or Facebook we may use ScrapeCreators,[^\n]*?phone number\.(?=<\/li>)/, / {6}<li><strong>ScrapeCreators<\/strong>[^\n]*<\/li>\n/];
   assert.equal(added.reduce((h, a) => h.replace(a, ""), back(raw("privacy-2027-02-01-l"))), raw("privacy-2027-02-01-k"));
   for (const a of added) {
