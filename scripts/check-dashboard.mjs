@@ -1245,7 +1245,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   // /email: the services with an MCP server, each linked to its own page, ours marked as ours with when not to pick it; linked from /agents, where Google shows the question
   check(
     "/email: seven email services with an MCP server, each with its own page; ours named as ours; linked from /agents",
-    ["resend.com/docs/mcp-server", "developers.mailersend.com/mcp", "sidemail.io/docs/mcp-server/", "elasticemail.com/mcp", "docs.mailtrap.io/for-ai-agents/tools/mcp-server", "github.com/mailgun/mailgun-mcp-server", "postmarkapp.com/lp/mcp", "OpenPolsia (ours)", "Choose one of the seven"].every((t) => m.GUIDE_PAGES["/email"].includes(t)) &&
+    ["resend.com/docs/mcp-server", "developers.mailersend.com/mcp", "sidemail.io/docs/mcp-server/", "elasticemail.com/mcp", "docs.mailtrap.io/for-ai-agents/tools/mcp-server", "github.com/mailgun/mailgun-mcp-server", "github.com/ActiveCampaign/postmark-mcp", "OpenPolsia (ours)", "Choose one of the seven"].every((t) => m.GUIDE_PAGES["/email"].includes(t)) &&
       m.GUIDE_PAGES["/agents"].includes('href="/email#mcp-servers"')
   );
   // Email on an own domain asks for more than a card (paywall.ts mail_domain): the guides say so
