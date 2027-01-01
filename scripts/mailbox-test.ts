@@ -270,7 +270,7 @@ await test("the mail app's Send: to, cc and bcc in one email with its files, kep
   const stored = new Map<string, Uint8Array>();
   const FILES: any = {
     put: async (key: string, value: any, o: any) => { const b = new Uint8Array(await new Response(value).arrayBuffer()); stored.set(key, b); return { key, size: b.length, uploaded: new Date(), httpMetadata: o?.httpMetadata }; },
-    get: async (key: string) => (stored.has(key) ? { body: new Response(stored.get(key) as any).body } : null)
+    get: async (key: string) => (stored.has(key) ? { size: stored.get(key)!.length, body: new Response(stored.get(key) as any).body } : null)
   };
   const at: any = { env: { DB, FILES, COMPANY_DO: fileObjects(DB).ns, RESEND_API_KEY: "re_test" }, companyId: "c1", sql: c.sql };
   const sender: any = { sql: c.sql, resendApiKey: "re_test", companySlug: MAILBOX_COMPANY, companyName: "Firm" };
@@ -315,6 +315,16 @@ await test("the mail app's Send: to, cc and bcc in one email with its files, kep
     answer = () => Promise.reject(new Error("network"));
     const lost = await send({ id: "d3" });
     assert.deepEqual([lost.status, lost.unsure], [502, true]);
+    // Not known: also a clear no later keeps it so, and it can't change
+    answer = () => Response.json({ message: "slow down" }, { status: 429 });
+    const later = await send({ id: "d3" });
+    assert.deepEqual([later.status, later.unsure], [422, true]);
+    const sofar = calls.length;
+    const changed = await send({ id: "d3", body: "11" });
+    assert.deepEqual([changed.status, changed.unsure, calls.length], [409, true, sofar]);
+    c.sql.exec("UPDATE email_try SET at = at - 86400000 WHERE id = 'd3'");
+    assert.match((await send({ id: "d3" })).error, /too long ago/);
+    c.sql.exec("UPDATE email_try SET at = at + 86400000 WHERE id = 'd3'");
     answer = () => Response.json({ message: "no" }, { status: 422 });
     const refused = await send({ id: "d4" });
     assert.deepEqual([refused.status, refused.unsure], [422, undefined]);
@@ -322,6 +332,25 @@ await test("the mail app's Send: to, cc and bcc in one email with its files, kep
     assert.ok((await send({ id: "d3" })).ok);
     assert.equal(calls.at(-1)!.key, calls[2].key);
     assert.equal(left(), 5);
+    assert.equal(c.get("SELECT COUNT(*) AS n FROM email_try").n, 0);
+    // After a clear no it may change
+    assert.ok((await send({ id: "d4", body: "12" })).ok);
+
+    // A reply drafted for Approvals: never sent under its id here; closed once the owner answered that email
+    const card = (id: string, status: string, re: string) => c.sql.exec("INSERT INTO card (id, kind, title, payload, status, created_at) VALUES (?, 'email_reply', 't', ?, ?, '2027')", id, JSON.stringify({ to: "bob@y.example", inReplyToEmailId: re }), status);
+    const q = wrote("bob@y.example");
+    card("k1", "pending", q);
+    card("k2", "pending", a);
+    assert.match((await send({ id: "k1" })).error, /Approvals/);
+    assert.ok((await send({ id: "d6", to: ["bob@y.example"], answers: q })).ok);
+    assert.deepEqual(["k1", "k2"].map((k) => c.get("SELECT status FROM card WHERE id = ?", k).status), ["rejected", "pending"]);
+    c.sql.exec("UPDATE card SET status = 'sending' WHERE id = 'k2'");
+    assert.equal((await send({ id: "d7", answers: a })).status, 409);
+
+    // Stored, then a restart: the rest is done when it is asked again
+    c.sql.exec("DELETE FROM email_file WHERE email_id = 'd2'");
+    assert.equal((await send({ id: "d2", files: [{ name: "x.txt", data }] })).data.already, true);
+    assert.equal(filesOf(c.sql, ["d2"]).get("d2")?.length, 1);
 
     // A table from before we sent to several gets its column
     c.sql.exec("ALTER TABLE email_more DROP COLUMN bcc");

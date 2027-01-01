@@ -8,9 +8,10 @@
 //   limit; one that may not be mailed and nothing goes out;
 // - not with someone who only signed up: that email carries their own link
 //   to stop it, and the others would get it too;
-// - Resend's events don't say whose mailbox bounced: the tag op_many keeps
-//   app-mail.ts from blocking the wrong person. For the company's pause and
-//   the breaker a bounce counts as always.
+// - it isn't always clear from Resend's events whose mailbox bounced: the tag
+//   op_many keeps app-mail.ts (bouncedOf) from blocking the wrong person. To
+//   the company's pause such an email is one email to one person, with at
+//   most one bounce; to the breaker every person and every bounce counts.
 import { requireResend } from "../../platform/dpa-waits";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
 import { companyAddress, companyAddresses } from "../../platform/hosts";
@@ -23,13 +24,13 @@ import { fileName } from "./mail-files";
 import {
   DAILY_EMAIL_LIMIT,
   MAILBOX_COMPANY,
-  addressKey,
   recordSentFrom,
   releaseDailyCount,
   replyCopyOn,
   resendSend,
   reserveMailQuota,
   resolveFrom,
+  shortHash,
   singleAddress,
   undeliverable,
   verifiedMailDomains,
@@ -59,8 +60,8 @@ function peopleOf(mail: CompanyMail): { to: string[]; cc: string[]; bcc: string[
       const a = singleAddress(g);
       if (!a) return { error: Array.isArray(mail.to) ? `Not sent: "${String(g).slice(0, 100)}" isn't one valid email address.` : "Not sent: give exactly one valid recipient address." };
       if (undeliverable(a)) return { error: Array.isArray(mail.to) ? `Not sent: ${a} can't receive email.` : "Not sent: this address can't receive email." };
-      if (seen.has(addressKey(a))) continue;
-      seen.add(addressKey(a));
+      if (seen.has(a.toLowerCase())) continue;
+      seen.add(a.toLowerCase());
       out[kind].push(a);
     }
   }
@@ -69,6 +70,9 @@ function peopleOf(mail: CompanyMail): { to: string[]; cc: string[]; bcc: string[
   if (all.length > MAIL_OUT.people) return { error: `Not sent: an email can go to at most ${MAIL_OUT.people} people.` };
   return { ...out, all };
 }
+
+/** op_many: how many are in `to`, and who is first (app-mail.ts bouncedOf) */
+export const manyTag = async (to: string[]): Promise<string> => `${to.length}-${await shortHash(to[0].toLowerCase())}`;
 
 function base64(data: Uint8Array): string {
   let s = "";
@@ -82,7 +86,8 @@ function base64(data: Uint8Array): string {
  *  opts.fromFallback (a reply) the default address instead. Refused to
  *  someone who never wrote or signed up (outreach.ts recipientGate);
  *  opts.callGuest: the follow-up card of a call; opts.contactedVia: how
- *  they contacted the company or founder elsewhere (sendMail); opts.emailId:
+ *  they contacted the company or founder elsewhere (sendMail); opts.headers: of
+ *  an answer, when the caller has them already; opts.emailId:
  *  the id it is stored under (a reply card's own, so a draft keeps its id
  *  once it is sent), unless an email has it already. */
 export async function postCompanyEmail(from: MailSender, mail: CompanyMail, opts: CompanyMailOptions = {}): Promise<SendResult> {
@@ -151,7 +156,7 @@ export async function postCompanyEmail(from: MailSender, mail: CompanyMail, opts
     ? [
         { name: "op_company", value: from.companyId },
         { name: "op_kind", value: COMPANY_MAIL_KIND },
-        ...(many ? [{ name: "op_many", value: "1" }] : [])
+        ...(many ? [{ name: "op_many", value: await manyTag(people.to) }] : [])
       ]
     : undefined;
   if (optOut) {
@@ -160,7 +165,7 @@ export async function postCompanyEmail(from: MailSender, mail: CompanyMail, opts
     headers = { ...(headers || {}), ...extras.headers };
   }
   const mailbox = from.companySlug === MAILBOX_COMPANY;
-  if (mailbox && opts.inReplyToEmailId) {
+  if (mailbox && opts.inReplyToEmailId && !opts.headers) {
     try {
       headers = { ...headers, ...answerHeaders(sql, opts.inReplyToEmailId) };
     } catch (e) {
@@ -206,7 +211,7 @@ export async function postCompanyEmail(from: MailSender, mail: CompanyMail, opts
     text: body,
     ...(attachments.length ? { attachments } : {}),
     ...(replyTo ? { reply_to: replyTo } : {}),
-    ...(headers ? { headers } : {}),
+    ...(headers && Object.keys(headers).length ? { headers } : {}),
     ...(tags ? { tags } : {})
   });
   // A brand address whose mail domain isn't (any more) verified at

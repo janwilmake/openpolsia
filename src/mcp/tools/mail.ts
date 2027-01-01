@@ -69,6 +69,7 @@ export function mailTools(ctx: ToolContext) {
         const out = await sendCompanyEmail(ctx, { to, subject, body, ...(from ? { from } : {}) }, { idempotencyKey, contactedVia });
         if ("error" in out && out.error === COLD_MAIL_REFUSAL) return { error: `${COLD_MAIL_REFUSAL} ${CONTACTED_VIA_HINT}` };
         if ("sent" in out) ctx.onDataChange?.("email");
+        if ("error" in out) delete out.unsure;
         return out;
       }
     }),

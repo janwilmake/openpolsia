@@ -901,6 +901,19 @@ export interface AppMailEvent {
  *  never carries it (its tags are OpenPolsia's). */
 export const NEWSLETTER_KIND = "newsletter";
 
+/** Whose mailbox an event is about, or "". Of an email to several people
+ *  (the tag op_many, company-send.ts manyTag) Resend's `to` is documented as
+ *  the affected address, but may be the email's own `to`: then it isn't
+ *  known, and nobody is blocked for it (Resend itself keeps its list, so the
+ *  next email to them alone says it). */
+async function bouncedOf(d: { to?: unknown; tags?: unknown }): Promise<string> {
+  const list = Array.isArray(d.to) ? d.to : [d.to];
+  const to = singleAddress(String(list[0] || ""));
+  const [, n, first] = /^(\d+)-(\w+)$/.exec(tagMap(d.tags).op_many || "") ?? [];
+  if (!n || !to) return to;
+  return list.length === 1 && (Number(n) > 1 || (await shortHash(to.toLowerCase())) !== first) ? to : "";
+}
+
 /** An email's tags as Resend's webhook gives them: a list, or an object */
 function tagMap(tags: unknown): Record<string, string> {
   const map: Record<string, string> = {};
@@ -995,13 +1008,11 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
   // The platform's suppression list (outreach.ts) takes every hard bounce,
   // suppression and complaint of the shared account, and a company's email
   // goes to its DO: the pair is blocked
-  // (one to several people doesn't say whose mailbox it was: nobody is
-  // blocked for it here, Resend itself keeps its list; counted below)
-  if ((hardBounce || complaint || type === "email.suppressed") && !tagMap(d.tags).op_many) {
-    const to = singleAddress(String((Array.isArray(d.to) ? d.to[0] : d.to) || ""));
+  if (hardBounce || complaint || type === "email.suppressed") {
+    const to = await bouncedOf(d);
     if (to && !(complaint && ownerMailOf)) await platformSuppress(env, to, complaint ? "complained" : type === "email.suppressed" || !countedBounce ? "suppressed" : "bounced");
     const company = companyMailTag(d.tags);
-    if (company) {
+    if (company && to) {
       try {
         await outreachDoor(env, company).outreachEvent({
           type: complaint ? "complained" : type === "email.suppressed" ? "suppressed" : "bounced",

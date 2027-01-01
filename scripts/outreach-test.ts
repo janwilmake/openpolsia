@@ -1027,15 +1027,19 @@ await test("webhook: the platform list (hashed; bounces expire, complaints stay;
   await ev("evt_k", "email.complained", { email_id: k.resend_id, to: ["known@shop.example"], tags: { op_company: "c1", op_kind: "mail" } });
   assert.match(String(r(await t.send("known@shop.example")).error), /marked an earlier email as spam/);
 
-  // To several people: each passes the gate and takes a place; an event doesn't say whose mailbox it was, so nobody is blocked for it
+  // To several people: each passes the gate and takes a place; an event that may be about another one of them blocks nobody
   t.wrote("one@shop.example");
   t.wrote("two@shop.example");
   const before = t.main.prepare(`SELECT COUNT(*) AS n FROM mail_suppression`).get()!.n;
   const both = r(await t.send("", { to: ["one@shop.example"], cc: ["two@shop.example"] }));
-  assert.deepEqual([resend.calls.at(-1).to, resend.calls.at(-1).cc, resend.calls.at(-1).tags.at(-1)], [["one@shop.example"], ["two@shop.example"], { name: "op_many", value: "1" }]);
-  await ev("evt_m", "email.bounced", { email_id: both.resend_id, to: ["one@shop.example"], tags: { op_company: "c1", op_kind: "mail", op_many: "1" }, bounce: { type: "Permanent", subType: "General" } });
+  assert.deepEqual([resend.calls.at(-1).to, resend.calls.at(-1).cc, resend.calls.at(-1).tags.at(-1).name], [["one@shop.example"], ["two@shop.example"], "op_many"]);
+  const op_many = resend.calls.at(-1).tags.at(-1).value;
+  await ev("evt_m", "email.bounced", { email_id: both.resend_id, to: ["one@shop.example"], tags: { op_company: "c1", op_kind: "mail", op_many }, bounce: { type: "Permanent", subType: "General" } });
   assert.equal(t.main.prepare(`SELECT COUNT(*) AS n FROM mail_suppression`).get()!.n, before);
   assert.ok(r(await t.send("one@shop.example")).sent);
+  // ... unless it names someone who can only be that person
+  await ev("evt_m2", "email.complained", { email_id: both.resend_id, to: ["two@shop.example"], tags: { op_company: "c1", op_kind: "mail", op_many } });
+  assert.match(String(r(await t.send("two@shop.example")).error), /marked an earlier email as spam/);
   const calls = resend.calls.length;
   cold(await t.send("", { to: ["one@shop.example"], bcc: ["prospect@business.example"] }));
   // Who only signed up gets their own link to stop: never in an email others get too
@@ -1057,7 +1061,7 @@ await test("webhook: the platform list (hashed; bounces expire, complaints stay;
   t.wrote("angry@business.example", new Date(Date.now() - 86400_000).toISOString());
   assert.match(String(r(await t.send("angry@business.example")).error), /marked an earlier email as spam/);
   const stat = t.main.prepare(`SELECT bounced, complained FROM app_mail_stat WHERE scope = 'apps'`).get() as any;
-  assert.deepEqual({ ...stat }, { bounced: 2, complained: 2 }); // (one of them: the email to several people)
+  assert.deepEqual({ ...stat }, { bounced: 2, complained: 3 }); // (one of each: the email to several people)
   const n = t.events.length;
   await ev("evt_o3", "email.complained", { email_id: "re_q", to: ["z@x.example"], tags: { op_company: "c1;drop", op_kind: "outreach" } });
   assert.equal(t.events.length, n, "a malformed company tag is ignored");
