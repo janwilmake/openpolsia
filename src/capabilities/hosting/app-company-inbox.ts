@@ -9,7 +9,7 @@
 //   from Twilio's own records each time, in every region they can be in
 //   (phone-region.ts). We keep no copy. Its recordings and voicemails stay with the
 //   phone app. Deleting is for good: the phone app's line (a signed POST to
-//   its /phone/forget, when it has that), then Twilio's record.
+//   /phone/forget, when it has that), then Twilio's record.
 //
 // Everything here is someone else's words: the app shows it as text, never
 // as HTML, and marks it itself when it hands it to an AI.
@@ -17,7 +17,7 @@ import type { AppCompanyAnswer } from "./app-company";
 import type { CompanyApps } from "./apps";
 import type { McpDeps } from "../../mcp/mcp-tools";
 import type { ToolContext } from "../../mcp/tools/context";
-import { decideCard, markDecidedBy } from "../../platform/cards";
+import { MAX_PENDING_CARDS, decideCard, markDecidedBy, pendingCardCount } from "../../platform/cards";
 import { REPLY_MODES, accountsMap, answerRefusal, ensureInboxTable, inboxAccounts, msgById, netLabel, socialReplyCardActions, type ReplyMode, type SocialMessage } from "../social/inbox";
 import { xAnswerCostLine } from "../social/x-price";
 import { liveNumbers, phoneAccount, subCreds, type PhoneAccountRow, type PhoneEnv } from "../phone/phone";
@@ -113,6 +113,7 @@ export async function readSocial(ctx: ToolContext, before: PageCursor | null) {
 
 /** Messages being answered now, in this company's object: a second press meanwhile sends nothing */
 const answering = new Set<string>();
+const SENDING = "An answer to this message is being sent right now.";
 
 /** The owner's press on Send: replySocial's card (its checks; a waiting
  *  draft is replaced), approved at once (sendSocialReply: once, its caps,
@@ -124,26 +125,37 @@ export async function answerSocial(
   o: { by: string; app: string; draft: (input: Record<string, unknown>) => Promise<AppCompanyAnswer> }
 ): Promise<AppCompanyAnswer> {
   const sql = ctx.sql;
-  const opts = (a.opts && typeof a.opts === "object" ? a.opts : {}) as { mode?: unknown; repliedAt?: unknown };
+  const opts = (a.opts && typeof a.opts === "object" ? a.opts : {}) as { mode?: unknown; repliedAt?: unknown; again?: unknown };
   const mode = opts.mode ?? "reply";
   if (typeof a.id !== "string" || typeof a.text !== "string" || !(REPLY_MODES as readonly unknown[]).includes(mode) || (opts.repliedAt !== null && typeof opts.repliedAt !== "string"))
-    return fail('answerSocial(id, text, { mode, repliedAt }): mode "reply", "dm" or "private_reply"; repliedAt as social() gave it (null when it wasn\'t answered).', 400);
+    return fail('answerSocial(id, text, { mode, repliedAt, again }): mode "reply", "dm" or "private_reply"; repliedAt as social() gave it (null when it wasn\'t answered).', 400);
   if (!ctx.env) return fail("Answering isn't available here.", 503);
   ensureInboxTable(sql);
+  const sender = { sql, resendApiKey: "", companySlug: ctx.companySlug, companyName: ctx.companyName };
   const key = `${ctx.companyId}|${a.id}`;
-  if (answering.has(key)) return fail("An answer to this message is being sent right now.", 409);
+  if (answering.has(key)) return fail(SENDING, 409);
   answering.add(key);
   try {
     const m = msgById(sql, a.id);
     if (!m) return fail("This message isn't in the inbox any more.", 404);
     if (m.replied_at !== opts.repliedAt) return fail("An answer to this message went out meanwhile. Look at it again before you send another.", 409);
+    const busy = () => [...sql.exec("SELECT 1 FROM card WHERE kind = 'social_reply' AND status = 'sending' AND json_valid(payload) AND json_extract(payload, '$.messageId') = ? LIMIT 1", m.id)].length > 0;
+    if (busy()) return fail(SENDING, 409);
+    // Cut off mid-send (a restart): it may have gone out, and a new draft would clear that mark
+    if (m.sending_at && opts.again !== true) return fail("An answer to this message was cut off while it was sent, and may have gone out. Check there first; send it again only if it didn't arrive.", 409);
+    if (pendingCardCount(sql) >= MAX_PENDING_CARDS) return fail(`${MAX_PENDING_CARDS} things already wait for your approval. Approve or reject one first, then send this.`, 409);
     const account = accountsMap(await inboxAccounts(ctx.env, ctx.db, ctx.companyId)).get(m.account_key);
     if (account?.owner_kind === "colleague") return fail("It came to a colleague's own account: answer through your AI, and they approve it.", 403);
     const made = await o.draft({ messageId: m.id, text: a.text, mode });
     if (!("ok" in made)) return made;
     const card = String((made.data as { card?: unknown })?.card ?? "");
+    // Approved elsewhere meanwhile (the approvals). From here to decideCard's claim nothing else runs
+    if (busy() || msgById(sql, m.id)?.replied_at !== m.replied_at) {
+      await decideCard(sender, card, "reject", undefined, undefined, {});
+      return fail("An answer to this message went out meanwhile. Look at it again before you send another.", 409);
+    }
     const actions = socialReplyCardActions({ env: ctx.env, sql, companyId: async () => ctx.companyId });
-    const out = await decideCard({ sql, resendApiKey: "", companySlug: ctx.companySlug, companyName: ctx.companyName }, card, "approve", undefined, undefined, actions);
+    const out = await decideCard(sender, card, "approve", undefined, undefined, actions);
     markDecidedBy(sql, card, o.by, `app ${o.app}`);
     ctx.onDataChange?.("card");
     if ("error" in out) return fail(out.error, 400);
@@ -155,11 +167,11 @@ export async function answerSocial(
 
 // ---------- Texts and calls ----------
 
-/** What one list read takes: the newest page, and an older one (from its day on) */
+/** What one list read takes: the newest page, and an older one (from its days on, 1,000 a request) */
 const FIRST = 200;
-const OLDER = 1000;
-/** A forwarded call this long (seconds) was surely picked up by a person: shorter, it can be the founder's own voicemail */
-const SURELY_ANSWERED = 30;
+const OLDER = 5000;
+/** A forwarded call this long (seconds) counts as picked up: a shorter one can be the founder's own voicemail */
+const SURELY_ANSWERED = 60;
 
 export interface PhoneItem {
   /** Twilio's id (SM, MM or CA...) */
@@ -253,6 +265,8 @@ export function callItem(c: any, legs: any[]): PhoneItem | null {
   };
 }
 
+/** A cursor's id that comes after every one of Twilio's: what has its time is still to come */
+const FROM_HERE = "zz";
 type Place = { region: string; who: TwilioCreds[] };
 type PhoneDeps = McpDeps & { apps: CompanyApps };
 
@@ -278,8 +292,9 @@ async function asEither<T>(p: Place, fn: (c: TwilioCreds) => Promise<T>): Promis
 const TWILIO_DOWN = "Twilio, the phone company, didn't answer. Try again in a minute.";
 const base = (row: PhoneAccountRow) => `${TWILIO_HOSTS.api}/Accounts/${row.account_sid}`;
 
-/** A page of texts and calls together, newest first. */
-export async function readPhone(d: PhoneDeps, before: PageCursor | null, now = Date.now()): Promise<AppCompanyAnswer> {
+/** A page of texts and calls together, newest first. ai: for their AI, which
+ *  gets no sign-in code, however new. */
+export async function readPhone(d: PhoneDeps, before: PageCursor | null, ai = false, now = Date.now()): Promise<AppCompanyAnswer> {
   let lists: { kind: "text" | "call"; rows: any[]; full: boolean }[];
   let at: Awaited<ReturnType<typeof placesOf>>;
   try {
@@ -287,12 +302,12 @@ export async function readPhone(d: PhoneDeps, before: PageCursor | null, now = D
     if (!at) return { ok: true, data: { items: [], numbers: [], cursor: null } };
     const { row, places } = at;
     const max = before ? OLDER : FIRST;
-    // Twilio filters by day: up to the day after, so a call's legs past midnight are there too
-    const until = before ? new Date(Date.parse(before.at) + 86400_000).toISOString().slice(0, 10) : null;
+    // Twilio filters by day: up to two days after, so a call's legs past midnight are there too, whether or not it counts that day itself
+    const until = before ? new Date(Date.parse(before.at) + 2 * 86400_000).toISOString().slice(0, 10) : null;
     lists = await Promise.all(
       places.flatMap((p) =>
         ([["text", "Messages", "messages", "DateSent<"], ["call", "Calls", "calls", "StartTime<"]] as const).map(async ([kind, path, key, upTo]) => {
-          const params: Params = { PageSize: max, ...(until ? { [upTo]: until } : {}) };
+          const params: Params = { PageSize: Math.min(max, 1000), ...(until ? { [upTo]: until } : {}) };
           const rows = await asEither(p, (c) => twilioList(c, `${base(row)}/${path}.json`, key, params, max, { timeoutMs: 10_000 }));
           return { kind, rows, full: rows.length >= max };
         })
@@ -312,15 +327,16 @@ export async function readPhone(d: PhoneDeps, before: PageCursor | null, now = D
     if (l.kind === "call") for (const c of l.rows) if (c?.parent_call_sid) legs.set(c.parent_call_sid, [...(legs.get(c.parent_call_sid) ?? []), c]);
     for (const r of l.rows) {
       const x = l.kind === "text" ? textItem(r, now) : r?.parent_call_sid ? null : callItem(r, legs.get(r?.sid) ?? []);
-      if (x) items.set(x.id, x);
+      if (x) items.set(x.id, ai && x.code ? { ...x, text: null } : x);
     }
   }
+  if (before && horizon >= before.at) return fail("There were too many texts or calls around that day to read them here: see them at Twilio or in the phone app.", 503);
   const after = (x: PageCursor, y: PageCursor) => x.at < y.at || (x.at === y.at && x.id < y.id);
   const sorted = [...items.values()].sort((a, b) => (after(a, b) ? 1 : -1)).filter((x) => x.at > horizon && (!before || after(x, before)));
   const page = sorted.slice(0, INBOX_PAGE);
   const last = page[page.length - 1];
   const numbers = (await liveNumbers(d.db, d.companyId)).map((n) => n.number);
-  return { ok: true, data: { items: page, numbers, cursor: last && (sorted.length > page.length || horizon) ? cursorOf(last) : null } };
+  return { ok: true, data: { items: page, numbers, cursor: last && sorted.length > page.length ? cursorOf(last) : horizon ? cursorOf({ at: horizon, id: FROM_HERE }) : null } };
 }
 
 /** Delete one text or call for good: the phone app's line first, Twilio's
@@ -351,18 +367,20 @@ export async function deletePhone(d: PhoneDeps, id: unknown): Promise<AppCompany
     }
     if (!found) return fail("This text or call isn't there any more.", 404);
     const { place, record } = found;
-    const item = call ? callItem(record, []) : textItem(record);
+    const list = (path: string, key: string, params: Params) => asEither(place, (c) => twilioList(c, `${base(row)}/${path}.json`, key, { ...params, PageSize: 50 }, 50));
+    const legs = call ? await list("Calls", "calls", { ParentCallSid: sid }) : [];
+    const item = call ? callItem(record, legs) : textItem(record);
     if (!item || record.parent_call_sid) return fail("This text or call can't be deleted here.", 400);
     if (item.status === "ongoing") return fail("This call is still going on. Delete it when it is over.", 409);
-    const app = await forgetInApp(d, item.number, sid, call);
-    const list = (path: string, key: string, params: Params) => asEither(place, (c) => twilioList(c, `${base(row)}/${path}.json`, key, { ...params, PageSize: 50 }, 50));
+    const app = await forgetInApps(d, sid, call);
+    if (app === null) return fail("The phone app didn't answer, so nothing is deleted at Twilio yet. Try again in a minute.", 503);
     const drop = (path: string) => asEither(place, (c) => twilio(c, "DELETE", `${base(row)}/${path}.json`)).catch(missing);
     if (call) {
-      const legs = (await list("Calls", "calls", { ParentCallSid: sid })).map((l) => String(l?.sid)).filter((s) => /^CA[0-9a-f]{32}$/.test(s));
-      for (const s of [...legs, sid]) {
+      const legSids = legs.map((l) => String(l?.sid)).filter((s) => /^CA[0-9a-f]{32}$/.test(s));
+      for (const s of [...legSids, sid]) {
         for (const r of await list("Recordings", "recordings", { CallSid: s })) if (/^RE[0-9a-f]{32}$/.test(String(r?.sid))) await drop(`Recordings/${r.sid}`);
       }
-      for (const s of legs) await drop(`Calls/${s}`);
+      for (const s of legSids) await drop(`Calls/${s}`);
     }
     await drop(`${call ? "Calls" : "Messages"}/${sid}`);
     return { ok: true, data: { deleted: true, app } };
@@ -372,11 +390,15 @@ export async function deletePhone(d: PhoneDeps, id: unknown): Promise<AppCompany
   }
 }
 
-/** The number's phone app deletes its own line, sound and text of it. false: it has no way to (an older one), or didn't answer */
-async function forgetInApp(d: PhoneDeps, number: string, sid: string, call: boolean): Promise<boolean> {
-  const app = (await liveNumbers(d.db, d.companyId)).find((n) => n.number === number)?.app;
-  if (!app) return true;
+/** Every phone app of the company's numbers deletes its own line, sound and
+ *  text of it (one app can text from another's number). false: one has no way
+ *  to (an older one); null: one failed, so try again. */
+async function forgetInApps(d: PhoneDeps, sid: string, call: boolean): Promise<boolean | null> {
+  const names = [...new Set((await liveNumbers(d.db, d.companyId)).map((n) => n.app).filter((a): a is string => !!a))];
   const body = new URLSearchParams({ [call ? "CallSid" : "MessageSid"]: sid }).toString();
-  const out = await d.apps.deliverPhone(app, "production", { method: "POST", path: "/phone/forget", query: "", contentType: "application/x-www-form-urlencoded", body }, d.companySlug);
-  return out.status >= 200 && out.status < 300;
+  const said = await Promise.all(
+    names.map((app) => d.apps.deliverPhone(app, "production", { method: "POST", path: "/phone/forget", query: "", contentType: "application/x-www-form-urlencoded", body }, d.companySlug))
+  );
+  if (said.some((r) => r.status >= 500 || r.moving)) return null;
+  return said.every((r) => r.status >= 200 && r.status < 300);
 }

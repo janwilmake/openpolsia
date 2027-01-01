@@ -296,7 +296,7 @@ export async function runAppCompany(
   const path = (write && !inbox) || op === "readFile" || op === "fileLink" ? cleanPath(args[0]) : null;
   const audit = (ok: boolean) =>
     write
-      ? recordAudit(deps.db, { companyId: deps.companyId, kind: "user", actorId: person.userId, label: who.email, via: `app ${app}`.slice(0, 64), signedIn: "app sign-in", action: inbox ? op : tool === "uploadFiles" ? "uploadFile" : tool, detail: path ? `path: ${path}` : inbox && /^\w{1,64}$/.test(String(args[0])) ? `id: ${args[0]}` : null, ok })
+      ? recordAudit(deps.db, { companyId: deps.companyId, kind: "user", actorId: person.userId, label: who.email, via: `app ${app}`.slice(0, 64), signedIn: "app sign-in", action: inbox ? op : tool === "uploadFiles" ? "uploadFile" : tool, detail: path ? `path: ${path}` : inbox && /^(sm_[0-9a-f]{20}|(SM|MM|CA)[0-9a-f]{32})$/.test(String(args[0])) ? `id: ${args[0]}` : null, ok })
       : Promise.resolve();
   if (inbox && (deps.companySlug !== APP_COMPANY_MAIL.company || app !== APP_COMPANY_MAIL.app || env !== "production")) return fail(`env.COMPANY has no ${op} for this app.`, 404);
   const need = inbox ? "owner" : toolRole(tool, {});
@@ -410,7 +410,7 @@ export async function runAppCompany(
     case "phone": {
       const cursor = args[0] === undefined || args[0] === null ? null : pageCursor(args[0]);
       if (cursor === undefined) return fail(`${op}(cursor): the cursor of the page before, or nothing for the newest.`, 400);
-      out = op === "social" ? { ok: true, data: await readSocial(ctx, cursor) } : await readPhone(deps, cursor);
+      out = op === "social" ? { ok: true, data: await readSocial(ctx, cursor) } : await readPhone(deps, cursor, who.agent);
       break;
     }
     case "answerSocial":
@@ -636,7 +636,7 @@ export class AppCompanySession extends RpcTarget {
   social(cursor?: string) {
     return sessionCall(this, "social", [cursor]);
   }
-  /** Answer one social message now, as the owner's own press: opts { mode: "reply" | "dm" | "private_reply", repliedAt: the message's repliedAt as the page showed it }; { sent, result } */
+  /** Answer one social message now, as the owner's own press: opts { mode: "reply" | "dm" | "private_reply", repliedAt: the message's repliedAt as the page showed it, again: true to send although an earlier answer may have gone out (unsure) }; { sent, result } */
   answerSocial(id: string, text: string, opts: unknown) {
     return sessionCall(this, "answerSocial", [id, text, opts]);
   }

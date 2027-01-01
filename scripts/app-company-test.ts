@@ -783,6 +783,22 @@ await test("answerSocial: the owner's press sends once, through the card; a seco
   const after = (await list()).find((x: any) => x.id === n.id);
   assert.deepEqual([after.waiting, after.answers.map((a: any) => a.text)], [null, ["Now"]]);
   assert.equal(sent.length, 2);
+  // Cut off mid-send: only on the owner's word
+  const k = (await list())[4];
+  inboxCo.sql.exec("UPDATE social_message SET sending_at = 'x' WHERE id = ?", k.id);
+  assert.equal((await list()).find((x: any) => x.id === k.id).unsure, true);
+  assert.match((await press("answerSocial", [k.id, "Hi", { repliedAt: null }])).error, /may have gone out/);
+  assert.equal(sent.length, 2);
+  assert.equal((await press("answerSocial", [k.id, "Hi", { repliedAt: null, again: true }])).data.sent, true);
+  // One approved elsewhere that is going out now
+  const j = (await list())[5];
+  inboxCo.sql.exec("INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES ('busy', 'social_reply', 'x', '', ?, 'sending', 'mcp', ?)", JSON.stringify({ _action: "social_reply", messageId: j.id }), new Date().toISOString());
+  assert.match((await press("answerSocial", [j.id, "Hi", { repliedAt: null }])).error, /being sent right now/);
+  inboxCo.sql.exec("DELETE FROM card WHERE id = 'busy'");
+  for (let i = 0; i < 10; i++) inboxCo.sql.exec("INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES (?, 'other', 'x', '', '{}', 'pending', 'mcp', ?)", `full${i}`, new Date().toISOString());
+  assert.match((await press("answerSocial", [j.id, "Hi", { repliedAt: null }])).error, /already wait for your approval/);
+  inboxCo.sql.exec("DELETE FROM card WHERE id LIKE 'full%'");
+  assert.equal(sent.length, 3);
 });
 
 const US = "+15005550006";
@@ -805,7 +821,7 @@ await test("texts and calls as Twilio has them: who, which number, missed or ans
   const leg = (o: any) => ({ sid: sid("CA", 2), parent_call_sid: sid("CA", 1), direction: "outbound-dial", from: THEM, to: "+31612345678", status: "completed", duration: "60", ...o });
   assert.equal(call({}, [leg({})]).status, "answered");
   assert.equal(call({}, [leg({ status: "no-answer", duration: "0" })]).status, "missed");
-  assert.equal(call({}, [leg({ duration: "9" })]).status, "ended", "maybe the founder's own voicemail");
+  assert.equal(call({}, [leg({ duration: "35" })]).status, "ended", "maybe the founder's own voicemail");
   assert.equal(call({}).status, "ended");
   assert.equal(call({ status: "no-answer" }).status, "missed");
   assert.equal(call({ status: "in-progress" }).status, "ongoing");
@@ -855,8 +871,11 @@ await test("phone and deletePhone: both regions in one list, page by page; a del
       return new Response(null, { status: 204 });
     }
     const size = Number(url.searchParams.get("PageSize"));
-    const rows = store[at].filter((r) => r.sid.startsWith(kind) && (!url.searchParams.get("ParentCallSid") || r.parent_call_sid === url.searchParams.get("ParentCallSid")) && (!url.searchParams.get("CallSid") || r.call_sid === url.searchParams.get("CallSid")));
-    return Response.json({ [kind === "SM" ? "messages" : kind === "CA" ? "calls" : "recordings"]: rows.slice(0, size) });
+    // As Twilio: newest first, up to a day, a page at a time
+    const upTo = url.searchParams.get("DateSent<") ?? url.searchParams.get("StartTime<");
+    const from = Number(url.searchParams.get("Page") || 0);
+    const rows = store[at].filter((r) => r.sid.startsWith(kind) && (!upTo || new Date(r.date_created).toISOString().slice(0, 10) <= upTo) && (!url.searchParams.get("ParentCallSid") || r.parent_call_sid === url.searchParams.get("ParentCallSid")) && (!url.searchParams.get("CallSid") || r.call_sid === url.searchParams.get("CallSid")));
+    return Response.json({ [kind === "SM" ? "messages" : kind === "CA" ? "calls" : "recordings"]: rows.slice(from * size, (from + 1) * size), next_page_uri: rows.length > (from + 1) * size ? `${url.pathname}?${new URLSearchParams({ ...Object.fromEntries(url.searchParams), Page: String(from + 1) })}` : null });
   }) as typeof fetch;
   const told: any[] = [];
   const deliver = inboxCo.apps.deliverPhone;
@@ -883,10 +902,31 @@ await test("phone and deletePhone: both regions in one list, page by page; a del
     assert.deepEqual(told, [["line", "production", "/phone/forget", "CallSid=" + sid("CA", 1)]]);
     assert.deepEqual(dropped, [sid("RE", 1), sid("CA", 2), sid("CA", 1)]);
     assert.deepEqual(store.ie, []);
+    // A phone app that fails: nothing goes at Twilio, so it can be tried again
+    appSays = 502;
+    assert.match((await press("deletePhone", [sid("SM", 0)])).error, /phone app didn't answer/);
+    assert.ok(store.us.some((r) => r.sid === sid("SM", 0)));
     appSays = 404;
     assert.deepEqual((await press("deletePhone", [sid("SM", 0)])).data, { deleted: true, app: false });
     assert.equal((await press("deletePhone", [sid("SM", 0)])).status, 404, "gone");
     assert.deepEqual(audit().filter((r) => r.action === "deletePhone" && r.ok).map((r) => r.detail), [`id: ${sid("CA", 1)}`, `id: ${sid("SM", 0)}`]);
+    // More than one read takes, the newest all WhatsApp's (not shown here): every other one still comes, once
+    store.us = Array.from({ length: 1300 }, (_, i) => ({ sid: sid("SM", i), direction: "inbound", from: i < 250 ? "whatsapp:" + THEM : THEM, to: US, body: "x", status: "received", date_created: when(3600_000 + Math.floor(i / 3) * 1000) }));
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    let reads = 0;
+    do {
+      resetAppCompanyBurst();
+      const r: any = await press("phone", cursor ? [cursor] : [], { method: "GET" });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      seen.push(...r.data.items.map((x: any) => x.id));
+      cursor = r.data.cursor;
+    } while (cursor && ++reads < 60);
+    assert.deepEqual([seen.length, new Set(seen).size, cursor], [1050, 1050, null]);
+    // A sign-in code: the owner's page, never their AI
+    store.us = [{ sid: sid("SM", 1), direction: "inbound", from: THEM, to: US, body: "Your code is 4821", status: "received", date_created: when(1000) }];
+    assert.equal((await press("phone", [], { method: "GET" })).data.items[0].text, "Your code is 4821");
+    assert.deepEqual([(await press("phone", [], { ai: true })).data.items[0].text, (await press("phone", [], { ai: true })).data.items[0].code], [null, true]);
   } finally {
     globalThis.fetch = before;
     inboxCo.apps.deliverPhone = deliver;
