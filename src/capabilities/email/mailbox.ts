@@ -250,14 +250,19 @@ export function storeInbound(
     body.received_id || null
   );
   let files: { files?: true } = {};
+  let spam = "";
   if (body.more) {
     try {
-      // (before its sender becomes someone we know, below)
-      const spam = body.origin === "external" && !copy ? spamOr(sql, body) : "";
+      readyThreads(sql, id);
+      if (body.origin === "external" && !copy) spam = spamOr(sql, body);
       threadMail(sql, id, body.more);
       arrived(sql, id, spam);
     } catch (e) {
       console.error("email not put in a thread", String(e).slice(0, 200));
+      // (a thread of its own: in a folder all the same)
+      try {
+        sql.exec("INSERT INTO email_more (id, thread, folder, spam) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING", id, id, spam ? "spam" : null, spam || null);
+      } catch {}
     }
   }
   if (body.more?.files?.length && body.received_id) {
@@ -276,12 +281,13 @@ export function storeInbound(
   let block;
   try {
     // A person who wrote, as the receiving server proved: known (outreach.ts)
-    if (contact) recordContact(sql, contact, "mail", now);
+    // (not by spam: when the owner takes it out of there, moveMail)
+    if (contact && !spam) recordContact(sql, contact, "mail", now);
     // A clear stop blocks that address for the company and the
     // founder; a reply to earlier outreach email is tagged
     block = outreachInbound(sql, { id, from_addr: body.from_addr, subject: body.subject, body: body.body, needs_reply: !!body.needs_reply }, !!contact).block;
   } catch (e) {
     console.error("outreach reply check failed", String(e).slice(0, 200));
   }
-  return { answer, ...files, ...(block ? { block } : {}), ...(contact ? { heard: contact } : {}) };
+  return { answer, ...files, ...(block ? { block } : {}), ...(contact && !spam ? { heard: contact } : {}) };
 }

@@ -259,7 +259,7 @@ function lastHuman(sql: any, key: string): string | null {
 
 /** The domains an address key's mail can come from. (Looked up with instr:
  *  a LIKE pattern of over 50 bytes is an error in a company's SQLite.) */
-function mailDomains(key: string): string[] {
+export function mailDomains(key: string): string[] {
   const domain = key.slice(key.lastIndexOf("@") + 1);
   return domain === "gmail.com" ? ["gmail.com", "googlemail.com"] : [domain];
 }

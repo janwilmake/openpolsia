@@ -3,64 +3,115 @@
 // which email comes in as spam. The list and one conversation, for the mail
 // tools too. Nothing is removed here, also not from the trash.
 //
-// Spam: what the owner did with this sender before decides. Else an email
-// whose sender failed their own domain's check (DMARC), and one from someone
-// we don't know with enough signs of spam (SIGNS). Someone we know, who passed
-// the check, never is. The email says why (email_more.spam), and waits for no
-// reply there. No AI and no outside service reads it.
+// Spam, in this order: an answer that names an email of ours never is; what
+// the owner did with this sender before decides; an email that failed the check
+// of the domain it names is; and one with enough signs of spam (SIGNS), unless
+// we mailed its sender before or they bought something. The email says why
+// (email_more.spam), and waits for no reply there. No AI and no outside
+// service reads it.
 import { filesOf, type MailFile } from "./mail-files";
 import { addressIn, addressKey } from "./mail";
-import { ensureOutreach } from "./outreach";
-import { readyThreads, type InboundRow } from "./mailbox";
+import { ensureOutreach, mailDomains, recordContact } from "./outreach";
+import { readyThreads, refsOf, type InboundRow } from "./mailbox";
 
 export type MailFolder = "inbox" | "archive" | "spam" | "trash";
 const FOLDERS = ["inbox", "archive", "spam", "trash"];
 
 const MARK_SQL = `CREATE TABLE IF NOT EXISTS mail_mark (
-  address TEXT PRIMARY KEY, -- addressKey
+  sender TEXT NOT NULL, -- senderOf
+  proved INTEGER NOT NULL, -- 1: the marked email proved its sender
   spam INTEGER NOT NULL, -- 1: the owner put their email in spam, 0: took it out
-  at TEXT NOT NULL
+  at TEXT NOT NULL,
+  PRIMARY KEY (sender, proved)
 )`;
 
 const rows = (sql: any, query: string, ...args: unknown[]) => [...sql.exec(query, ...args)] as Record<string, any>[];
-const marks = (list: unknown[]) => list.map(() => "?").join(", ");
+// (one value, however many: an object's SQLite takes 100)
+const IDS = "(SELECT value FROM json_each(?))";
 
 // ---------- Spam ----------
 
-/** What makes an email from someone we don't know look like spam: SPAM_AT
- *  points together */
+/** What makes an email look like spam: SPAM_AT points together, one more when
+ *  its sender wrote before. No sign is enough alone. */
 const SPAM_AT = 3;
 const SIGNS: { points: number; why: string; is: (text: string, e: InboundRow) => boolean }[] = [
   { points: 2, why: "its sender isn't proved", is: (_t, e) => !!e.auth && e.auth !== "none" && !/\b(spf|dkim|dmarc)=pass\b/.test(e.auth) },
-  { points: 2, why: "it has a file that can run something", is: (_t, e) => !!e.more?.files?.some((f) => /\.(exe|scr|js|jse|vbs|vbe|wsf|hta|bat|cmd|com|pif|lnk|iso|img|jar|msi|ps1|html?|svg)$/i.test(f.name)) },
+  { points: 2, why: "it has a file that can run something", is: (_t, e) => hasFile(e, /\.(exe|scr|js|jse|vbs|vbe|wsf|hta|bat|cmd|com|pif|lnk|iso|img|jar|msi|ps1)$/i) },
+  { points: 1, why: "it has a web page as a file", is: (_t, e) => hasFile(e, /\.(html?|svg)$/i) },
   { points: 2, why: "it hides where a link goes", is: (t) => /https?:\/\/(?:\d{1,3}(?:\.\d{1,3}){3}|[^\s/]*xn--|(?:bit\.ly|tinyurl\.com|t\.ly|is\.gd|cutt\.ly|rb\.gy|shorturl\.at|goo\.su)\/)/i.test(t) },
   { points: 2, why: "it sells links, rankings or followers", is: (t) => /\b(guest post(ing|s)?|backlinks?|link (building|insertion)|domain authority|first page of google|rank(ing)? (higher|on google)|seo (services?|agency|expert|audit)|(buy|more|real) followers|web ?design (services?|agency))\b/i.test(t) },
-  { points: 3, why: "it promises money", is: (t) => /\b(you (have )?won|lottery|inheritance|next of kin|beneficiary|unclaimed (funds?|money)|million (usd|dollars|euros?)|guaranteed (returns?|profits?|income)|double your (money|bitcoin)|investment opportunity|loan offer)\b/i.test(t) },
+  { points: 2, why: "it promises money", is: (t) => /\b(you (have )?won|lottery|inheritance|next of kin|unclaimed (funds?|money)|guaranteed (returns?|profits?|income)|double your (money|bitcoin))\b/i.test(t) },
   { points: 2, why: "it asks to confirm an account or a payment in a hurry", is: (t) => /\b(verify|confirm|validate|update|unlock|reactivate) your (account|mailbox|password|wallet|payment|billing|email)\b/i.test(t) && /\b(suspend(ed)?|deactivat(ed|ion)|within \d+ hours?|immediately|urgent(ly)?|expires? (today|soon))\b/i.test(t) },
   { points: 2, why: "it sells pills, casino or adult content", is: (t) => /\b(viagra|cialis|casino|betting (site|bonus)|porn|xxx|escorts?)\b/i.test(t) },
-  { points: 1, why: "its subject shouts", is: (_t, e) => /!{2,}|\${2,}/.test(e.subject) || (e.subject.replace(/[^\p{L}]/gu, "").length > 9 && e.subject === e.subject.toUpperCase()) }
+  // (not in a script without capitals)
+  { points: 1, why: "its subject shouts", is: (_t, e) => /!{2,}|\${2,}/.test(e.subject) || (e.subject.replace(/[^\p{L}]/gu, "").length > 9 && e.subject === e.subject.toUpperCase() && e.subject !== e.subject.toLowerCase()) }
 ];
+// (a picture in the text, such as a signature's, is no file to open)
+const hasFile = (e: InboundRow, name: RegExp): boolean => !!e.more?.files?.some((f) => !f.inline && name.test(f.name));
+
+/** What they wrote, without the email they quote */
+const ownText = (body: string): string =>
+  body
+    .slice(0, 50_000)
+    .split(/^(?:-{2,} ?(?:original message|oorspronkelijk bericht|ursprüngliche nachricht).*|_{10,}|(?:on|op|am|le|el|il|em) .{3,300}:)\s*$/im)[0]
+    .split("\n")
+    .filter((l) => !l.startsWith(">"))
+    .join("\n");
+
+/** Whom a mark is about: the address as it is (a service's reply+12@ is
+ *  another than its reply+13@), and where its answers go when that is
+ *  elsewhere (a form that mails for its visitors) */
+function senderOf(e: { from_addr: string; reply_to?: string | null }): string {
+  const from = addressIn(e.from_addr);
+  const reply = addressIn(e.reply_to || "");
+  return reply && reply !== from ? `${from} ${reply}` : from;
+}
+const isProved = (auth: unknown): boolean => /\bdmarc=pass\b/.test(String(auth || ""));
+
+/** What the owner last did with this sender's email: spam, fine, or nothing.
+ *  Fine for one that didn't prove its sender is fine for all; spam for one
+ *  that didn't (anyone can write a name on it) only for others that don't. */
+function markOf(sql: any, sender: string, proved: boolean): "spam" | "fine" | "" {
+  sql.exec(MARK_SQL);
+  const m = rows(sql, "SELECT spam FROM mail_mark WHERE sender = ? AND (proved = ? OR spam = ?) ORDER BY at DESC LIMIT 1", sender, proved ? 1 : 0, proved ? 0 : 1)[0];
+  return m ? (m.spam ? "spam" : "fine") : "";
+}
 
 /** Why an email that just came in goes to spam, or "". Asked before it is in
  *  its thread and before its sender counts as someone we know. */
 export function spamWhy(sql: any, e: InboundRow): string {
-  const from = addressKey(addressIn(e.from_addr));
-  sql.exec(MARK_SQL);
+  // (nobody else knows the Message-ID of an email of ours)
+  const refs = refsOf(e.more?.refs);
+  if (refs.length && rows(sql, `SELECT 1 FROM email WHERE origin = 'sent' AND message_id IN ${IDS} LIMIT 1`, JSON.stringify(refs)).length) return "";
+  const proved = isProved(e.auth) || !!e.contact;
+  const mark = markOf(sql, senderOf(e), proved);
+  if (mark) return mark === "spam" ? "You put this sender's email in spam before." : "";
+  if (/\bdmarc=fail\b/.test(e.auth || "")) return "The sender may not be who it says: this email failed the check of the domain it names.";
   ensureOutreach(sql);
-  const mark = rows(sql, "SELECT spam FROM mail_mark WHERE address = ?", from)[0];
-  if (mark?.spam === 1) return "You put this sender's email in spam before.";
-  // (the domain itself says what to do with mail that fails its check)
-  if (/\bdmarc=fail\b/.test(e.auth || "")) return "The sender isn't who it says: it failed the check of its own domain.";
-  const proved = /\bdmarc=pass\b/.test(e.auth || "") || !!e.contact;
-  if (proved && (mark || known(sql, from))) return "";
-  const text = `${e.subject}\n${e.body}`.slice(0, 50_000);
+  const key = addressKey(addressIn(e.from_addr));
+  const before = rows(sql, "SELECT source FROM mail_contact WHERE address = ?", key);
+  const trusted = before.some((c) => c.source !== "mail" && c.source !== "legacy") || mailed(sql, key);
+  if (proved && trusted) return "";
+  const text = `${e.subject}\n${ownText(e.body)}`;
   const signs = SIGNS.filter((s) => s.is(text, e));
-  return signs.reduce((n, s) => n + s.points, 0) >= SPAM_AT ? `You don't know this sender, and ${signs.map((s) => s.why).join(", ")}.` : "";
+  return signs.reduce((n, s) => n + s.points, 0) >= SPAM_AT + (trusted || before.length ? 1 : 0) ? `It looks like spam: ${signs.map((s) => s.why).join(", ")}.` : "";
 }
 
-/** They wrote before as themselves, bought something, or we mailed them */
-const known = (sql: any, key: string): boolean =>
-  rows(sql, "SELECT 1 FROM mail_contact WHERE address = ? LIMIT 1", key).length > 0 || rows(sql, "SELECT to_addr FROM email WHERE origin = 'sent' AND instr(lower(to_addr), ?) > 0 LIMIT 50", key.slice(key.lastIndexOf("@"))).some((r) => addressKey(String(r.to_addr)) === key);
+/** Did we ever mail them? (to, cc or bcc) */
+function mailed(sql: any, key: string): boolean {
+  const is = (a: string) => addressKey(a) === key;
+  for (const d of mailDomains(key)) {
+    const at = `@${d}`;
+    const sent = rows(
+      sql,
+      `SELECT DISTINCT lower(e.to_addr) AS a, m.to_all, m.cc, m.bcc FROM email e LEFT JOIN email_more m ON m.id = e.id
+       WHERE e.origin = 'sent' AND (instr(lower(e.to_addr), ?) > 0 OR instr(lower(coalesce(m.to_all, '') || coalesce(m.cc, '') || coalesce(m.bcc, '')), ?) > 0)`,
+      at, at
+    );
+    if (sent.some((r) => is(String(r.a)) || [r.to_all, r.cc, r.bcc].some((l) => addresses(l).some(is)))) return true;
+  }
+  return false;
+}
 
 /** An email just put in its thread: in spam, or its conversation back in the inbox */
 export function arrived(sql: any, id: string, spam: string): void {
@@ -76,35 +127,49 @@ export function arrived(sql: any, id: string, spam: string): void {
 
 export const FOLDER_IDS = 200;
 
-/** Move these emails. Into spam, or out of it: the next ones of their
- *  senders follow. How many there were. */
+/** Move these emails. Into spam: the next ones of the newest one's sender
+ *  follow (others in a conversation may have nothing to do with it); out of
+ *  spam to the inbox or the archive: those of each sender do. How many there
+ *  were. */
 export function moveMail(sql: any, ids: string[], folder: MailFolder): number {
   if (!FOLDERS.includes(folder)) throw new Error("No such folder.");
   readyThreads(sql);
   sql.exec(MARK_SQL);
-  const list = ids.slice(0, FOLDER_IDS);
-  if (!list.length) return 0;
-  const found = rows(sql, `SELECT e.id, e.from_addr, e.origin, m.folder, m.thread FROM email e JOIN email_more m ON m.id = e.id WHERE e.copy_of IS NULL AND e.id IN (${marks(list)})`, ...list);
+  const found = rows(
+    sql,
+    `SELECT e.id, e.from_addr, e.reply_to, e.auth, e.origin, e.created_at, m.folder, m.spam, m.thread FROM email e JOIN email_more m ON m.id = e.id
+     WHERE e.copy_of IS NULL AND e.id IN ${IDS} ORDER BY e.created_at DESC, e.rowid DESC`,
+    JSON.stringify(ids.slice(0, FOLDER_IDS))
+  );
   const now = new Date().toISOString();
+  const mark = (e: Record<string, any>, spam: 0 | 1) => {
+    const sender = senderOf(e as { from_addr: string });
+    if (sender) sql.exec("INSERT INTO mail_mark (sender, proved, spam, at) VALUES (?, ?, ?, ?) ON CONFLICT(sender, proved) DO UPDATE SET spam = excluded.spam, at = excluded.at", sender, isProved(e.auth) ? 1 : 0, spam, now);
+  };
+  let first = true;
   for (const e of found) {
     const was = e.folder ?? "inbox";
-    if (was === folder) continue;
-    sql.exec("UPDATE email_more SET folder = ?, changed = ? WHERE id = ?", folder === "inbox" ? null : folder, Date.now(), e.id);
-    if (e.origin !== "external" || (folder !== "spam" && was !== "spam")) continue;
-    // (from spam to the trash: still spam)
-    if (folder === "trash") continue;
-    const spam = folder === "spam" ? 1 : 0;
-    const from = addressKey(addressIn(e.from_addr));
-    if (from) sql.exec("INSERT INTO mail_mark (address, spam, at) VALUES (?, ?, ?) ON CONFLICT(address) DO UPDATE SET spam = excluded.spam, at = excluded.at", from, spam, now);
-    if (spam) sql.exec("UPDATE email SET needs_reply = 0 WHERE id = ?", e.id);
-    else {
+    const outside = e.origin === "external";
+    if (was !== folder) sql.exec("UPDATE email_more SET folder = ?, changed = ? WHERE id = ?", folder === "inbox" ? null : folder, Date.now(), e.id);
+    if (!outside) continue;
+    if (folder === "spam") {
+      if (first && was !== "spam") mark(e, 1);
+      first = false;
+      if (was !== "spam") sql.exec("UPDATE email_more SET spam = coalesce(spam, 'You put it here.') WHERE id = ?", e.id);
+      sql.exec("UPDATE email SET needs_reply = 0 WHERE id = ?", e.id);
+    } else if (folder !== "trash" && e.spam !== null) {
+      // (also by way of the trash: it was spam until now)
+      mark(e, 0);
       sql.exec("UPDATE email_more SET spam = NULL WHERE id = ?", e.id);
+      if (isProved(e.auth)) recordContact(sql, String(e.from_addr), "mail", String(e.created_at));
       // A person wrote it, and nobody answered since: it waits for a reply again
-      sql.exec(
-        `UPDATE email SET needs_reply = 1 WHERE id = ? AND person = 1 AND NOT EXISTS
-         (SELECT 1 FROM email s JOIN email_more m ON m.id = s.id WHERE m.thread = ? AND s.origin = 'sent' AND s.created_at > email.created_at)`,
-        e.id, e.thread
-      );
+      if (folder === "inbox") {
+        sql.exec(
+          `UPDATE email SET needs_reply = 1 WHERE id = ? AND person = 1 AND NOT EXISTS
+           (SELECT 1 FROM email s JOIN email_more m ON m.id = s.id WHERE m.thread = ? AND s.origin = 'sent' AND s.created_at > email.created_at)`,
+          e.id, e.thread
+        );
+      }
     }
   }
   return found.length;
@@ -113,12 +178,10 @@ export function moveMail(sql: any, ids: string[], folder: MailFolder): number {
 /** These emails are read, or not. Ours never are unread. */
 export function markSeen(sql: any, ids: string[], seen: boolean): number {
   readyThreads(sql);
-  const list = ids.slice(0, FOLDER_IDS);
-  if (!list.length) return 0;
   return rows(
     sql,
-    `UPDATE email_more SET seen_at = ?, changed = ? WHERE id IN (${marks(list)}) AND (seen_at IS NULL) = ? AND id IN (SELECT id FROM email WHERE origin IS NOT 'sent') RETURNING id`,
-    seen ? new Date().toISOString() : null, Date.now(), ...list, seen ? 1 : 0
+    `UPDATE email_more SET seen_at = ?, changed = ? WHERE id IN ${IDS} AND (seen_at IS NULL) = ? AND id IN (SELECT id FROM email WHERE origin IS NOT 'sent') RETURNING id`,
+    seen ? new Date().toISOString() : null, Date.now(), JSON.stringify(ids.slice(0, FOLDER_IDS)), seen ? 1 : 0
   ).length;
 }
 
@@ -175,24 +238,31 @@ export function mailThreads(
   o: { folder?: string; query?: string; address?: string; before?: string; limit?: number } = {}
 ): { threads: ThreadLine[]; cursor: string | null } {
   readyThreads(sql);
-  const words = String(o.query ?? "").toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
+  // (SQLite's lower() knows a to z only: a word as typed, all small, and with a capital)
+  const words = String(o.query ?? "").split(/\s+/).filter(Boolean).slice(0, 8).map((w) => {
+    const small = w.toLowerCase();
+    return [w, small, small.slice(0, 1).toUpperCase() + small.slice(1)].map((v) => v.replace(/[A-Z]/g, (c) => c.toLowerCase()));
+  });
   const open = OPEN[o.folder ?? "inbox"];
   if (!open) throw new Error(`folder is one of ${Object.keys(OPEN).join(", ")}.`);
   const limit = Math.min(Math.max(Math.floor(Number(o.limit) || 25), 1), 100);
   const [, at, last] = /^([0-9TZ:.-]{10,30})\|([\w-]{1,64})$/.exec(o.before ?? "") ?? [];
+  if (o.before && !at) throw new Error("before is the cursor of the page before.");
   const address = o.address ? addressIn(o.address) : "";
   const found = rows(
     sql,
     `SELECT m.thread AS id, MAX(e.created_at) AS at FROM email e JOIN email_more m ON m.id = e.id
      WHERE e.copy_of IS NULL AND ${open}
-     ${words.map(() => "AND instr(lower(e.subject || ' ' || e.from_addr || ' ' || e.to_addr || ' ' || coalesce(m.cc, '') || ' ' || e.body), ?) > 0").join(" ")}
+     ${words.map((w) => `AND (${w.map(() => "instr(lower(e.subject || ' ' || e.from_addr || ' ' || e.to_addr || ' ' || coalesce(m.cc, '') || ' ' || e.body), ?) > 0").join(" OR ")})`).join(" ")}
      ${address ? "AND (lower(CASE WHEN e.origin = 'sent' THEN e.from_addr ELSE e.to_addr END) = ? OR instr(lower(coalesce(m.to_all, '') || coalesce(m.cc, '')), ?) > 0)" : ""}
      GROUP BY m.thread ${at ? "HAVING (MAX(e.created_at), m.thread) < (?, ?)" : ""} ORDER BY at DESC, id DESC LIMIT ?`,
-    ...words, ...(address ? [address, `"${address}"`] : []), ...(at ? [at, last] : []), limit + 1
+    ...words.flat(), ...(address ? [address, `"${address}"`] : []), ...(at ? [at, last] : []), limit + 1
   );
   const page = found.slice(0, limit);
+  // (what of a conversation counts here: not the spam someone put in it)
+  const here = ["spam", "trash"].includes(o.folder ?? "") ? OPEN[o.folder!] : OPEN.all;
   const threads = page.map((t): ThreadLine => {
-    const mails = rows(sql, "SELECT e.id, e.subject, e.from_addr, e.to_addr, e.origin, m.folder, m.seen_at FROM email e JOIN email_more m ON m.id = e.id WHERE m.thread = ? AND e.copy_of IS NULL ORDER BY e.created_at, e.rowid", t.id);
+    const mails = rows(sql, `SELECT e.id, e.subject, e.from_addr, e.to_addr, e.origin, m.folder, m.seen_at FROM email e JOIN email_more m ON m.id = e.id WHERE m.thread = ? AND e.copy_of IS NULL AND ${here} ORDER BY e.created_at, e.rowid`, t.id);
     const files = mails.length ? [...filesOf(sql, mails.slice(-100).map((e) => String(e.id))).values()].reduce((n, f) => n + f.length, 0) : 0;
     const lastIn = [...mails].reverse().find((e) => e.origin !== "sent") ?? mails[mails.length - 1];
     return {
@@ -220,6 +290,8 @@ export interface ThreadMail {
   replyTo: string | null;
   subject: string;
   text: string;
+  /** The text is longer than this */
+  cut: boolean;
   files: MailFile[];
   at: string;
   unread: boolean;
@@ -227,6 +299,9 @@ export interface ThreadMail {
   /** Why it came in as spam */
   spam: string | null;
 }
+
+/** Characters of text in one answer */
+const TEXT = { email: 200_000, thread: 1_000_000 } as const;
 
 /** One conversation, oldest email first (the newest 100), by its id or that of
  *  an email in it; null: not here */
@@ -242,6 +317,14 @@ export function mailThread(sql: any, id: string): { id: string; subject: string;
   ).reverse();
   if (!all.length) return null;
   const files = filesOf(sql, all.map((e) => String(e.id)));
+  // (the newest whole first, as far as the room goes)
+  let room: number = TEXT.thread;
+  for (const e of [...all].reverse()) {
+    const body = String(e.body);
+    e.text = body.slice(0, Math.max(0, Math.min(room, TEXT.email)));
+    e.cut = e.text.length < body.length;
+    room -= e.text.length;
+  }
   return {
     id: String(thread),
     subject: String(all[0].subject),
@@ -256,7 +339,8 @@ export function mailThread(sql: any, id: string): { id: string; subject: string;
         bcc: addresses(e.bcc),
         replyTo: e.reply_to ?? null,
         subject: String(e.subject),
-        text: String(e.body),
+        text: e.text,
+        cut: e.cut,
         files: files.get(String(e.id)) ?? [],
         at: String(e.created_at),
         unread: e.origin !== "sent" && !e.seen_at,

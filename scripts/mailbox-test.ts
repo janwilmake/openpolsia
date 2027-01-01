@@ -375,8 +375,14 @@ await test("spam: what the owner did with the sender decides, then the domain's 
   const s = got("seller@b.example", "Hi", pitch);
   assert.deepEqual([s.folder, s.needs_reply], ["spam", 0]);
   assert.match(s.spam, /hides where a link goes, it sells links/);
-  assert.equal(got("new@a.example", "Hi", pitch).folder, null, "someone who wrote before, as themselves");
-  assert.equal(got("new@a.example", "Hi", { ...pitch, auth: "spf=none dkim=none dmarc=none" }).folder, "spam", "not proved to be them");
+  assert.equal(got("new@a.example", "Hi", { body: "Your domain authority: https://bit.ly/abc" }).folder, "spam", "one harmless email first buys no trust");
+  assert.equal(got("seller@b.example", "casino lottery", {}).folder, "spam", "spam doesn't make its sender someone we know");
+  assert.equal(c.get("SELECT COUNT(*) AS n FROM mail_contact WHERE address = 'seller@b.example'").n, 0);
+  c.sent("o1", "Hello", "first@q.example", { toAll: ["first@q.example"], cc: ["known@a.example"] });
+  assert.equal(got("known@a.example", "Hi", pitch).folder, null, "someone we mailed, as themselves");
+  // Ordinary words, a signature's picture, a script without capitals, what they quote
+  for (const [subject, body, files] of [["IBAN", "Please send the beneficiary name; we raised 5 million euros"], ["You have won a customer", "Our lottery app"], ["价格问题请问你们的产品多少钱", "https://t.ly/x"], ["Re: links", "No thanks\n\nOn Monday, we wrote:\n> We sell backlinks, https://bit.ly/x"]] as [string, string, string[]?][]) assert.equal(got(`n${subject.length}@d.example`, subject, { body, files }).folder, null, subject);
+  assert.equal(got("known@a.example", "Hi", { ...pitch, auth: "spf=none dkim=none dmarc=none" }).folder, "spam", "not proved to be them");
   assert.match(got("new@a.example", "Hello", { auth: "spf=fail dkim=none dmarc=fail" }).spam, /failed the check/);
   assert.equal(got("x@c.example", "Hi", { auth: "none" }).folder, null, "no results at all is no sign");
 
@@ -386,6 +392,19 @@ await test("spam: what the owner did with the sender decides, then the domain's 
   assert.equal(got("seller@b.example", "Hi", pitch).folder, null);
   moveMail(c.sql, [s.id], "spam");
   assert.match(got("Seller@b.example", "A normal question").spam, /before/);
+  // Marked on an email anyone could have written: says nothing about the real one
+  const forged = got("ann@real.example", "Hi", { auth: "spf=fail dkim=none dmarc=none" });
+  moveMail(c.sql, [forged.id], "spam");
+  assert.deepEqual([got("ann@real.example", "Hi").folder, got("ann@real.example", "Hi", { auth: "spf=fail dkim=none dmarc=none" }).folder], [null, "spam"]);
+  // A sender whose domain is set up wrong can be taken out for good, also by way of the trash
+  const broken = { auth: "spf=fail dkim=none dmarc=fail" };
+  const b = got("shop@wrong.example", "Order", broken);
+  assert.equal(b.folder, "spam");
+  moveMail(c.sql, [b.id], "trash");
+  moveMail(c.sql, [b.id], "inbox");
+  assert.equal(got("shop@wrong.example", "Order 2", broken).folder, null);
+  // More than an object's SQLite takes as separate values
+  assert.equal(moveMail(c.sql, [...Array.from({ length: 199 }, (_, i) => `x${i}`), b.id], "archive"), 1);
   moveMail(c.sql, [s.id], "trash");
   assert.equal(got("seller@b.example", "Again").folder, "spam", "from spam to the trash: still spam");
   assert.throws(() => moveMail(c.sql, [s.id], "elsewhere" as any), /No such folder/);
@@ -408,7 +427,18 @@ await test("folders and read: the list a page at a time, by folder, words and ad
   assert.deepEqual([list({ query: "question BOB" }), list({ query: "nobody" }), list({ address: "sales@firm.example" }), list({ folder: "sent" })], [[ids[1]], [], [ids[2]], []]);
   assert.throws(() => mailThreads(c.sql, { folder: "x" }), /folder is one of/);
 
-  const since = Date.now();
+  assert.throws(() => mailThreads(c.sql, { before: "x" }), /cursor/);
+  c.sql.exec("UPDATE email SET body = 'Élan aus Österreich' WHERE id = ?", ids[1]);
+  for (const query of ["Österreich", "österreich", "ÉLAN aus"]) assert.deepEqual(list({ query }), [ids[1]], query);
+  // Spam in a conversation isn't part of it in the inbox
+  const bad = c.arrives("Re: Question of bob", { from: "evil@z.example", more: { refs: "<bob@x>" } });
+  moveMail(c.sql, [bad], "spam");
+  const bobs = mailThreads(c.sql, { query: "bob" }).threads[0];
+  assert.deepEqual([bobs.folder, bobs.count, bobs.people], ["inbox", 1, ["bob@x.example"]]);
+  assert.deepEqual(mailThreads(c.sql, { folder: "spam" }).threads.map((t) => [t.id, t.people]), [[ids[1], ["evil@z.example"]]]);
+
+  const since = Date.now() + 1;
+  while (Date.now() < since);
   assert.deepEqual([markSeen(c.sql, [ids[0], "gone"], true), markSeen(c.sql, [ids[0]], true), moveMail(c.sql, [ids[0]], "archive")], [1, 0, 1]);
   assert.deepEqual([list(), list({ folder: "archive" }), list({ folder: "all" }).length], [[ids[2], ids[1]], [ids[0]], 3]);
   assert.deepEqual(mailChanges(c.sql, since).map(({ at: _, ...m }) => m), [{ id: ids[0], folder: "archive", seen: true }]);
