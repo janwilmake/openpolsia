@@ -59,6 +59,8 @@ export { createCompanyRecord, mayMakeCompany } from "./platform/companies";
 export { noticeEvent, noticeTag } from "./platform/notices";
 // A forward to an owner that bounced or was marked as spam (app-mail.ts)
 export { ownerMailRefused } from "./capabilities/email/owner-mail";
+// The pause of a company's own email, and what a pause says (company-do.ts)
+export { COMPANY_MAIL_PAUSE, companyMailStatus, forgiveCompanyMail, pauseCompanyMail, pausedNotice } from "./capabilities/email/mail-pause";
 // The owner's answer to a forward, sent from the company's object (company-do.ts ownerReply)
 export { ownerReplyInDo } from "./capabilities/email/owner-reply";
 // Our own emails and their look (mail.ts platformEmailOutcome)

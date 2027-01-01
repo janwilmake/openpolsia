@@ -1268,8 +1268,16 @@ await test("a company whose email is paused (its bounces, app-mail.ts): nothing 
   t.c.co.exec(`CREATE TABLE static_signup (id INTEGER PRIMARY KEY, app TEXT, env TEXT, email TEXT); CREATE TABLE list_subscriber (env TEXT, address TEXT, status TEXT); CREATE TABLE app_mail_state (key TEXT PRIMARY KEY, value TEXT)`);
   t.c.co.prepare(`INSERT INTO static_signup (app, env, email) VALUES ('site', 'production', 'new@x.example')`).run();
   t.c.co.prepare(`INSERT INTO list_subscriber VALUES ('production', 'sub@x.example', 'confirmed')`).run();
-  t.c.co.prepare(`INSERT INTO app_mail_state VALUES ('paused', '{}')`).run();
-  for (const to of ["new@x.example", "sub@x.example"]) assert.match(String(r(await t.send(to)).error), /this company's email is paused/, to);
+  // (Its own email's bounces, company_paused, as much as its apps')
+  for (const key of ["paused", "company_paused"]) {
+    t.c.co.exec(`DELETE FROM app_mail_state`);
+    t.c.co.prepare(`INSERT INTO app_mail_state VALUES (?, '{}')`).run(key);
+    for (const to of ["new@x.example", "sub@x.example"]) assert.match(String(r(await t.send(to)).error), /this company's email is paused/, `${key} ${to}`);
+    assert.match(String(r(await sendVia(t, "met@x.example")).error), /this company's email is paused/, key);
+    recordContact(t.c.sql, "marked@x.example", "invoice");
+    assert.match(String(r(await t.send("marked@x.example")).error), /this company's email is paused/, `${key}: an invoice marked as paid`);
+    assert.match(String(r(await sendCompanyEmail(t.c.sender, { to: "guest@x.example", subject: "Our call", body: "Hi" }, { callGuest: true })).error), /this company's email is paused/, `${key}: a call's guest`);
+  }
   assert.equal(places(t), 0);
   t.wrote("known@x.example");
   inbox(t.c.co, "asks@x.example");
@@ -1283,6 +1291,35 @@ await test("a company whose email is paused (its bounces, app-mail.ts): nothing 
   t.main.prepare(`UPDATE app_mail_stat SET day = ?`).run(days(8).toISOString().slice(0, 10));
   await pruneOutreach(t.DB);
   assert.deepEqual((t.main.prepare(`SELECT scope FROM app_mail_stat`).all() as any[]).map((x) => x.scope), ["apps"]);
+});
+
+await test("a bounce or complaint of the company's own email its object couldn't take is tried again by Resend (it can pause the company), before it counts for everyone; a delivery isn't", async () => {
+  const t = setup();
+  const door = t.workerEnv.COMPANY_DO.get;
+  let down = true;
+  const got: string[] = [];
+  t.workerEnv.COMPANY_DO.get = (id: string) => ({
+    ...door(id),
+    companyMailEvent: async (ev: { what: string }) => {
+      if (down) throw new Error("busy");
+      got.push(ev.what);
+      return { ok: true };
+    }
+  });
+  const stat = () => Number((t.main.prepare(`SELECT COALESCE(SUM(bounced + complained), 0) AS n FROM app_mail_stat WHERE scope = 'apps'`).get() as any).n);
+  const event = (type: string, id: string) =>
+    handleOutboundEvent(t.workerEnv, { type, data: { email_id: `re_${id}`, to: [`${id}@x.example`], tags: { op_company: "c1", op_kind: "mail" }, ...(type === "email.bounced" ? { bounce: { type: "Permanent", subType: "General" } } : {}) } }, id);
+  for (const [type, id, n] of [["email.bounced", "b1", 1], ["email.complained", "c1", 2]] as const) {
+    down = true;
+    assert.equal((await event(type, id)).status, 500);
+    assert.equal(stat(), n - 1);
+    down = false;
+    assert.equal((await event(type, id)).status, 200);
+    assert.equal(stat(), n);
+  }
+  assert.deepEqual(got, ["bounced", "complained"]);
+  down = true;
+  assert.equal((await event("email.delivered", "d1")).status, 200);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

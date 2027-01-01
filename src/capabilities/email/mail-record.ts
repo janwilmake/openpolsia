@@ -16,6 +16,9 @@
 // - The D1 rows hold no address. They stay 90 days, also when the company or
 //   the domain is removed (a bad record isn't wiped by starting again), and
 //   go with the owner's account (account.ts).
+// - What came back for the company's own email also pauses it to people who
+//   never wrote (mail-pause.ts): from
+//   the emails themselves, not from the steps.
 // - Not known: what happened to email sent before this was deployed; replied
 //   is NULL for the days before replies were counted (unknown, not 0).
 // - What the founder and the admin see of it: mail-numbers.ts.
@@ -176,7 +179,7 @@ export function recordEvent(sql: any, resendId: string, what: "delivered" | "bou
   quietly("an event", () => {
     const row = sql.exec("SELECT * FROM mail_sent WHERE resend_id = ?", resendId).toArray()[0] as SentRow | undefined;
     if (!row || row[what]) return;
-    const before = sql.exec(`SELECT 1 FROM mail_sent WHERE address = ? AND day = ? AND domain = ? AND ${what} = 1 LIMIT 1`, row.address, row.day, row.domain).toArray().length > 0;
+    const before = sql.exec(`SELECT 1 FROM mail_sent WHERE address = ? AND day = ? AND domain = ? AND ${what} > 0 LIMIT 1`, row.address, row.day, row.domain).toArray().length > 0;
     sql.exec(`UPDATE mail_sent SET ${what} = 1 WHERE resend_id = ?`, resendId);
     if (what === "delivered") return add(sql, row.day, row.domain, row.kind, row.address.endsWith("@gmail.com") ? ["delivered", "gmail"] : ["delivered"]);
     if (before) return;

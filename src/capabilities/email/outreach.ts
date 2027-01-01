@@ -507,9 +507,10 @@ export async function recipientGate(s: OutreachSender, to: string, how: { callGu
   const known = knownBecause(sql, key);
   if (known === "wrote") return { ok: true };
   const enough = { error: `Not sent: ${to} never wrote to the company and got ${UNPROVEN_LIMITS.perPerson} emails from it in 7 days, the limit. Once they answer, you can write again.` };
-  // The company's email is paused (app-mail.ts): nothing to sign-ups
-  const paused = { error: "Not sent: this company's email is paused, too much of it bounced or was marked as spam. Answers to people who wrote still go." };
-  const isPaused = maybe(sql, "SELECT 1 AS ok FROM app_mail_state WHERE key = 'paused'").length > 0;
+  // The company's email is paused, for its apps' or its own bounces and
+  // complaints (app-mail.ts): only to people who wrote, buyers and the team
+  const paused = { error: "Not sent: this company's email is paused, too much of it bounced or was marked as spam. Answers to people who wrote, and email to buyers, still go." };
+  const isPaused = maybe(sql, "SELECT 1 AS ok FROM app_mail_state WHERE key IN ('paused', 'company_paused')").length > 0;
   if (known === "subscriber") {
     if (isPaused) return paused;
     const release = reservePerson(sql, key);
@@ -538,13 +539,14 @@ export async function recipientGate(s: OutreachSender, to: string, how: { callGu
     }
   };
   const refusal = { error: `Not sent: OpenPolsia doesn't send email to ${to} for this company.` };
+  // (Nor to a refunded buyer, an invoice marked as paid or a call's guest: none of them wrote)
+  if (isPaused && unproven && unproven !== "wrote") return paused;
   if (known) {
     const listed = await platformListed();
     return listed === null ? unread : listed ? refusal : { ok: true };
   }
   const optOut = unproven === "signup" || unproven === "elsewhere";
   if (optOut) {
-    if (isPaused) return paused;
     if (maybe(sql, "SELECT 1 AS ok FROM app_mail_suppression WHERE address = ?", key).length) {
       return { error: `Not sent: ${to} is on this company's suppression list (an earlier email bounced, was marked as spam, or they unsubscribed).` };
     }
