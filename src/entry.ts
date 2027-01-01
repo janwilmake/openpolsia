@@ -5,6 +5,7 @@
 // starts with the small part. check:app-part keeps it small.
 import { forwardedRequest } from "./capabilities/domains/edge-forward";
 import { isPlatformHost } from "./capabilities/domains/hostname";
+import { aiLate } from "./capabilities/hosting/app-ai-catalog";
 import { appEdge } from "./capabilities/hosting/app-edge";
 import { hostLookup } from "./capabilities/hosting/host-near";
 import { late } from "./late";
@@ -105,6 +106,9 @@ appEdge.openHooks = {
   refundOrder: async (env, a) => (await late()).openHooks.refundOrder(env, a)
 };
 appEdge.openPages = async (request, env, ctx, target, rec) => (await late()).openPages(request, env, ctx, target, rec);
+// env.AI: what only some calls need (app-ai-catalog.ts aiLate)
+aiLate.refresh = async (env, doFetch, now) => (await late()).refreshAiCatalog(env, doFetch, now);
+aiLate.zdr = async (env, id, region) => (await late()).zdrFor(env, id, region);
 // For our own pages read from inside the Worker (self-fetch.ts)
 setSelfHandler((request, env, ctx) => answer(request, env, ctx));
 

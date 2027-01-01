@@ -18,6 +18,9 @@ import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { joinedEmail, tellJoined } from "../src/mcp/auto-connect-mail";
+import { LANG_CODES } from "../src/platform/strings";
+import { brandOf } from "../src/platform/brand";
 import { SignJWT, exportJWK, generateKeyPair, type JWK } from "jose";
 import worker from "../src/worker";
 import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
@@ -35,7 +38,7 @@ import { insertTransfer } from "../src/platform/members";
 import { unacceptedTerms } from "../src/platform/terms-versions";
 import { afterTransfer } from "../src/mcp/mcp-members";
 import { addConfirmation, seenOf } from "../src/platform/confirmations";
-import { attestText, setCustomerData } from "../src/platform/customer-data";
+import { orgAttestText, setCustomerData } from "../src/platform/customer-data";
 import { recordAudit, recordGrantAudit } from "../src/platform/audit";
 import { createAuth, emailLinkAuth, googleSignInRedirect } from "../src/platform/auth";
 import { deleteAccount, buildExport } from "../src/platform/account";
@@ -925,13 +928,13 @@ await test("a company that holds customer data: the owner ticks the DPA sentence
   assert.deepEqual(live(), []);
   assert.equal(cfRow(no.id).status, "pending");
   const html = await (await call(`${ORIGIN}/approvals/${no.id}`, { headers: { cookie: await sessionCookie("u1") } })).text();
-  assert.ok(html.includes('name="attest" value="1" required') && html.includes(attestText("Acme Care").replace(/'/g, "&#39;")));
+  assert.ok(html.includes('name="attest" value="1" required') && html.includes(orgAttestText("Acme Care", "acme-care.com")));
   await confirm(no.id, { attest: true });
   assert.equal(live().length, 1, cfRow(no.id).result);
   const tok = await token("new.person@acme-care.com");
   assert.equal((await tool(tok, "whoami")).isError, false);
   const rows = q(`SELECT user_id, text, via FROM ai_attestation`);
-  assert.deepEqual(rows, [{ user_id: "u1", text: attestText("Acme Care"), via: "auto-connect" }]);
+  assert.deepEqual(rows, [{ user_id: "u1", text: orgAttestText("Acme Care", "acme-care.com"), via: "auto-connect" }]);
   await token("new.person@acme-care.com");
   assert.equal(q(`SELECT COUNT(*) AS n FROM ai_attestation`)[0].n, 1);
   // Switched on again later: the earlier word doesn't count; each person is asked, or the owner confirms again
@@ -940,8 +943,27 @@ await test("a company that holds customer data: the owner ticks the DPA sentence
   await new Promise((r) => setTimeout(r, 10));
   const stopped = await tool(await token("new.person@acme-care.com"), "whoami");
   assert.match(stopped.data.attestUrl, /\/attest\/c1\?grant=/);
-  await turnOn(true);
-  assert.equal((await tool(await token("new.person@acme-care.com"), "whoami")).isError, false);
+  // The owner's one tick for everyone, where the sign-in lies in the past (ai-confirm.ts): on their page, theirs only
+  const tok2 = await token("new.person@acme-care.com");
+  const tid = q(`SELECT id FROM claude_org_trust WHERE off_at IS NULL AND company_id = 'c1'`)[0].id;
+  const attest = async (user: string, body?: string) => call(`${ORIGIN}/attest/c1`, body === undefined ? { headers: { cookie: await sessionCookie(user) } } : post(await sessionCookie(user), body));
+  assert.ok(!(await (await attest("u2")).text()).includes(tid), "not an admin's to give");
+  await attest("u2", `trust=${tid}`);
+  assert.equal((await tool(tok2, "whoami")).isError, true);
+  const asked = await (await attest("u1")).text();
+  assert.ok(asked.includes(`name="trust" value="${tid}"`) && asked.includes("The Claude accounts of everyone who joins through our organisation at acme-care.com are covered by a data processing agreement with Acme Care."));
+  assert.match(await (await call(`${ORIGIN}/dashboard`, { headers: { cookie: await sessionCookie("u1") } })).text(), /href="\/attest\/c1">Confirm yours/);
+  assert.match(await (await attest("u1", `trust=${tid}`)).text(), /<h1>Confirmed<\/h1>/);
+  assert.equal((await tool(tok2, "whoami")).isError, false, "works at once, without a new sign-in");
+  // On the colleague's connection: the owner's word about the team's accounts, never the colleague's "I use"
+  assert.deepEqual(q(`SELECT DISTINCT user_id, text FROM ai_attestation`), [{ user_id: "u1", text: orgAttestText("Acme Care", "acme-care.com") }]);
+  assert.equal((await tool(await token("new.person@acme-care.com"), "whoami")).isError, false, "and with the next token");
+  assert.ok(q(`SELECT 1 FROM company_audit WHERE company_id = 'c1' AND action = 'ai.attest' AND actor_id = 'u1' AND detail LIKE 'The Claude accounts of everyone who joins through our organisation at acme-care.com are covered%'`).length);
+  // A company that takes only its organisation's AI is asked this too
+  run(`UPDATE claude_org_trust SET attested_at = NULL WHERE id = ?`, tid);
+  run(`UPDATE "company" SET ai_access = 'managed' WHERE id = 'c1'`);
+  assert.ok((await (await attest("u1")).text()).includes(tid));
+  run(`UPDATE "company" SET ai_access = NULL WHERE id = 'c1'`);
   await setCustomerData(DB, "c1", false, { kind: "user", userId: "u1" });
 });
 
@@ -2214,6 +2236,100 @@ await test("switched off again (EMA_FROM empty): the tokens given stop", async (
   assert.equal(await works(owner.token), true);
   env.EMA_FROM = ON;
   assert.equal(await works(tok), true);
+});
+
+await test("who joined through Claude is told once by email: whose address, from whom, what for, how to object; tried again until it is sent; not who joined before 0223, who was in the team already, or a second time", async () => {
+  const mails: any[] = [];
+  let up = false;
+  const before = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.url;
+    if (url !== "https://api.resend.com/emails") throw new Error("no network in checks: " + url);
+    if (!up) return Response.json({ message: "down" }, { status: 500 });
+    mails.push({ ...JSON.parse(String(init?.body)), key: new Headers(init?.headers).get("idempotency-key") });
+    return Response.json({ id: "em_1" });
+  }) as typeof fetch;
+  const old = q(`SELECT rowid AS id, told_at FROM claude_org_person`);
+  run(`UPDATE claude_org_person SET told_at = 'x'`);
+  const e = { DB, RESEND_API_KEY: "re_x" } as any;
+  const at = new Date().toISOString();
+  const row = (trust: string, user: string, joined: number, told: string | null = null) => run(`INSERT INTO claude_org_person (trust_id, user_id, company_id, joined, first_at, last_at, told_at) VALUES (?, ?, 'c4', ?, ?, ?, ?)`, trust, user, joined, at, at, told);
+  try {
+    addUser("told1", "new@rival-shop.com");
+    addUser("told2", "earlier@rival-shop.com");
+    addUser("told3", "inalready@rival-shop.com");
+    for (const id of ["told1", "told2"]) run(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c4', ?, 'member', ?)`, id, at);
+    row("tt1", "told1", 1);
+    row("tt1", "told2", 1, "before");
+    row("tt1", "told3", 0);
+    assert.equal(await tellJoined(e), 0, "not sent: not told");
+    assert.equal(q(`SELECT told_at FROM claude_org_person WHERE user_id = 'told1'`)[0].told_at, null);
+    up = true;
+    assert.equal(await tellJoined(e), 1);
+    assert.equal(mails.length, 1);
+    const m = mails[0];
+    assert.deepEqual([[m.to].flat()[0], m.subject, m.key], ["new@rival-shop.com", "OpenPolsia is in your Claude at Rival", "auto-connect-told:c4:told1"]);
+    for (const part of ["Welcome to OpenPolsia!", "you came in with new@rival-shop.com", "Rival asked us to let its team in. So we got your email address from its Claude organisation", "\n\nYou can object to this use of your address: just reply.\n\n", "account settings: https://openpolsia.com/account", "https://openpolsia.com/for/teams", "/privacy#auto-connect", "Wilmake B.V."]) assert.ok(m.text.includes(part), part);
+    // Again by a second organisation of the same company: told already
+    row("tt2", "told1", 1);
+    assert.equal(await tellJoined(e), 0);
+    // Joined, and removed again before the cron came: told what is so
+    addUser("told4", "short@rival-shop.com");
+    row("tt1", "told4", 1);
+    assert.equal(await tellJoined(e), 1);
+    const leftMail = (m: any, to: string) => {
+      assert.deepEqual([[m.to].flat()[0], m.subject], [to, "Your email address and Rival on OpenPolsia"]);
+      assert.ok(!/welcome|for\/teams|ask(ing)? Claude/i.test(m.text), m.text);
+      for (const part of ["You aren't any more", "We still keep it", "You can object to this: reply to this email.", "/privacy#auto-connect", "Autoriteit Persoonsgegevens"]) assert.ok(m.text.includes(part), part);
+    };
+    leftMail(mails[1], "short@rival-shop.com");
+    // Those from before: only by the separate step, however long ago they last
+    // came in, and also who has left since; the check counts each of them
+    const long = new Date(Date.now() - 90 * 86400_000).toISOString();
+    addUser("told5", "gone@rival-shop.com");
+    row("tt1", "told5", 1, "before");
+    run(`UPDATE claude_org_person SET last_at = ? WHERE user_id IN ('told2', 'told5')`, long);
+    const file = (f: string) => readFileSync(join(ROOT, `scripts/${f}.sql`), "utf8");
+    const counts = () => {
+      const r = q(file("owner-yes-check").replaceAll(":own_user_id", "'nobody'"))[0];
+      return [r.told_before, r.told_due, r.not_told];
+    };
+    assert.deepEqual(counts(), [2, 0, 0]);
+    assert.equal(await tellJoined(e), 0);
+    run(file("auto-connect-tell-earlier"));
+    assert.deepEqual(counts(), [0, 2, 0]);
+    up = false;
+    assert.equal(await tellJoined(e), 0);
+    assert.deepEqual(counts(), [0, 2, 0], "not sent: the check says so, and it is tried again");
+    up = true;
+    assert.equal(await tellJoined(e), 2);
+    assert.deepEqual(counts(), [0, 0, 0]);
+    const to = (a: string) => mails.slice(2).find((m) => [m.to].flat()[0] === a);
+    assert.equal(to("earlier@rival-shop.com").subject, "OpenPolsia is in your Claude at Rival");
+    leftMail(to("gone@rival-shop.com"), "gone@rival-shop.com");
+    assert.equal(await tellJoined(e), 0);
+    assert.equal(mails.length, 4);
+  } finally {
+    globalThis.fetch = before;
+    run(`DELETE FROM claude_org_person WHERE trust_id IN ('tt1', 'tt2')`);
+    run(`DELETE FROM company_member WHERE user_id IN ('told1', 'told2')`);
+    for (const id of ["told1", "told2", "told3", "told4", "told5"]) run(`DELETE FROM "user" WHERE id = ?`, id);
+    for (const r of old) run(`UPDATE claude_org_person SET told_at = ? WHERE rowid = ?`, r.told_at, r.id);
+  }
+  // Every language says all of it; a company's name brings no link or line of its own
+  for (const lang of LANG_CODES) for (const left of [false, true]) {
+    const t = joinedEmail("Acme\nhttps://evil.example", "ann@acme.example", brandOf(null), lang, left);
+    assert.ok(!/\{\w+\}/.test(t.subject + t.text) && !t.text.includes("https://evil") && !t.subject.includes("\n"), lang);
+    // A name is never a link: not one in pieces, not a bare domain, not an address (it still reads the same)
+    for (const name of ["hthttps://tps://evil.example", "evil.example", "www.evil.example/pay", "pay@evil.example"]) {
+      const m = joinedEmail(name, "ann@acme.example", brandOf(null), lang, left);
+      for (const part of [m.subject, m.text]) assert.ok(!/https?:\/\/(?!openpolsia\.com\/)|evil\.example|www\.evil|pay@evil/.test(part) && part.replaceAll("\u2060", "").includes(name), `${lang}: ${name}`);
+    }
+    assert.ok(/#auto-connect/.test(t.text) && /Wilmake B\.V\./.test(t.text) && t.text.includes(left ? "Autoriteit Persoonsgegevens" : "openpolsia.com/account"), lang);
+    // Each link's words are in the text right before it, so the HTML shows the words and no address
+    for (const l of t.look.links!) assert.ok(t.text.includes(`${l.words}: ${l.url}`), `${lang}: ${l.url}`);
+    assert.equal(t.text.includes("ann@acme.example"), !left, lang);
+  }
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -27,6 +27,11 @@ import {
   phoneTick,
   setDailyCap,
   phoneAccount,
+  phoneView,
+  activeAccount,
+  suspendPhone,
+  pausedByOldRule,
+  resumeForEu,
   liveNumbers,
   addMonth,
   PHONE,
@@ -39,8 +44,8 @@ import { loadPhoneKey, phoneAppEnv } from "../src/capabilities/phone/phone-keys"
 import { handlePhoneHook } from "../src/capabilities/phone/phone-hook";
 import { planPhoneMove } from "../src/capabilities/phone/phone-move";
 import { resetCompanyRegions } from "../src/platform/company-region";
-import { forgetOutsideEu } from "../src/platform/outside-eu";
-import { afterOutsideEuChange, setOutsideEu } from "../src/platform/outside-eu-page";
+import { forgetOutsideEu, outsideEuState } from "../src/platform/outside-eu";
+import { afterOutsideEuChange, setOutsideEuBlock } from "../src/platform/outside-eu-switch";
 import { phoneCompliance } from "../src/capabilities/phone/phone-compliance";
 import { toolRole } from "../src/platform/tool-roles";
 import { fakeCompany } from "./app-fakes";
@@ -1079,7 +1084,7 @@ await test("a number above the limit for one purchase: refused for the AI, bough
   assert.equal(bought(), 1);
 });
 
-await test("an EU company without the yes to services outside the EU (outside-eu.ts): its live number refuses calls and texts, the check suspends it (numbers kept), the yes resumes it, and no phone moves in", async () => {
+await test("an EU company (outside-eu.ts): its phone runs; blocked by its owner, its live number refuses calls and texts, the check suspends it (numbers kept), lifting the block resumes it, and no phone moves in", async () => {
   resetTwilio();
   resetCompanyRegions();
   forgetOutsideEu();
@@ -1088,16 +1093,22 @@ await test("an EU company without the yes to services outside the EU (outside-eu
   const env = envOf(d1);
   const hookEnv = { ...env, COMPANY_DO } as any;
   try {
-    // Phone on before the company was in the EU (or before the rule)
-    assert.ok((await enablePhone(env, "c1")).ok);
     db.exec(`UPDATE "company" SET region = 'eu' WHERE id = 'c1'`);
     resetCompanyRegions();
+    assert.ok((await enablePhone(env, "c1")).ok, "no yes needed");
     const hook = async (path: string, params: Record<string, string>) => {
       const url = "https://openpolsia.com" + path;
       const sig = await twilioSignature(SUB_TOKEN, url, Object.entries(params));
       return handlePhoneHook(new Request(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-twilio-signature": sig }, body: new URLSearchParams(params).toString() }), hookEnv, () => {});
     };
     const call = { AccountSid: SUB, CallSid: "CA1", From: "+31600000000", To: "+14155550100" };
+    assert.match(await (await hook("/api/phone/c1/phone/live/phone/voice", call)).text(), /<Say>hi<\/Say>/);
+    await phoneTick(env);
+    assert.equal((await phoneAccount(d1, "c1"))!.status, "active", "the check leaves it on");
+    // Blocked, and suspending it at once failed (nothing but the row says so yet)
+    db.exec(`UPDATE "company" SET outside_eu_blocked_at = '2026-12-29T00:00:00.000Z', outside_eu_blocked_by = 'u1' WHERE id = 'c1'`);
+    forgetOutsideEu();
+    doCalls.length = 0;
     const voice = await hook("/api/phone/c1/phone/live/phone/voice", call);
     assert.equal(voice.status, 200);
     assert.match(await voice.text(), /not taking calls right now/);
@@ -1115,64 +1126,186 @@ await test("an EU company without the yes to services outside the EU (outside-eu
     // The 15-minute check: suspended for it, numbers kept, the founder told why
     await phoneTick(env);
     const row = (await phoneAccount(d1, "c1"))!;
-    assert.deepEqual([row.status, row.suspend_reason], ["suspended", "eu"]);
+    assert.deepEqual([row.status, row.suspend_reason], ["suspended", "block"]);
     assert.equal(tw.accountStatus, "suspended");
-    assert.match(JSON.stringify(emails.at(-1)), /keeps its data in the EU[\s\S]*Services outside the EU: Allow/);
+    assert.match(JSON.stringify(emails.at(-1)), /outside the EU are blocked for it[\s\S]*once you turn the block off on the company's page/);
     await phoneTick(env);
-    assert.equal((await phoneAccount(d1, "c1"))!.suspend_reason, "eu", "stays while off");
+    assert.equal((await phoneAccount(d1, "c1"))!.suspend_reason, "block", "stays while blocked");
     // A phone moving in: refused
+    db.exec(`INSERT INTO phone_account (company_id, user_id, status, account_sid, created_at, updated_at) VALUES ('c2', 'u1', 'active', 'AC${"e".repeat(32)}', 'x', 'x')`);
     const plan = await planPhoneMove(env, { id: "c2", slug: "free", name: "Free" } as any, { id: "c1", slug: "acme", name: "Acme" } as any, "phone");
-    assert.ok("error" in plan);
-    // The yes: running again at once
+    assert.match((plan as any).error, /blocks AI and phone/);
+    // ... also when this worker read it a moment ago, before the owner blocked it
+    const blockedAt = db.prepare(`SELECT outside_eu_blocked_at AS at FROM "company" WHERE id = 'c1'`).get() as any;
+    db.exec(`UPDATE "company" SET outside_eu_blocked_at = NULL WHERE id = 'c1'`);
+    forgetOutsideEu();
+    assert.equal((await outsideEuState(d1, "c1")).blocked, false);
+    db.prepare(`UPDATE "company" SET outside_eu_blocked_at = ? WHERE id = 'c1'`).run(blockedAt.at);
+    assert.equal((await outsideEuState(d1, "c1")).blocked, false, "the copy");
+    assert.match(((await planPhoneMove(env, { id: "c2", slug: "free", name: "Free" } as any, { id: "c1", slug: "acme", name: "Acme" } as any, "phone")) as any).error, /blocks AI and phone/);
+    db.exec(`DELETE FROM phone_account WHERE company_id = 'c2'`);
+    // The block lifted: running again at once
     const waits: Promise<unknown>[] = [];
     const ctx = { waitUntil: (p: Promise<unknown>) => void waits.push(p) } as unknown as ExecutionContext;
-    const yes = await setOutsideEu(d1, "c1", true, { kind: "user", userId: "u1", via: "page" });
-    assert.ok(!("error" in yes) && yes.on);
-    await afterOutsideEuChange(env as any, ctx, "c1", true);
+    const off = await setOutsideEuBlock(d1, "c1", false, { kind: "user", userId: "u1", via: "page", signedIn: "website" });
+    assert.ok(!("error" in off) && !off.blocked && off.changed);
+    await afterOutsideEuChange(env as any, ctx, "c1", false);
     await Promise.all(waits);
     assert.equal((await phoneAccount(d1, "c1"))!.status, "active");
     assert.ok(doCalls.some((c) => c.path === "/phone/changed"), "the company's object forgets its copy");
     assert.match(await (await hook("/api/phone/c1/phone/live/phone/voice", call)).text(), /<Say>hi<\/Say>/);
-    // Turned off again: suspended at once, calls running ended
-    const flip = async (on: boolean) => {
-      await setOutsideEu(d1, "c1", on, { kind: "user", userId: "u1", via: "page" });
-      await afterOutsideEuChange(env as any, ctx, "c1", on);
+    // Blocked again: suspended at once, calls running ended
+    const flip = async (works: boolean) => {
+      await setOutsideEuBlock(d1, "c1", !works, { kind: "user", userId: "u1", via: "page", signedIn: "website" });
+      await afterOutsideEuChange(env as any, ctx, "c1", !works);
       await Promise.all(waits.splice(0));
       return (await phoneAccount(d1, "c1"))!;
     };
-    assert.equal((await flip(false)).suspend_reason, "eu");
-    // The yes runs the checks it skipped while stopped: today's cap reached, stopped for that (not resumed)
+    assert.equal((await flip(false)).suspend_reason, "block");
+    // Lifting it runs the checks it skipped while stopped: today's cap reached, stopped for that (not resumed)
     tw.today = 12; // $13.20 with the mark-up: past the $10 cap, within the wallet
     let r = await flip(true);
     assert.deepEqual([r.status, r.suspend_reason], ["suspended", "cap"]);
     assert.equal(tw.accountStatus, "suspended");
     assert.match(emails.at(-1).subject, /paused/);
-    // Off again: eu replaces the cap; the next yes with no card: stopped for the plan, its grace from now
+    // Blocked again: eu replaces the cap; lifted with no card: stopped for the plan, its grace from now
     tw.today = 0;
-    assert.equal((await flip(false)).suspend_reason, "eu");
+    assert.equal((await flip(false)).suspend_reason, "block");
     setPaid(db, "u1", false);
     const before = Date.now();
     r = await flip(true);
     assert.deepEqual([r.status, r.suspend_reason], ["suspended", "plan"]);
     assert.ok(Date.parse(r.suspended_at!) >= before - 1000, "the grace starts now, not at the EU stop");
-    // The card back: the 15-minute check resumes it (the switch on)
+    // The card back: the 15-minute check resumes it (no block)
     setPaid(db, "u1");
     await phoneTick(env);
     assert.equal((await phoneAccount(d1, "c1"))!.status, "active");
     // An empty wallet: the same
-    assert.equal((await flip(false)).suspend_reason, "eu");
+    assert.equal((await flip(false)).suspend_reason, "block");
     db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'usage', -45000000, 'test:empty', ?)`).run(new Date().toISOString());
     assert.equal((await flip(true)).suspend_reason, "wallet");
     db.prepare(`DELETE FROM wallet_ledger WHERE ref = 'test:empty'`).run();
     await phoneTick(env);
     assert.equal((await phoneAccount(d1, "c1"))!.status, "active");
-    // A setup not finished: Turn off doesn't mark it suspended, so the yes can't make it active
+    // A setup not finished: the block doesn't mark it suspended, so lifting it can't make it active
     db.prepare(`UPDATE phone_account SET status = 'setup' WHERE company_id = 'c1'`).run();
     assert.equal((await flip(false)).status, "setup");
     assert.equal((await flip(true)).status, "setup");
   } finally {
     resetCompanyRegions();
     forgetOutsideEu();
+  }
+});
+
+await test("a phone the rule before the block had paused (reason \"eu\"): the release starts nothing (no call, charge, email or countdown), nor does a block turned on and off; setupPhone on starts it, or with an empty wallet or no card says so and changes nothing", async () => {
+  resetTwilio();
+  resetCompanyRegions();
+  forgetOutsideEu();
+  const { db, d1 } = freshDb(30);
+  const env = envOf(d1);
+  try {
+    db.exec(`UPDATE "company" SET region = 'eu' WHERE id = 'c1'`);
+    resetCompanyRegions();
+    assert.ok((await enablePhone(env, "c1")).ok);
+    const at = new Date().toISOString();
+    db.prepare(`INSERT INTO phone_number (sid, company_id, number, country, type, monthly_micros, created_at, paid_until, updated_at) VALUES ('PNold', 'c1', '+14155550100', 'US', 'local', 1150000, ?, '2099-01-01T00:00:00.000Z', ?)`).run(at, at);
+    db.prepare(`UPDATE phone_account SET status = 'suspended', suspend_reason = 'eu', suspended_at = '2026-12-25T00:00:00.000Z' WHERE company_id = 'c1'`).run();
+    tw.accountStatus = "suspended";
+    const state = async () => {
+      const r = (await phoneAccount(d1, "c1"))!;
+      const n = db.prepare(`SELECT release_after AS gone, paid_until AS paid FROM phone_number WHERE sid = 'PNold'`).get() as any;
+      return [r.status, r.suspend_reason, tw.accountStatus, n.gone, n.paid];
+    };
+    const paid = () => (db.prepare(`SELECT COUNT(*) AS n FROM wallet_ledger WHERE company_id = 'c1'`).get() as any).n;
+    const was = await state();
+    const [mails, charges] = [emails.length, paid()];
+    await phoneTick(env);
+    await phoneTick(env, Date.now() + 60_000);
+    assert.deepEqual(await state(), was, "it stays as it was");
+    assert.deepEqual([emails.length, paid()], [mails, charges], "no email, no charge");
+    // The block turned on and lifted doesn't start it either
+    assert.equal(await suspendPhone(env, "c1", "block"), false);
+    assert.equal(await resumeForEu(env, "c1"), false);
+    assert.deepEqual(await state(), was);
+    assert.match(String(((await activeAccount(env, "c1")) as any).error), /by an earlier setting; setupPhone on starts it again/);
+    assert.match(String(((await phoneView(env, "c1")) as any).how), /setupPhone on starts it again/);
+    // On again with an empty wallet, or no card: said, nothing changed, no countdown
+    db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'usage', -30000000, 'test:empty', ?)`).run(at);
+    assert.equal((await enablePhone(env, "c1")).ok, false);
+    assert.deepEqual(await state(), was);
+    db.prepare(`DELETE FROM wallet_ledger WHERE ref = 'test:empty'`).run();
+    setPaid(db, "u1", false);
+    assert.equal((await enablePhone(env, "c1")).ok, false);
+    assert.deepEqual(await state(), was);
+    setPaid(db, "u1");
+    assert.equal(emails.length, mails);
+    // On again: it runs, nothing charged for the time it was paused
+    const on = await enablePhone(env, "c1");
+    assert.ok(on.ok, JSON.stringify(on));
+    assert.deepEqual(await state(), ["active", null, "active", null, "2099-01-01T00:00:00.000Z"]);
+    assert.equal(paid(), charges);
+  } finally {
+    resetCompanyRegions();
+    forgetOutsideEu();
+  }
+});
+
+await test("... whose card goes or whose number's month goes unpaid since: a card or top-up stops the countdown and doesn't start it (a block turned on and off neither), the email says so; setupPhone on does, also in between", async () => {
+  for (const how of ["card", "fee", "on between"] as const) {
+    resetTwilio();
+    resetCompanyRegions();
+    forgetOutsideEu();
+    const { db, d1 } = freshDb(30);
+    const env = envOf(d1);
+    try {
+      db.exec(`UPDATE "company" SET region = 'eu' WHERE id = 'c1'`);
+      resetCompanyRegions();
+      assert.ok((await enablePhone(env, "c1")).ok);
+      const at = new Date().toISOString();
+      db.prepare(`INSERT INTO phone_number (sid, company_id, number, country, type, monthly_micros, created_at, paid_until, updated_at) VALUES ('PNold', 'c1', '+14155550100', 'US', 'local', 1150000, ?, ?, ?)`).run(at, how === "card" ? "2099-01-01T00:00:00.000Z" : at, at);
+      db.prepare(`UPDATE phone_account SET status = 'suspended', suspend_reason = 'eu', suspended_at = '2026-12-25T00:00:00.000Z' WHERE company_id = 'c1'`).run();
+      tw.accountStatus = "suspended";
+      const state = async () => {
+        const r = (await phoneAccount(d1, "c1"))!;
+        return [r.suspend_reason, !!r.eu_paused_at, tw.accountStatus, !!(db.prepare(`SELECT release_after AS gone FROM phone_number WHERE sid = 'PNold'`).get() as any).gone, pausedByOldRule(r)];
+      };
+      const short = () => db.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'usage', -30000000, 'test:empty', ?)`).run(at);
+      const topUp = () => db.prepare(`DELETE FROM wallet_ledger WHERE ref = 'test:empty'`).run();
+      if (how === "card") setPaid(db, "u1", false);
+      else short();
+      const mails = emails.length;
+      await phoneTick(env, Date.now() + 1000);
+      assert.deepEqual(await state(), [how === "card" ? "plan" : "wallet", true, "suspended", true, true], how);
+      const mail = JSON.stringify(emails.slice(mails));
+      assert.match(mail, /This doesn't start the phone/);
+      assert.doesNotMatch(mail, /start again within 15 minutes/);
+      assert.match(String(((await activeAccount(env, "c1")) as any).error), /by an earlier setting; setupPhone on starts it again/);
+      if (how === "card") setPaid(db, "u1");
+      else topUp();
+      if (how === "on between") {
+        const on = await enablePhone(env, "c1");
+        assert.ok(on.ok, JSON.stringify(on));
+        assert.deepEqual(await state(), [null, false, "active", false, false]);
+        // Its owner turned it on: from now on a top-up starts it, as any phone
+        await suspendPhone(env, "c1", "wallet");
+        await phoneTick(env, Date.now() + 2000);
+        assert.deepEqual(await state(), [null, false, "active", false, false]);
+        continue;
+      }
+      await phoneTick(env, Date.now() + 2000);
+      assert.deepEqual(await state(), ["eu", false, "suspended", false, true], how);
+      for (const blocked of [at, null]) {
+        db.prepare(`UPDATE "company" SET outside_eu_blocked_at = ? WHERE id = 'c1'`).run(blocked);
+        forgetOutsideEu();
+        await phoneTick(env, Date.now() + 3000);
+        assert.equal((await state())[2], "suspended");
+      }
+      assert.ok((await enablePhone(env, "c1")).ok);
+      assert.deepEqual(await state(), [null, false, "active", false, false]);
+    } finally {
+      resetCompanyRegions();
+      forgetOutsideEu();
+    }
   }
 });
 

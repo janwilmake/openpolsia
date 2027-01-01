@@ -71,7 +71,7 @@
 // that name (clearAtResend).
 // Inbound mail on these domains: inbound-mail.ts (Resend webhook).
 
-import { requireDpa } from "../../platform/subprocessors";
+import { requireResend } from "../../platform/dpa-waits";
 import { companyPath } from "../../platform/company-path";
 import { escapeHtml, type Env } from "../../platform/types";
 import { AUTO_CHARGE_READY_SQL, CARD_GATE, GATE_GRACE_DAYS } from "../../platform/pricing";
@@ -624,7 +624,7 @@ export async function createMailDomain(
   const domain = d.domain;
   if (!env.RESEND_API_KEY) return { ok: false, error: UNAVAILABLE, status: 503 };
   // A company that holds customer data: Resend only with a DPA (subprocessors.ts)
-  const noDpa = await requireDpa(env.DB, companyId, "resend");
+  const noDpa = await requireResend(env.DB, companyId);
   if (noDpa) return { ok: false, error: noDpa, status: 403 };
   const cap = mailDomainCap(env);
   const busy = () => ({ ok: false, error: `Email on ${domain} is already being set up for this company.`, status: 409 }) as const;

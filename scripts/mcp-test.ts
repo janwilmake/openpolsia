@@ -125,7 +125,7 @@ import { X_CHARGED } from "../src/capabilities/social/x-price";
 import { pruneRetention } from "../src/platform/retention-list";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { parse as parseYaml } from "yaml";
 import Ajv from "ajv";
@@ -4545,6 +4545,36 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.doesNotMatch(fakePage, /It can't charge or refund/);
     for (const id of [own, fake]) cimdDocs.delete(id);
     for (const id of ["https://chatgpt.com.evil.org/oauth/client.json", "https://chatgpt.com/share/oauth/client.json", "https://chatgpt.com/oauth/a/b/client.json"]) assert.ok(!isChatGptClient({ client_id: id, client_name: "X" }), id);
+    // Codex (its document is on chatgpt.com too, as OpenAI serves it on 30 Dec
+    // 2026) is a coding agent the founder added the server to: every tool,
+    // and the full Allow page
+    const codexId = "https://chatgpt.com/oauth/codex/client.json";
+    cimdDocs.set(codexId, { client_id: codexId, client_name: "Codex", application_type: "native", redirect_uris: ["http://127.0.0.1/callback", "http://localhost/callback"], token_endpoint_auth_method: "none", token_endpoint_auth_methods_supported: ["none"] });
+    const codexPage = await allowPage(codexId);
+    assert.match(codexPage, /Take and refund Stripe payments/);
+    assert.doesNotMatch(codexPage, /It can't charge or refund/);
+    const codex = await rawConnect(three, codexId);
+    grants.push(codex);
+    // What Codex 0.180.0 sends with each request, and in initialize
+    const codexUa = { "user-agent": "codex-mcp-client/0.180.0" };
+    const codexInit = await rpc(codex.access_token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "codex-mcp-client", title: "Codex", version: "0.180.0" } } }, codexUa);
+    assert.match(((await codexInit.json()) as any).result.instructions, /stripeRead for GET, stripeWrite for POST and DELETE/);
+    const codexNames = (await toolsOf(codex.access_token, codexUa)).map((t) => t.name);
+    assert.deepEqual(codexNames, (await toolsOf(claude.access_token)).map((t) => t.name), "Codex: the tools every other client has");
+    assert.ok(HIDDEN.every((n) => codexNames.includes(n)), "with Stripe, the wallet, keys and buying");
+    assert.doesNotMatch((await rawCall(codex.access_token, "", "wallet", {})).content[0].text, /Not available in ChatGPT/);
+    // Calling itself Codex takes ChatGPT out of nothing: by its document (its
+    // own or an app's), by its request, or with Codex's own grant
+    const saysCodex = { clientInfoName: "codex-mcp-client", userAgent: codexUa["user-agent"] };
+    for (const id of [CHATGPT_CLIENT_ID, own, "https://chatgpt.com/oauth/codex-2/client.json", "https://chatgpt.com/oauth/Codex/client.json"]) assert.ok(isChatGptClient({ client_id: id, client_name: "Codex" }, saysCodex), id);
+    assert.ok(isChatGptClient({ client_id: codexId, client_name: "Codex" }, { userAgent: "openai-mcp/1.0.0" }));
+    assert.ok(isChatGptClient({ client_id: codexId, client_name: "Codex" }, { clientInfoName: "openai-mcp" }));
+    assert.deepEqual((await toolsOf(gpt.access_token, codexUa)).map((t) => t.name).filter((n) => HIDDEN.includes(n)), [], "ChatGPT's grant with Codex's User-Agent");
+    // ... nor can ChatGPT get a grant as Codex: the code can't go to its address
+    const steal = new URL(ORIGIN + "/oauth/authorize");
+    for (const [k, v] of Object.entries({ response_type: "code", client_id: codexId, redirect_uri: "https://chatgpt.com/connector_platform_oauth_redirect", code_challenge: await s256("v".repeat(43)), code_challenge_method: "S256", state: "st", resource: MCP_URL })) steal.searchParams.set(k, v);
+    assert.match(await (await call(String(steal), { headers: { cookie: three } })).text(), /isn(?:'|&#39;|&#x27;)t one this app registered/);
+    cimdDocs.delete(codexId);
     // An answer that names a tool ChatGPT hasn't says so after it
     for (const n of ["useAppAsFounder", "importAppData"]) assert.match((withHiddenNote({ content: [{ type: "text", text: `Call ${n}.` }] }, ORIGIN) as any).content.at(-1).text, new RegExp(`^Not available in ChatGPT: ${n}\\.`));
     // initialize: instructions without the hidden tools, with the pricing page
@@ -4857,6 +4887,109 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
   } finally {
     for (const g of grants) await revokeGrant(DB, g.grant);
     cimdDocs.delete(CHATGPT_CLIENT_ID);
+  }
+});
+
+await test("Codex allowed when it was taken for ChatGPT (migration 0224): signed out, never with the new tools, in any order with the deploy; the Allow page says why; no other client is touched", async () => {
+  const CODEX = "https://chatgpt.com/oauth/codex/client.json";
+  const doc = (id: string, name: string) => cimdDocs.set(id, { client_id: id, client_name: name, redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" });
+  const docs = [[CODEX, "Codex"], ["https://chatgpt.com/oauth/codex/abc123/client.json", "Codex"], [CHATGPT_CLIENT_ID, "ChatGPT"], ["https://chatgpt.com/oauth/YsQ_2a-8f/client.json", "Firmkit"], ["https://claude.ai/oauth/mcp-oauth-client-metadata", "Claude"], ["https://claude.ai/oauth/claude-code-client-metadata", "Claude Code"]];
+  for (const [id, name] of docs) doc(id, name);
+  const made: { grant: string }[] = [];
+  const connect = async (id: string) => {
+    const g = await rawConnect(three, id);
+    made.push(g);
+    return g;
+  };
+  // As the version before stored it: allowed on the page that said "can't charge, add keys or buy"
+  const old = async () => {
+    const g = await connect(CODEX);
+    main.prepare(`UPDATE mcp_grant SET preset = 'full' WHERE id = ?`).run(g.grant);
+    return g;
+  };
+  const listed = async (token: string) => {
+    const res = await rpc(token, { jsonrpc: "2.0", id: 1, method: "tools/list" });
+    return { status: res.status, names: (((await res.json()) as any).result?.tools ?? []).map((t: any) => t.name) as string[], auth: res.headers.get("www-authenticate") || "" };
+  };
+  const revokedAt = (id: string) => q(`SELECT revoked_at FROM mcp_grant WHERE id = ?`, id)[0].revoked_at;
+  const count = (table: string, id: string) => Number(q(`SELECT COUNT(*) AS n FROM ${table} WHERE grant_id = ?`, id)[0].n);
+  const migrate = () => main.exec(readFileSync(join(ROOT, "migrations/0224_codex_sign_in_again.sql"), "utf8"));
+  const page = async () => {
+    const u = new URL(ORIGIN + "/oauth/authorize");
+    for (const [k, v] of Object.entries({ response_type: "code", client_id: CODEX, redirect_uri: REDIRECT, code_challenge: await s256("v".repeat(43)), code_challenge_method: "S256", state: "st", resource: MCP_URL })) u.searchParams.set(k, v);
+    return (await call(String(u), { headers: { cookie: three } })).text();
+  };
+  main.prepare(`DELETE FROM mcp_grant WHERE client_id = ?`).run(CODEX);
+  try {
+    assert.doesNotMatch(await page(), /Why again/, "a first sign-in: nothing to explain");
+
+    // The deploy first, the migration later: the new code refuses it by itself
+    const a = await old();
+    const refused = await listed(a.access_token);
+    assert.equal(refused.status, 401);
+    assert.deepEqual(refused.names, []);
+    assert.match(refused.auth, /resource_metadata=.*error="invalid_token"/, "Codex reads this as: sign in");
+    assert.ok(revokedAt(a.grant), "out of Connected agents too");
+    // ... its refresh token too, when that comes first
+    const b = await old();
+    const r = await call(ORIGIN + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "refresh_token", refresh_token: b.refresh_token, client_id: CODEX, resource: MCP_URL }) });
+    assert.deepEqual([r.status, ((await r.json()) as any).error], [400, "invalid_grant"]);
+    assert.ok(revokedAt(b.grant));
+
+    // An Allow page the version before made, pressed after the deploy
+    const fields = hiddenFields(await page());
+    const sigOf = (kind: string) => createHmac("sha256", SECRET).update([kind, q(`SELECT user_id FROM mcp_grant WHERE id = ?`, a.grant)[0].user_id, fields.ts, CODEX, REDIRECT, fields.code_challenge, "st", MCP_URL].join("\n")).digest("base64url");
+    assert.equal(fields.sig, sigOf("mcp-consent-full-codex"), "(signed as this test thinks)");
+    const pressed = await postConsent(three, { ...fields, sig: sigOf("mcp-consent-full") });
+    assert.equal(pressed.status, 400);
+    assert.match(await pressed.text(), /This page expired\. Connect again/);
+    // A code from the version before, exchanged after the deploy
+    const res = await postConsent(three, fields);
+    main.prepare(`UPDATE mcp_code SET preset = 'full' WHERE client_id = ? AND used_at IS NULL`).run(CODEX);
+    const t = await call(ORIGIN + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "authorization_code", code: codeOf(res), redirect_uri: REDIRECT, client_id: CODEX, code_verifier: "v".repeat(43), resource: MCP_URL }) });
+    assert.deepEqual([t.status, ((await t.json()) as any).error], [400, "invalid_grant"]);
+
+    // The migration, with a connection of each client: only the old Codex goes
+    const c = await old();
+    main.prepare(`INSERT INTO mcp_session (id_hash, grant_id, company_id, created_at, last_used_at) VALUES ('codex-0224', ?, NULL, '2026-12-30', '2026-12-30')`).run(c.grant);
+    await postConsent(three, hiddenFields(await page()));
+    main.prepare(`UPDATE mcp_code SET preset = 'full' WHERE client_id = ? AND used_at IS NULL`).run(CODEX);
+    const others = new Map<string, { grant: string; access_token: string }>();
+    for (const [id] of docs.slice(1)) others.set(id, await connect(id));
+    for (const name of ["ChatGPT", "Claude Code", "Cursor", "Codex"]) others.set(`registered as ${name}`, await connect((await register(name, [REDIRECT])).client_id));
+    for (const id of ["claude-auto-connect", "connection-token", "agent-trial"]) {
+      main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, 'u-0224', NULL, 'full', ?, 'Codex', '2026-12-30')`).run("g-0224-" + id, id);
+      main.prepare(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', ?, ?, ?, 9e15, 0)`).run("t-0224-" + id, "g-0224-" + id, id, MCP_URL);
+      made.push({ grant: "g-0224-" + id });
+    }
+    const rest = () => JSON.stringify([q(`SELECT * FROM mcp_grant WHERE id != ? ORDER BY id`, c.grant), q(`SELECT * FROM mcp_token WHERE grant_id != ? ORDER BY token_hash`, c.grant), q(`SELECT * FROM mcp_session WHERE grant_id != ? ORDER BY id_hash`, c.grant), q(`SELECT * FROM mcp_code WHERE client_id != ? ORDER BY code_hash`, CODEX)]);
+    const before = rest();
+    migrate();
+    assert.equal(rest(), before, "every other connection, token, session and code as it was");
+    assert.ok(revokedAt(c.grant));
+    assert.deepEqual([count("mcp_token", c.grant), count("mcp_session", c.grant), Number(q(`SELECT COUNT(*) AS n FROM mcp_code WHERE client_id = ? AND used_at IS NULL`, CODEX)[0].n)], [0, 0, 0]);
+    assert.equal((await listed(c.access_token)).status, 401);
+    for (const [name, g] of others) assert.equal((await listed(g.access_token)).status, 200, name);
+
+    // Allowed on the old page between the migration and the deploy: refused by the new code
+    const between = await old();
+    assert.equal((await listed(between.access_token)).status, 401);
+
+    // Signing in again: the page says why and what it can do, and it works
+    const html = await page();
+    assert.match(html, /Why again\? When you allowed Codex before, it couldn&#39;t charge or refund in your Stripe account|Why again\? When you allowed Codex before, it couldn't charge or refund in your Stripe account/);
+    assert.match(html, /Take and refund Stripe payments/);
+    const fresh = await connect(CODEX);
+    const got = await listed(fresh.access_token);
+    assert.equal(got.status, 200);
+    assert.ok(["stripeWrite", "wallet", "uploadSecretLink", "buyDomain"].every((n) => got.names.includes(n)));
+    assert.doesNotMatch(await page(), /Why again/, "said once: they allowed it all now");
+    // The migration once more, or late: a new yes stays
+    migrate();
+    assert.equal((await listed(fresh.access_token)).status, 200);
+  } finally {
+    for (const g of made) await revokeGrant(DB, g.grant);
+    for (const [id] of docs) cimdDocs.delete(id);
   }
 });
 

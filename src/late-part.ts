@@ -26,6 +26,7 @@ export { colleagueCards, colleagueDecide, colleaguePost } from "./capabilities/s
 export { postRuleCard, postRuleCardActions } from "./capabilities/social/post-rule";
 export { postSeenOf, postsWaiting } from "./capabilities/social/post-approval";
 export { decideSocialReplyForColleague, forgetInboxAccount, pruneInboxMessages, socialReplyCardActions, storeInboxMessages } from "./capabilities/social/inbox";
+export { xNames } from "./capabilities/social/x-known";
 export { forgetAllSocialData } from "./capabilities/social/social-retention";
 export { appDataInDo, companyRequest } from "./mcp/mcp-apps";
 export { receiveSecret, secretNameFree } from "./mcp/mcp-secret";
@@ -88,6 +89,10 @@ export { handleAppPlacesApi, placesDeps } from "./capabilities/hosting/app-place
 export { runPageSpeed } from "./capabilities/hosting/app-pagespeed";
 // A token to call in the browser, for the company's phone app (AppGateway asks for it)
 export { browserToken } from "./capabilities/phone/phone-browser";
+// ... and its calls to Twilio, sent to the region its number is in
+export { phoneApi } from "./capabilities/phone/phone-ireland";
+// An app's own requests to Twilio, without WhatsApp while Meta has no DPA (AppGateway)
+export { twilioWithoutWhatsApp } from "./capabilities/phone/whatsapp-gate";
 // One email for an app's email handler (apps.ts deliverEmail)
 export { deliverEmail } from "./capabilities/hosting/app-email-run";
 // Old app versions judged by the company's history (apps.ts readTrust)
@@ -102,3 +107,6 @@ export { monthlyCardGone, setMainCard, settleCard } from "./capabilities/payment
 export { aiReady } from "./capabilities/phone/phone-ai";
 // An event booked while its company's payments moved (stripe-connect.ts handleConnectWebhook)
 export { movedMeanwhile } from "./capabilities/payments/stripe-move";
+// env.AI (aiLate, entry.ts): the model catalog read when there is none yet, and an EU company's zero data retention
+export { refreshAiCatalog } from "./capabilities/hosting/app-ai-catalog-read";
+export { zdrFor } from "./capabilities/hosting/app-ai-zdr";

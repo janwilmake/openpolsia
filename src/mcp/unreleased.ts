@@ -26,6 +26,7 @@
 
 import approvals11HTML from "./mcp-apps/approvals-11.html";
 import { SETUP_PLAN_LINE } from "../platform/setup-plan";
+import { CUSTOMER_DATA_LABEL, CUSTOMER_DATA_OLD_LABEL } from "../platform/subprocessors";
 
 export interface Unreleased {
   /** The working tool, when it isn't the listed name (tool-surface.ts) */
@@ -169,7 +170,12 @@ export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
   ],
   listSecrets: [[" openLinks: open links nobody used yet.", ""]],
   // The setup plan (UNRELEASED.updateCompany)
-  updateCompany: [[", or its setup plan (setup)", ""]],
+  updateCompany: [
+    [", or its setup plan (setup)", ""],
+    // The switch's new name (platform/subprocessors.ts CUSTOMER_DATA_LABEL). At release: the old name goes from updateCompany's answer too
+    [`"${CUSTOMER_DATA_LABEL}" (the company page's card Stricter privacy)`, `"${CUSTOMER_DATA_OLD_LABEL}"`],
+    ["apps don't show its files or details to people signed in (env.COMPANY)", "apps with sign-in can read its files (env.COMPANY)"]
+  ],
   uploadLink: [["; the answer's largeFiles command takes files up to 5 GB with a card, 100 MB without", ""]],
   requestApproval: [
     ["On X a post can answer (replyTo) or quote another one, also a card not posted yet: it then goes out after that one. ", ""],
@@ -240,7 +246,15 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["The most specific wins (app > company > account).\n", "The same name may be on several levels: the most specific wins (app > company > account). `manageSecret move` moves or copies one to another level later.\n"],
     ["and what to paste.\n- names (up to 20)", "and what to paste. E.g. `1. Open [App Store Connect → Integrations](https://appstoreconnect.apple.com/access/integrations/api)`, `2. Click Generate API Key, role App Manager`, `3. Paste the key below`. https links only (the page shows each link's host), lists, **bold** and `code`; at most 2,000 characters.\n- names (up to 20)"]
   ],
-  "start-my-business/customer-login.md": [["`useApp`", "`useAppAsFounder`"]],
+  // (Google and Microsoft sign-in stays on with the switch: customer-data.ts)
+  "start-my-business/customer-login.md": [
+    ["on: not in the browser;", "on: not in the browser until Google or Microsoft has a DPA;"],
+    ["`useApp`", "`useAppAsFounder`"],
+    [`"${CUSTOMER_DATA_LABEL}"`, `"${CUSTOMER_DATA_OLD_LABEL}"`]
+  ],
+  "start-my-business/ai-in-apps.md": [
+    [`With "${CUSTOMER_DATA_LABEL}" on (the company page's card Stricter privacy) its apps can use only makers that have one:`, "A company that holds customer data (its switch on the company page) can use only makers with a data processing agreement:"]
+  ],
   "start-my-business/apps.md": [
     ["for chats without a shell. Offer it. With path, the one file gets that name.", "for chats without a shell. With path, the one file gets that name."],
     ["changeAppData, useApp\n", "changeAppData, useAppAsFounder\n"],
@@ -258,7 +272,18 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["with `useApp` app \"pipeline/<route>\" (the preview's address with the route to test),", "with `useAppAsFounder` app \"pipeline\" (env \"preview\" to test),"]
   ],
   "grow/pipeline-api.md": [["// JSON routes (useApp):", "// JSON routes (useAppAsFounder):"]],
-  "compliance-pack/SKILL.md": [["`useApp`", "`useAppAsFounder`"]],
+  "compliance-pack/SKILL.md": [
+    ["Then only providers with a DPA get its data (except sign-in with Google or Microsoft in its apps, and payments; phone stays off, and in a company that had it on earlier, email and that sign-in wait for the owner's yes)", "Then only providers with a signed DPA get its data"],
+    ["but not in the browser (", "but not in the browser until Google or Microsoft has a DPA ("],
+    ["`useApp`", "`useAppAsFounder`"],
+    // The switch's new name, in the card Stricter privacy (platform/subprocessors.ts)
+    [`"${CUSTOMER_DATA_LABEL}" (\`updateCompany\` with \`customerData\`, the owner or an admin; also on the company's page, under Stricter privacy)`, `"${CUSTOMER_DATA_OLD_LABEL}" (\`updateCompany\` with \`customerData\`, the owner or an admin; also on the company's page)`],
+    // Git repos of EU companies in the EU (git/repo-store.ts)
+    ["an EU company's Git repos are stored there too, older ones once they have been moved (a push or a clone can be received at any Cloudflare data centre first; repos not moved yet, and old copies of moved ones until they are deleted, are outside it); other companies' Git repos have no region;", "Git repos are not EU-only;"],
+    ["from 22 December 2026, or in the EU at its owner's request;", "from 22 December 2026;"],
+    // The owner's block of AI and phone outside the EU (platform/outside-eu.ts)
+    [" in an EU company, AI models and phone may process or keep data outside the EU, unless its owner blocks them, or hasn't allowed them yet in an older one (`whoami` says which; services apps use through the company's own keys aren't blocked);", ""]
+  ],
   "launch/payments.md": [
     ["- `useApp` with another company's open app's address: as this company (owner or admin); a 402 has a `buy` link for the founder, and an Agents buying link when its payer hasn't allowed it (after their yes, call again). What you send reaches that company at once, also to ask a price: before a name or address, get the founder's OK.\n", ""],
     // Orders in Open Access (app-open-gate.ts), only by useApp
@@ -282,7 +307,7 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["WebP; 5 MB each) or one video of up to 20 minutes (6 hours with X Premium).", "WebP; 5 MB each), no video."],
     ["WebP; 1 MB each) or one video of up to 10 minutes.", "WebP; 1 MB each), no video."],
     // What X costs (x-price.ts)
-    ["- X costs money from 1 February 2027, from the wallet: $0.0165 a post (each of a thread), $0.22 with a link or a quote, $0.011 a reply to who mentions the account, $0.0055 to read a post. Say the card's `costs` before their yes.\n", ""],
+    ["- X costs money from 1 February 2027, from the wallet: $0.0165 a post (each of a thread), $0.22 with a link or a quote, $0.011 a reply to who mentions the account, $0.0055 to read a post or mention, $0.011 for the name of who wrote it (once per person, again after 29 days). Say the card's `costs` before their yes.\n", ""],
     ["3,000, JPEG, PNG or GIF images or one video of 3 seconds to 30 minutes.", "3,000, JPEG, PNG or GIF images, no video."],
     ["- Threads 500, JPEG or PNG images, videos of up to 5 minutes.", "- Threads 500, JPEG or PNG images, MP4 or MOV videos."],
     ["one image (JPEG) or video (3 seconds to 15 minutes).", "one image (JPEG) or video (MP4, MOV)."],

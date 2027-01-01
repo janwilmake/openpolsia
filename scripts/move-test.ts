@@ -626,7 +626,7 @@ await test("/mcp in a browser: signed in, 301 to /account#agents (query kept, ne
   assert.match(html, /used 2026-12-05/);
   assert.match(html, /fetch\('\/api\/mcp\/grants\/' \+ encodeURIComponent\(id\) \+ '\/revoke'/);
   assert.ok(html.includes('value="https://openpolsia.com/mcp"'));
-  assert.match(html, /<ul class="opts ais"><li><a class="opt" href="\/add\/claude">[\s\S]*?<li><a class="opt" href="\/add\/grok-bot">[\s\S]*?<li><a class="opt" href="\/start\/interview\/chatgpt">[\s\S]*?<\/ul><input class="url"/, "/start's three AIs");
+  assert.match(html, /<ul class="opts ais"><li><a class="opt" href="\/add\/claude">[\s\S]*?<li><a class="opt" href="\/add\/grok-bot">[\s\S]*?<li><a class="opt" href="\/start\/interview\/chatgpt" target="_blank" rel="noopener">[\s\S]*?<\/ul><input class="url"/, "/start's three AIs");
   assert.ok(html.includes('<a class="other" href="/agents">Other AIs</a>') && !html.includes(alsoWorksIn()), "Other AIs, no \"Also works in\" row");
   for (const [, js] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(js);
   assert.match(accountPageHTML({ email: "x", grants: [], approvals: 0 }), /None yet\./);
@@ -984,7 +984,7 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
   const pill = (html: string) => html.match(/<a class="sf-gh"[\s\S]*?<\/a>/)?.[0];
   for (const html of [pricing, mcpHtml]) {
     assert.ok(html.includes('<header class="sh">') && html.includes('<footer class="sf">'));
-    assert.ok(pill(html)?.includes('href="https://github.com/janwilmake/openpolsia"') && pill(html)!.includes('id="gh-stars"') && html.includes('fetch("/api/github-stars")'));
+    assert.ok(pill(html)?.includes('href="https://github.com/firmkit-ai/firmkit"') && pill(html)!.includes('id="gh-stars"') && html.includes('fetch("/api/github-stars")'));
   }
   const raw = readFileSync(join(ROOT, "public/mcp.html"), "utf8");
   assert.ok(raw.includes("<!--site:header-->") && raw.includes("<!--site:footer-->") && !/<(nav|header|footer)[\s>]/.test(raw));
@@ -1020,7 +1020,7 @@ await test("/api/github-stars: the repo's star count from GitHub as the worker, 
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), { stars: 1234 });
     assert.equal(res.headers.get("cache-control"), "public, max-age=3600");
-    assert.deepEqual(asked, [{ url: "https://api.github.com/repos/janwilmake/openpolsia", ua: "openpolsia", ip: null }]);
+    assert.deepEqual(asked, [{ url: "https://api.github.com/repos/firmkit-ai/firmkit", ua: "openpolsia", ip: null }]);
 
     globalThis.fetch = (async () => new Response("rate limited", { status: 403 })) as typeof fetch;
     const failed = await call("/api/github-stars");
@@ -1810,7 +1810,7 @@ await test("Firmkit: firmkit.ai serves the landing page in Firmkit (the same log
     assert.doesNotMatch(withoutSeoTags(html), /Open ?Polsia|Open%20Polsia|openpolsia\.com/, path);
     assert.match(html, /<title>[^<]*Firmkit[^<]*<\/title>/);
     assert.ok(html.includes('<link rel="canonical" href="https://openpolsia.com/" />'));
-    assert.ok(html.includes('href="https://github.com/janwilmake/openpolsia"'), "Source: the same repo");
+    assert.ok(html.includes('href="https://github.com/firmkit-ai/firmkit"'), "Source: the same repo");
   }
   assert.equal(await (await call("/")).text(), mcpHtml, "openpolsia.com unchanged");
   // The same logo on both

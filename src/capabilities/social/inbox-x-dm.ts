@@ -26,7 +26,7 @@
 //   answer, once.
 // - Costs: X lists a DM read at $0.010; the company pays it from the credit
 //   it has, within the month's most it shares with mentions (x-costs.ts
-//   xInboxRoom), and a send (inbox.ts). Each event takes a place of the
+//   xInboxRoom), and a send (inbox.ts). Who wrote: inbox-x.ts nameAuthors. Each event takes a place of the
 //   platform's own x_dm_read cap (never x_read's: DMs can't stop everyone's
 //   mentions), and a company reads X_DM_READS_PER_DAY a day. A send takes
 //   x_post's place like any answer.
@@ -35,7 +35,7 @@ import { DAILY_CAPS, capDay, releaseDailyAmount, reserveDailyAmount } from "../.
 import type { Env } from "../../platform/types";
 import { InboxError } from "./inbox-providers";
 import type { InboxMessage, SocialMessage } from "./inbox";
-import { X_HANDLE, accessToken, call, hasScope, markReconnect, type AccountRow } from "./social";
+import { accessToken, call, hasScope, markReconnect, type AccountRow } from "./social";
 import { xchatConfig, type XChatConfig } from "./xchat-config";
 import { bookDmReads, xInboxRoom } from "./x-costs";
 import { X_DM_READ_MICROS } from "./x-price";
@@ -158,8 +158,6 @@ export const xDmCursor = (v: any): XDmCursor | null => (typeof v?.d === "string"
 /** A row of social_x_chat */
 interface Chat {
   chat: string;
-  name: string | null;
-  handle: string | null;
   newest: string;
   read_to: string;
   page: string | null;
@@ -177,7 +175,7 @@ export async function readXDms(env: Env, row: AccountRow, cfg: XChatConfig, sinc
   const from = !since ? xIdAt(now - 86400_000) : stopped ? back : since.d;
 
   // The chats with news, newest first: each its row, or its row brought up to date
-  const listed = new Map<string, { chat: string; newest: string; turn: number; name: string | null; handle: string | null }>();
+  const listed = new Map<string, { chat: string; newest: string; turn: number }>();
   let requests = false;
   let page: string | undefined;
   // Only the first page's newest is the next start: what comes in while the later ones are read is newer
@@ -188,8 +186,6 @@ export async function readXDms(env: Env, row: AccountRow, cfg: XChatConfig, sinc
       max_results: String(X_DM_LIST),
       start_time: new Date(xTimeOf(from)).toISOString(),
       "chat_conversation.fields": "id,newest_event_id,type",
-      expansions: "participant_ids",
-      "user.fields": "username,name",
       ...(page ? { pagination_token: page } : {})
     });
     const list = await xcall(env, row, `/chat/conversations?${q}`);
@@ -197,7 +193,6 @@ export async function readXDms(env: Env, row: AccountRow, cfg: XChatConfig, sinc
       console.log("x chats failed", list.status, problem(list.json));
       return { messages: [], cursor: since, notes: [problem(list.json) === "missing-scopes" ? X_DM_RECONNECT : X_DM_WAITS] };
     }
-    const users = new Map<string, any>((Array.isArray(list.json?.includes?.users) ? list.json.includes.users : []).map((u: any) => [String(u?.id), u]));
     const got: any[] = (Array.isArray(list.json?.data) ? list.json.data : []).filter((c: any) => ID.test(String(c?.newest_event_id ?? "")));
     if (next === null && got.length) next = got.map((c) => String(c.newest_event_id)).reduce((a, b) => (newer(a, b) ? a : b));
     for (const c of got) {
@@ -205,8 +200,7 @@ export async function readXDms(env: Env, row: AccountRow, cfg: XChatConfig, sinc
       const peer = xPeer(chat, me);
       const newest = String(c.newest_event_id);
       if (!peer || !newer(newest, from) || listed.has(chat)) continue;
-      const u = users.get(peer);
-      listed.set(chat, { chat, newest, turn: xTimeOf(newest), name: typeof u?.name === "string" ? u.name.slice(0, 200) : null, handle: typeof u?.username === "string" && X_HANDLE.test(u.username) ? u.username : null });
+      listed.set(chat, { chat, newest, turn: xTimeOf(newest) });
     }
     if (list.json?.meta?.has_message_requests === true) requests = true;
     page = token(list.json?.meta?.next_token);
@@ -215,15 +209,15 @@ export async function readXDms(env: Env, row: AccountRow, cfg: XChatConfig, sinc
   const key = [row.company_id, row.account_key];
   if (listed.size) {
     await env.DB.prepare(
-      `INSERT INTO social_x_chat (company_id, account_key, chat, name, handle, newest, read_to, since, turn_at)
-       SELECT ?1, ?2, json_extract(value, '$.chat'), json_extract(value, '$.name'), json_extract(value, '$.handle'), json_extract(value, '$.newest'), ?3, ?4, json_extract(value, '$.turn') FROM json_each(?5) WHERE true
-       ON CONFLICT (company_id, account_key, chat) DO UPDATE SET newest = excluded.newest, name = COALESCE(excluded.name, name), handle = COALESCE(excluded.handle, handle)`
+      `INSERT INTO social_x_chat (company_id, account_key, chat, newest, read_to, since, turn_at)
+       SELECT ?1, ?2, json_extract(value, '$.chat'), json_extract(value, '$.newest'), ?3, ?4, json_extract(value, '$.turn') FROM json_each(?5) WHERE true
+       ON CONFLICT (company_id, account_key, chat) DO UPDATE SET newest = excluded.newest`
     )
       .bind(...key, from, now, JSON.stringify([...listed.values()]))
       .run();
   }
 
-  const { results } = await env.DB.prepare(`SELECT chat, name, handle, newest, read_to, page, top, since, tries FROM social_x_chat WHERE company_id = ? AND account_key = ? ORDER BY turn_at, chat LIMIT ${X_DM_CHATS}`)
+  const { results } = await env.DB.prepare(`SELECT chat, newest, read_to, page, top, since, tries FROM social_x_chat WHERE company_id = ? AND account_key = ? ORDER BY turn_at, chat LIMIT ${X_DM_CHATS}`)
     .bind(...key)
     .all<Chat>();
   const out: InboxMessage[] = [];
@@ -252,8 +246,6 @@ export async function readXDms(env: Env, row: AccountRow, cfg: XChatConfig, sinc
             externalId: `dm:${id}`,
             threadRef: c.chat,
             authorId: peer,
-            authorName: c.name,
-            authorHandle: c.handle,
             body,
             receivedAt: new Date(xTimeOf(id)).toISOString(),
             ...(closed ? { meta: { closed: true } } : {})
@@ -319,7 +311,7 @@ async function eventsPage(env: Env, row: AccountRow, chat: string, most: number,
         const q = new URLSearchParams({ max_results: String(size), "chat_message_event.fields": "id,encoded_event,sender_id,conversation_key_version,created_at", ...(page ? { pagination_token: page } : {}) });
         const r = await xcall(env, row, `/chat/conversations/${chat}/events?${q}`);
         used = all = r.status === 200 && Array.isArray(r.json?.data) ? Math.min(r.json.data.length, size) : 0;
-        if (used) booked = await bookDmReads(env, row.company_id, row.account_id, r.json.data.map((e: any) => String(e?.id ?? "")).filter((id: string) => ID.test(id)), X_DM_READ_MICROS);
+        if (used) booked = await bookDmReads(env, row.company_id, row.account_id, r.json.data.map((e: any) => String(e?.id ?? "")).filter((id: string) => ID.test(id)));
         return r;
       } finally {
         await releaseDailyAmount(env.DB, "x_dm_read", size - all, day);

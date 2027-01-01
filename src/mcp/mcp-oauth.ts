@@ -51,7 +51,7 @@
 // With EMA_FROM set, Claude also gets access tokens for a company's team by
 // a signed assertion, without this server's sign-in (auto-connect.ts).
 import { retryRead } from "../platform/db-retry";
-import { MCP_SCOPE, liveGrant, revokeGrant, type Grant } from "./grants";
+import { CODEX_CLIENT_ID, MCP_SCOPE, presetOf, liveGrant, revokeGrant, type Grant } from "./grants";
 
 export { MCP_SCOPE, liveGrant, revokeGrant, type Grant } from "./grants";
 
@@ -72,7 +72,7 @@ import { allowPageIsChatGpt } from "./mcp-chatgpt";
 import { EVAL_CLIENT_ID, STATIC_CLIENT_ID } from "./client-ids";
 import { appOf } from "./mcp-clients";
 import { MCP_PATH, MCP_PATHS, type McpPath } from "./mcp-paths";
-import { consentPageHTML } from "./pages/connect-pages";
+import { DPA_FIELD, consentPageHTML } from "./pages/connect-pages";
 import { oauthErrorPageHTML, CONSENT_HEADERS } from "./pages/mcp-consent";
 import { recordAccepted } from "../platform/terms-versions";
 import { AUTO_CLIENT_ID, ID_JAG_PROFILE, JWT_BEARER, autoConnect, autoConnectOn, isAutoGrant } from "./auto-connect";
@@ -798,11 +798,11 @@ async function pkceMatches(verifier: string | null, challenge: string): Promise<
   return timingSafeEqual(b64url(await sha256(verifier)), challenge);
 }
 
-/** The boxes ticked on the Allow page, stored for the new grant: each one
- *  only while its person is still in that company. */
+/** What was confirmed on the Allow page, stored for the new grant with the
+ *  time of that click: each one only while its person is still in that company. */
 async function storeConsentTicks(db: D1Database, grantId: string, row: { user_id: string; client_name: string; attest?: string | null }): Promise<void> {
   if (!row.attest) return;
-  let list: { c?: unknown; t?: unknown }[];
+  let list: { c?: unknown; t?: unknown; a?: unknown }[];
   try {
     list = JSON.parse(row.attest);
   } catch {
@@ -811,9 +811,10 @@ async function storeConsentTicks(db: D1Database, grantId: string, row: { user_id
   if (!Array.isArray(list)) return;
   const email = (await db.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(row.user_id).first<{ email: string | null }>())?.email ?? null;
   const theirs = new Set((await switchedOnCompanies(db, row.user_id)).map((c) => c.id));
-  for (const a of list.slice(0, 50)) {
+  for (const a of list) {
     if (typeof a?.c !== "string" || typeof a?.t !== "string" || !theirs.has(a.c)) continue;
-    await recordAttestation(db, { companyId: a.c, grantId, userId: row.user_id, email, clientName: row.client_name, text: a.t, via: "consent" });
+    const [c, t] = [a.c, a.t];
+    await retryRead(() => recordAttestation(db, { companyId: c, grantId, userId: row.user_id, email, clientName: row.client_name, text: t, via: "consent" }, Number(a.a) || Date.now()));
   }
 }
 
@@ -884,8 +885,8 @@ async function token(request: Request, env: Env, issuer: string, later: Later): 
     if (p.get("redirect_uri") !== row.redirect_uri) return oauthError("invalid_grant", "redirect_uri differs from the authorization request");
     if (!(await pkceMatches(p.get("code_verifier"), row.code_challenge))) return oauthError("invalid_grant", "PKCE: code_verifier doesn't match");
     if (wrongResource(row.resource)) return oauthError("invalid_target", "Wrong resource");
-    // A code made before the one access level (5 minutes, at the deploy)
-    if (row.preset !== MCP_SCOPE) return oauthError("invalid_grant", "This code is from before an update. Connect again.");
+    // A code made before the client's access level (5 minutes, at the deploy)
+    if (row.preset !== presetOf(row.client_id)) return oauthError("invalid_grant", "This code is from before an update. Connect again.");
     // The grant is the user's: no company here (each session picks one);
     // the store's ref the authorization request carried, if any
     const grantId = crypto.randomUUID();
@@ -904,7 +905,15 @@ async function token(request: Request, env: Env, issuer: string, later: Later): 
     if (!made) return oauthError("invalid_grant", `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one under Connected agents (/account#agents) first.`);
     await db.prepare(`UPDATE mcp_code SET grant_id = ? WHERE code_hash = ?`).bind(grantId, codeHash).run();
     // The Allow page's ticks (customer-data.ts), now for this grant
-    await storeConsentTicks(db, grantId, row).catch((e) => console.error("attestations not stored", String(e).slice(0, 120)));
+    // (not stored: no connection either, so the person connects again and is
+    // asked again; a yes is never lost without a word)
+    try {
+      await storeConsentTicks(db, grantId, row);
+    } catch (e) {
+      console.error("attestations not stored", String(e).slice(0, 120));
+      await revokeGrant(db, grantId).catch(() => {});
+      return oauthError("temporarily_unavailable", "What was confirmed on the Allow page couldn't be stored. Connect again.", 503);
+    }
     // An AI app connected: the admins' note (admin-notes.ts), after the answer
     later(aiConnectedNote(env, grantId));
     return issueTokens(db, { id: grantId, client_id: row.client_id }, row.resource);
@@ -1036,10 +1045,10 @@ const errorPage = (message: string, status = 400) => new Response(oauthErrorPage
 
 /** The signature that ties the Allow form to this request and this user
  *  (the ref only when there is one: forms without one sign as before).
- *  ("full": the questions before Allow had forms of their own, "ask",
- *  until 16 December 2026) */
+ *  (the preset, "full": the questions before Allow had forms of their own,
+ *  "ask", until 16 December 2026; Codex's own since its page says it all) */
 const consentSig = (env: Env, userId: string, ts: string, r: AuthRequest) =>
-  mac(env.BETTER_AUTH_SECRET, ["mcp-consent-full", userId, ts, r.client.client_id, r.redirect_uri, r.code_challenge, r.state, r.resource, ...(r.ref ? [r.ref] : [])].join("\n"));
+  mac(env.BETTER_AUTH_SECRET, ["mcp-consent-" + presetOf(r.client.client_id), userId, ts, r.client.client_id, r.redirect_uri, r.code_challenge, r.state, r.resource, ...(r.ref ? [r.ref] : [])].join("\n"));
 
 /** The request as the form's hidden fields, signed now (CONSENT_TTL_MS) */
 async function signedFields(env: Env, userId: string, r: AuthRequest): Promise<Record<string, string>> {
@@ -1063,7 +1072,28 @@ async function signedFields(env: Env, userId: string, r: AuthRequest): Promise<R
 const brandOfRequest = (r: AuthRequest) => brandOfHost(new URL(r.resource).hostname);
 
 /** The Allow page */
+const UNREAD = "Your companies couldn't be read just now. Nothing was stored. Go back and try again in a minute.";
+/** switchedOnCompanies, or null when they can't be read: then UNREAD, never
+ *  a page or a yes without them */
+const askedOf = (env: Env, userId: string) =>
+  switchedOnCompanies(env.DB, userId).catch((e) => {
+    console.error("switched-on companies not read", String(e).slice(0, 120));
+    return null;
+  });
+
+/** Did they allow Codex only when it could do less (grants.ts CODEX_PRESET)?
+ *  Then it was signed out, and the page says why it asks again. */
+const codexAgain = (db: D1Database, userId: string, clientId: string): Promise<boolean> | false =>
+  clientId === CODEX_CLIENT_ID &&
+  db
+    .prepare(`SELECT 1 AS x FROM mcp_grant WHERE user_id = ?1 AND client_id = ?2 AND NOT EXISTS (SELECT 1 FROM mcp_grant WHERE user_id = ?1 AND client_id = ?2 AND preset = ?3) LIMIT 1`)
+    .bind(userId, clientId, presetOf(clientId))
+    .first()
+    .then((x) => !!x, () => false);
+
 async function consentPage(request: Request, env: Env, user: { id: string; email?: string | null }, r: AuthRequest, p: URLSearchParams, o: { error?: string } = {}): Promise<Response> {
+  const asked = await askedOf(env, user.id);
+  if (!asked) return errorPage(UNREAD, 503);
   const back = new URL(r.redirect_uri);
   const web = back.protocol === "https:" && !isLoopback(back.hostname);
   const html = consentPageHTML(
@@ -1074,12 +1104,13 @@ async function consentPage(request: Request, env: Env, user: { id: string; email
       known: web && KNOWN_REDIRECT_URIS.has(back.origin + back.pathname) && !back.search,
       webRedirect: web,
       chatgpt: allowPageIsChatGpt(r.client),
+      codexAgain: await codexAgain(env.DB, user.id, r.client.client_id),
       hidden: await signedFields(env, user.id, r),
       // Whose companies: another account may be signed in here than they think
       account: { email: String(user.email || ""), lang: langOf(request), other: `${SIGN_IN_PATH}?next=${encodeURIComponent(connectPath(p))}&switch=1` },
       error: o.error,
-      // Companies that hold customer data (customer-data.ts): one box each
-      attest: (await switchedOnCompanies(env.DB, user.id)).map((c) => ({ id: c.id, text: attestText(c.name) })),
+      // Companies that hold customer data (customer-data.ts): confirm or leave out, for each
+      attest: asked.map((c) => ({ id: c.id, name: c.name, text: attestText(c.name) })),
       attestNote: ATTEST_NOTE
     },
     brandOfRequest(r)
@@ -1092,7 +1123,7 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) return errorPage("You're signed out. Connect again from the app.", 401);
   const text = await request.text().catch(() => "");
-  const p = new URLSearchParams(text.slice(0, 20_000));
+  const p = new URLSearchParams(text.slice(0, 100_000));
   const r = await checkAuthRequest(env.DB, issuer, p, request.headers.get("cf-connecting-ip"));
   if ("page" in r) return errorPage(r.page);
   const ts = p.get("ts") || "";
@@ -1109,6 +1140,13 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
   if ((await activeGrantCount(env.DB, session.user.id)) >= MAX_GRANTS_PER_USER) {
     return consentPage(request, env, session.user, r, p, { error: `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one under Connected agents (/account#agents) first.` });
   }
+  // Each company that holds customer data needs its answer, confirm or leave
+  // it out (the browser asks it too: required). None for one whose switch went
+  // on while this page was open: the page again, with it
+  const asked = await askedOf(env, session.user.id);
+  if (!asked) return errorPage(UNREAD, 503);
+  const answerOf = (id: string) => p.get(DPA_FIELD + id);
+  if (asked.some((c) => !["yes", "no"].includes(answerOf(c.id) ?? ""))) return consentPage(request, env, session.user, r, p, { error: "Choose for each company below: confirm it, or leave it out." });
   if (r.client.kind === "cimd") await storeCimd(env.DB, r.client);
   // Allow sits under "you accept our Terms": the
   // version in force is accepted (terms-versions.ts); never in the way
@@ -1117,17 +1155,15 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
   // (founder-country.ts; the token exchange may come from the client's servers)
   await recordCountry(env.DB, session.user.id, request);
   const code = randomToken("opac_");
-  // The boxes ticked for companies that hold customer data (customer-data.ts),
-  // only theirs with the switch on, with the sentence as shown: stored with
-  // the grant once the code becomes one (token). None ticked: no column
-  // (before migration 0154 too)
-  const ticked = new Set(p.getAll("attest"));
-  const attest = ticked.size ? (await switchedOnCompanies(env.DB, session.user.id)).filter((c) => ticked.has(c.id)).map((c) => ({ c: c.id, t: attestText(c.name) })) : [];
+  // What they confirmed (customer-data.ts), only for theirs with the switch
+  // on, with the sentence as shown and the time: stored with the grant once
+  // the code becomes one (token). Nothing: no column (before migration 0154 too)
+  const attest = asked.filter((c) => answerOf(c.id) === "yes").map((c) => ({ c: c.id, t: attestText(c.name), a: Date.now() }));
   await env.DB.prepare(
     `INSERT INTO mcp_code (code_hash, user_id, company_id, preset, client_id, client_name, redirect_uri, code_challenge, resource, ref, expires_at${attest.length ? ", attest" : ""})
      VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?${attest.length ? ", ?" : ""})`
   )
-    .bind(await hashOf(code), session.user.id, MCP_SCOPE, r.client.client_id, r.client.client_name, r.redirect_uri, r.code_challenge, r.resource, r.ref, Date.now() + CODE_TTL_MS, ...(attest.length ? [JSON.stringify(attest)] : []))
+    .bind(await hashOf(code), session.user.id, presetOf(r.client.client_id), r.client.client_id, r.client.client_name, r.redirect_uri, r.code_challenge, r.resource, r.ref, Date.now() + CODE_TTL_MS, ...(attest.length ? [JSON.stringify(attest)] : []))
     .run();
   return redirectWith(r.redirect_uri, { code, state: r.state, iss: issuer });
 }
@@ -1147,8 +1183,9 @@ async function authorize(request: Request, env: Env, url: URL, auth: Auth, issue
     if (safeBack(r) && (request.headers.get("sec-fetch-dest") ?? "document") === "document") out.headers.append("Set-Cookie", await keepConnect(request, env, url, url.pathname + url.search));
     return out;
   }
-  // The Allow page: nothing left to come back for, whatever they press
   const page = await consentPage(request, env, session.user, r, url.searchParams);
+  if (page.status === 503) return page;
+  // The Allow page: nothing left to come back for, whatever they press
   for (const c of endConnect(request, url)) page.headers.append("Set-Cookie", c);
   // The website a new founder gave on the home page: kept here as the
   // interview keeps it (first-run.ts), which they pass on the way to their AI

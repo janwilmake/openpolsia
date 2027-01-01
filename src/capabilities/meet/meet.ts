@@ -619,6 +619,8 @@ export class MeetProxy {
     if (!PRESET_NAME.test(raw)) throw new MeetError(400, `There is no preset "${raw.slice(0, 40)}". Presets: ${SHARED_PRESETS.join(", ")}, and the company's own (presets()).`);
     const own = await this.d.db.prepare("SELECT preset_id, captions FROM meet_preset WHERE company_id = ? AND env = ? AND name = ?").bind(this.c.companyId, this.c.env, raw).first<{ preset_id: string; captions: number }>();
     if (!own) throw new MeetError(404, `There is no preset "${raw}". Presets: ${SHARED_PRESETS.join(", ")}, and the company's own (presets()).`);
+    // (blocked, and not switched off at RealtimeKit yet: meet-events.ts switchOffCaptions)
+    if (own.captions) await this.captionsAllowed({ permissions: { transcription_enabled: true } });
     return { name: (await presetPrefix(this.c.companyId, this.c.env)) + raw, captions: !!own.captions };
   }
 
@@ -953,8 +955,8 @@ export class MeetProxy {
   }
 
   /** Live captions (permissions.transcription_enabled) are RealtimeKit's
-   *  speech to text, run by Cloudflare outside the EU: in an EU company only
-   *  after the founder's yes (outside-eu.ts). Unread: refused too. */
+   *  speech to text, run by Cloudflare, not only in the EU: not in an EU
+   *  company whose owner blocks that (outside-eu.ts). Unread: refused too. */
   private async captionsAllowed(preset: unknown) {
     if ((preset as any)?.permissions?.transcription_enabled !== true) return;
     let no: string | null;

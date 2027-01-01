@@ -46,7 +46,7 @@
 // its recipient and subject answer a received copy, or its card's
 // inReplyToEmailId is a copy.
 import { late } from "../../late";
-import { requireDpa } from "../../platform/subprocessors";
+import { requireResend } from "../../platform/dpa-waits";
 import { sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
 import { GATE_GRACE_DAYS } from "../../platform/pricing";
@@ -510,7 +510,7 @@ export async function sendCompanyEmail(
 ): Promise<SendResult> {
   const sql = from.sql;
   // A company that holds customer data: Resend only with a DPA (subprocessors.ts)
-  const noDpa = from.db && from.companyId ? await requireDpa(from.db, from.companyId, "resend") : null;
+  const noDpa = from.db && from.companyId ? await requireResend(from.db, from.companyId) : null;
   if (noDpa) return { error: `Not sent: ${noDpa}` };
   const rows = await verifiedMailDomains(from.db, from.companyId);
   const brand = from.brand || (await companyBrand(from.db, from.companyId));

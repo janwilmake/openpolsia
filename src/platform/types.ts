@@ -7,10 +7,14 @@ export interface Env {
    *  Unified Billing (app-ai-gateway.ts), in another Cloudflare account
    *  reached over its REST API: off unless AI_GATEWAY_ID,
    *  AI_GATEWAY_ACCOUNT_ID and the secret AI_GATEWAY_TOKEN are all set. The
-   *  token: Workers AI Read (the catalog, app-ai-catalog.ts, which needs it
+   *  token: Workers AI Read (the catalog, app-ai-catalog-read.ts, which needs it
    *  for Workers AI's models too) and AI Gateway Read (each call's cost). */
   AI_GATEWAY_ID?: string;
   AI_GATEWAY_ACCOUNT_ID?: string;
+  /** The gateway in that account with "zdr" on, for EU companies' calls to
+   *  models that offer it (app-ai-gateway.ts). A secret, so it goes on and
+   *  off without a release; unset: not in use */
+  AI_GATEWAY_ZDR_ID?: string;
   AI_GATEWAY_TOKEN?: string;
   /** Our Google Cloud API key (secret), restricted to Places API (New) and
    *  PageSpeed Insights: apps' "places" (app-places.ts) and the live home
@@ -256,6 +260,10 @@ export interface Env {
    *  resource (twilio.ts accountsCreds): Twilio returns a subaccount's auth
    *  token to it, never to an API key. */
   TWILIO_AUTH_TOKEN?: string;
+  /** Secret: the main account's Auth Token of Twilio's Ireland region (its
+   *  own; console, region IE1). Set: new phones and numbers of EU companies
+   *  go through Ireland (phone-region.ts). Unset: everything through the US. */
+  TWILIO_IE1_AUTH_TOKEN?: string;
   /** Trust Hub: our ISV primary customer profile (BU...), set once in
    *  Twilio's console; companies' secondary profiles are assigned to it.
    *  Unset: the Trust Hub steps answer that it isn't set up yet. */

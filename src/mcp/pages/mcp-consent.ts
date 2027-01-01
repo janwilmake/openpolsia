@@ -35,6 +35,10 @@ const STYLE = `
   .agree { color: var(--muted); font-size: 13px; margin: 14px 0 0; }
   label.tick { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; margin: 0 0 4px; overflow-wrap: anywhere; }
   label.tick input { margin: 4px 0 0; flex: none; }
+  label.tick small { color: var(--muted); }
+  form.confirm-ai { margin: 0 0 20px; font-size: 14px; }
+  form.confirm-ai label.tick { margin: 0 0 10px; }
+  form.confirm-ai .hint { margin: 14px 0; }
   label.tick + .muted { margin: 0 0 16px 21px; font-size: 13px; }
   details.more { margin-top: 10px; font-size: 14px; }
   details.more summary { width: max-content; padding: 6px 0; cursor: pointer; color: var(--muted); text-decoration: underline; text-underline-offset: 4px; list-style: none; }
@@ -374,10 +378,10 @@ export function attestPageHTML(v: { companyName: string; clientName: string; ema
   const name = escapeHtml(v.companyName);
   if (v.done) return page(`${v.companyName}: confirmed`, `<h1>Confirmed</h1><p class="muted">${escapeHtml(v.clientName)} works on ${name} again. Go back to your chat and ask it to try again.</p>`);
   return page(
-    `${v.companyName} holds customer data`,
-    `<h1>${name} holds customer data</h1>
+    `Confirm your AI for ${v.companyName}`,
+    `<h1>Confirm your AI for ${name}</h1>
 <p class="muted">${escapeHtml(v.email)} · ${escapeHtml(v.clientName)}</p>
-<p class="can">Its admins allow AI only from accounts with a data processing agreement. Confirm it once for this connection; it counts 180 days.</p>
+<p class="can">${name} only works with AI accounts covered by a data processing agreement (DPA). Confirm it once for this connection; it counts 180 days.</p>
 <form method="post" action="${escapeHtml(v.action || "")}">
 <label class="type"><input type="checkbox" name="agree" value="1" required style="display:inline;width:auto;margin:0 8px 0 0"> ${escapeHtml(v.text)}</label>
 ${v.missing ? `<p class="wrong">Tick the box to confirm. Nothing was stored.</p>` : ""}
@@ -388,44 +392,12 @@ ${v.missing ? `<p class="wrong">Tick the box to confirm. Nothing was stored.</p>
   );
 }
 
-/** The founder's yes to services outside the EU in an EU company
- *  (outside-eu-page.ts): what leaves and to whom, and one button that posts
- *  to the same address. can: this person may press it (on: the owner; off:
- *  the owner or an admin); else who may. */
-export function outsideEuPageHTML(v: { companyName: string; on: boolean; since?: string | null; byEmail?: string | null; lines: { name: string; leaves: string }[]; can: boolean; action: string; done?: "on" | "off"; companyPage: string }): string {
+/** /attest/<company> without a connection (attest.ts): the person's own
+ *  connections to confirm for it, in one form. next: the steps after joining,
+ *  where this question came in between. done: stored. */
+export function confirmAiPageHTML(v: { companyName: string; email: string; form: string; next?: string | null; done?: boolean }): string {
   const name = escapeHtml(v.companyName);
-  const back = `<p class="can"><a href="${escapeHtml(v.companyPage)}">${name}</a></p>`;
-  if (v.done) {
-    return page(
-      `${v.companyName}: ${v.done === "on" ? "allowed" : "off"}`,
-      `<h1>${v.done === "on" ? "Allowed" : "Turned off"}</h1><p class="muted">${
-        v.done === "on" ? `AI models, phone and Git repos work for ${name} now. Go back to your chat and ask it to try again.` : `AI models outside the EU, phone and Git repos are off for ${name} again.`
-      }</p>${back}`
-    );
-  }
-  const list = `<ul class="gone">${v.lines.map((l) => `<li><strong>${escapeHtml(l.name)}</strong>: ${escapeHtml(l.leaves)}</li>`).join("")}</ul>`;
-  if (v.on) {
-    const when = v.since ? ` on ${escapeHtml(v.since.slice(0, 10))}` : "";
-    return page(
-      `${v.companyName}: services outside the EU`,
-      `<h1>Services outside the EU are on</h1>
-<p class="muted">${name} keeps its data in the EU. Allowed${v.byEmail ? ` by ${escapeHtml(v.byEmail)}` : ""}${when}:</p>
-${list}${
-        v.can
-          ? `<form method="post" action="${escapeHtml(v.action)}"><input type="hidden" name="on" value="0"><div class="actions"><button type="submit">Turn off</button></div></form>`
-          : `<p class="can">Only the owner or an admin turns this off.</p>`
-      }${back}`
-    );
-  }
-  return page(
-    `${v.companyName}: services outside the EU`,
-    `<h1>Allow services outside the EU?</h1>
-<p class="muted">${name} keeps its data in the EU. With your yes, these work, and send data outside the EU:</p>
-${list}${
-      v.can
-        ? `<form method="post" action="${escapeHtml(v.action)}"><input type="hidden" name="on" value="1"><div class="actions"><button type="submit" class="primary">Allow</button></div></form>
-<p class="can">Not now? Close this page: they stay off.</p>`
-        : `<p class="can">Only the company's owner allows this.</p>`
-    }${back}`
-  );
+  const on = `<p class="can"><a href="${escapeHtml(v.next || "/dashboard")}">${v.next ? (v.done ? "Go on" : "Not now") : "Dashboard"}</a></p>`;
+  if (v.done) return page(`${v.companyName}: confirmed`, `<h1>Confirmed</h1><p class="muted">What you ticked works on ${name}.</p>${on}`);
+  return page(`Confirm your AI for ${v.companyName}`, `<h1>Confirm your AI for ${name}</h1><p class="muted">${escapeHtml(v.email)}</p><p class="can">${name} only works with AI accounts covered by a data processing agreement (DPA).</p>${v.form}${on}`);
 }

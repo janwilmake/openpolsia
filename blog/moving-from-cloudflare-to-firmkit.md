@@ -32,7 +32,7 @@ Check before you move. Most of mine were demos nobody used.
 
 KV, R2 and D1 copy straight over. Durable Objects are harder, because Cloudflare has no API to read their storage from outside.
 
-So you add a small kit, [firmkit-move](https://github.com/janwilmake/openpolsia/tree/main/packages/firmkit-move), to the old Worker, and each object exports itself:
+So you add a small kit, [firmkit-move](https://github.com/firmkit-ai/firmkit/tree/main/packages/firmkit-move), to the old Worker, and each object exports itself:
 
 {{diagram:move-kit}}
 
@@ -64,7 +64,7 @@ Two habits make it safe:
 
 [Get started](/start), connect Firmkit to your AI, and say: "Move my Cloudflare Worker X to Firmkit." It starts with the inventory and asks you before each switch.
 
-The steps your AI follows are in [the docs](https://github.com/janwilmake/openpolsia/blob/main/skills/start-my-business/apps.md), and all of it is [open source](https://github.com/janwilmake/openpolsia).
+The steps your AI follows are in [the docs](https://github.com/firmkit-ai/firmkit/blob/main/skills/start-my-business/apps.md), and all of it is [open source](https://github.com/firmkit-ai/firmkit).
 
 <div class="me">
 <img src="/jan-wilmake.png" alt="Jan Wilmake" width="144" height="144" loading="lazy" />

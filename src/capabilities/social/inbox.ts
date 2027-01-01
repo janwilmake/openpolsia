@@ -68,7 +68,7 @@ import {
   type AccountRow,
   type SocialNetwork
 } from "./social";
-import { PRUNE_AFTER_DAYS, forgetSocialData, pruneSocialData } from "./social-retention";
+import { forgetSocialData, keptSince, pruneSocialData } from "./social-retention";
 import { unipileAgain } from "./unipile";
 import { companyDo } from "../../platform/company-region";
 
@@ -244,7 +244,10 @@ export function storeInboxMessages(sql: any, msgs: InboxMessage[]): { id: string
   ensureInboxTable(sql);
   const added: { id: string; network: string; kind: InboxKind; edited?: true }[] = [];
   // Older than we may keep: not stored (nor news), e.g. a first poll's old reviews
-  const oldest = new Date(Date.now() - PRUNE_AFTER_DAYS * 86400_000).toISOString();
+  const oldest = keptSince();
+  const now = new Date().toISOString();
+  // (meta.named: when X gave the name, inbox-x.ts; another name is no edit)
+  const said = (t: string) => `json_remove(COALESCE(${t}.meta, '{}'), '$.named')`;
   for (const raw of (Array.isArray(msgs) ? msgs : []).slice(0, MAX_INGEST)) {
     const m = cleanInboxMessage(raw);
     if (!m || m.receivedAt < oldest) continue;
@@ -254,7 +257,9 @@ export function storeInboxMessages(sql: any, msgs: InboxMessage[]): { id: string
         `INSERT INTO social_message (id, network, account_key, kind, external_id, thread_ref, parent_ref, post_ref, author_id, author_name, author_handle, body, url, received_at, window_ends_at, meta)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(network, external_id) DO UPDATE SET body = excluded.body, meta = excluded.meta, received_at = excluded.received_at,
-           author_name = excluded.author_name, url = COALESCE(excluded.url, url), window_ends_at = COALESCE(excluded.window_ends_at, window_ends_at), edited_at = ?
+           author_name = excluded.author_name, author_handle = CASE WHEN excluded.network = 'x' THEN excluded.author_handle ELSE COALESCE(excluded.author_handle, author_handle) END,
+           url = COALESCE(excluded.url, url), window_ends_at = COALESCE(excluded.window_ends_at, window_ends_at),
+           edited_at = CASE WHEN social_message.body IS NOT excluded.body OR ${said("social_message")} IS NOT ${said("excluded")} THEN ? ELSE edited_at END
          WHERE social_message.body IS NOT excluded.body OR social_message.meta IS NOT excluded.meta
          RETURNING id, edited_at`,
         id,
@@ -273,10 +278,12 @@ export function storeInboxMessages(sql: any, msgs: InboxMessage[]): { id: string
         m.receivedAt,
         m.windowEndsAt ?? null,
         Object.keys(m.meta).length ? JSON.stringify(m.meta) : null,
-        new Date().toISOString()
+        now
       )
     ] as { id: string; edited_at: string | null }[];
-    if (rows.length) added.push({ id: rows[0].id, network: m.network, kind: m.kind, ...(rows[0].edited_at ? { edited: true as const } : {}) });
+    const edited = rows[0]?.id !== id;
+    // Only its name came: no news
+    if (rows.length && (!edited || rows[0].edited_at === now)) added.push({ id: rows[0].id, network: m.network, kind: m.kind, ...(edited ? { edited: true as const } : {}) });
   }
   if (added.length) {
     pruneInboxMessages(sql);
@@ -974,7 +981,9 @@ export function socialInboxTools(ctx: ToolContext) {
               to,
               original: m.body.slice(0, 300),
               ...(meta ? { meta } : {}),
-              ...(m.url ? { originalUrl: m.url } : {})
+              ...(m.url ? { originalUrl: m.url } : {}),
+              // When X gave the name in to and originalUrl (social-retention.ts)
+              ...(metaOf(m).named ? { _named: metaOf(m).named } : {})
             }
           },
           ctx.mcp ? "mcp" : "operator",

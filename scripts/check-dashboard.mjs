@@ -57,7 +57,7 @@
 //   each linked with its Official and Beta tags, one CTA; every guide's
 //   footer and the docs link it, the landing page doesn't.
 import { build } from "esbuild";
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync, rmSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -588,7 +588,7 @@ const ownPart = (html) => html.replace(/<header class="sh[\s\S]*?<\/header>/, ""
       "account: Connected agents near the top (id agents): Claude, Grok Bot and ChatGPT as equal options to their add pages, the address to copy, Other AIs to /agents",
       agents.includes('<div class="card" id="agents"><h2>Connected agents</h2>') &&
         agents.indexOf('id="agents"') < agents.indexOf("<h2>About you</h2>") &&
-        [...box.matchAll(/<a class="opt" href="([^"]+)">/g)].map((x) => x[1]).join() === "/add/claude,/add/grok-bot,/start/interview/chatgpt" &&
+        [...box.matchAll(/<a class="opt" href="([^"]+)"/g)].map((x) => x[1]).join() === "/add/claude,/add/grok-bot,/start/interview/chatgpt" &&
         />Claude<\/span>[\s\S]*>Grok Bot<\/span>[\s\S]*>ChatGPT<\/span>/.test(box) &&
         box.includes('<input class="url" readonly value="https://openpolsia.com/mcp"') &&
         box.includes('<a class="other" href="/agents">Other AIs</a>') &&
@@ -808,12 +808,12 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   // founder-country.ts: the country only, from the connection
   check("privacy page: says we store the country you signed up from", privacy.includes("The country you signed up from, from your connection."));
   // setup-measure.ts: two 14-day totals per setup item, kept with the company (from version 2027-02-01-f, Jan's yes 27 Dec 2026)
-  for (const f of ["privacy.html", "privacy-2027-02-01-f.html", "privacy-2027-02-01-h.html", "privacy-2027-02-01-i.html", "privacy-2027-02-01-e.html"]) {
+  for (const f of ["privacy.html", "privacy-2027-02-01-f.html", "privacy-2027-02-01-h.html", "privacy-2027-02-01-i.html", "privacy-2027-02-01-j.html", "privacy-2027-02-01-k.html", "privacy-2027-02-01-e.html"]) {
     const p = f === "privacy.html" ? privacy : readFileSync(join(root, "public", f), "utf8");
     check(`${f}: says what measuring the setup plan keeps`, p.includes("two 14-day totals around it of the company's visitors, form submissions and payments (how many, and what they brought per currency)") && p.includes("Nothing about a visitor or customer: no names, emails or ids. Until the company is deleted.") && p.includes("only two 14-day totals per setup item stay longer"));
   }
   // first-run.ts: the interview's plan, pasted on the plan page (by email until 24 Dec 2026); the account's code keeps its language (plan-code.ts)
-  for (const f of ["privacy.html", "privacy-2027-02-01.html", "privacy-2027-02-01-b.html", "privacy-2027-02-01-c.html", "privacy-2027-02-01-d.html", "privacy-2027-02-01-f.html", "privacy-2027-02-01-h.html", "privacy-2027-02-01-i.html", "privacy-2027-02-01-e.html"]) {
+  for (const f of ["privacy.html", "privacy-2027-02-01.html", "privacy-2027-02-01-b.html", "privacy-2027-02-01-c.html", "privacy-2027-02-01-d.html", "privacy-2027-02-01-f.html", "privacy-2027-02-01-h.html", "privacy-2027-02-01-i.html", "privacy-2027-02-01-j.html", "privacy-2027-02-01-k.html", "privacy-2027-02-01-e.html"]) {
     const p = readFileSync(join(root, "public", f), "utf8");
     check(`${f}: the interview plan, pasted on the plan page; no plan by email`, p.includes("If you paste your AI's plan on the plan page") && p.includes("is kept with the language we write to you in") && !p.includes("plan@"));
   }
@@ -869,7 +869,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   check("docs: the anchors linked from elsewhere stay (#weekly-review, #support)", ['id="weekly-review"', 'id="support"'].every((a) => docs.includes(a)));
   // Served in the site's look (info-pages.ts): the text between the page's own header and footer, word for word
   const text = (h) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-  for (const f of ["terms", "privacy", "terms-2027-02-01", "privacy-2027-02-01", "terms-2027-02-01-b", "privacy-2027-02-01-b", "terms-2027-02-01-c", "privacy-2027-02-01-c", "terms-2027-02-01-d", "privacy-2027-02-01-d", "terms-2027-02-01-f", "privacy-2027-02-01-f", "terms-2027-02-01-h", "privacy-2027-02-01-h", "terms-2027-02-01-i", "privacy-2027-02-01-i", "terms-2027-02-01-e", "privacy-2027-02-01-e", "security", "dpa", "domain-data", "docs", "docs-google-workspace-mail", "docs-microsoft-365-mail"]) {
+  for (const f of ["terms", "privacy", "terms-2027-02-01", "privacy-2027-02-01", "terms-2027-02-01-b", "privacy-2027-02-01-b", "terms-2027-02-01-c", "privacy-2027-02-01-c", "terms-2027-02-01-d", "privacy-2027-02-01-d", "terms-2027-02-01-f", "privacy-2027-02-01-f", "terms-2027-02-01-h", "privacy-2027-02-01-h", "terms-2027-02-01-i", "privacy-2027-02-01-i", "terms-2027-02-01-j", "privacy-2027-02-01-j", "terms-2027-02-01-k", "privacy-2027-02-01-k", "terms-2027-02-01-e", "privacy-2027-02-01-e", "security", "dpa", "domain-data", "docs", "docs-google-workspace-mail", "docs-microsoft-365-mail"]) {
     const src = readFileSync(join(root, `public/${f}.html`), "utf8");
     const out = m.inSiteLook(src, `/${f.replace(/^docs-/, "docs/")}`, { toc: f === "docs" });
     // Between the site's markers (the hashed terms and privacy: their old header and footer)
@@ -992,11 +992,23 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   check("guides: every title and description is the page's own", !dupTitles.length && !dupDescriptions.length, JSON.stringify([...dupTitles, ...dupDescriptions]));
 
   // Client pages
+  // Our listing in ChatGPT: its address once in the code (site-kit.ts CHATGPT_LISTING), on every page that says how to
+  // connect ChatGPT; the steps to add the server by hand only as the way out on /chatgpt and /help
+  const kit = readFileSync(join(root, "src/platform/pages/site-kit.ts"), "utf8");
+  const listing = kit.match(/CHATGPT_LISTING = [^;]*?url: "([^"]+)"/)?.[1] ?? "no listing";
+  const sources = (dir) => readdirSync(join(root, dir), { recursive: true }).map((f) => join(dir, String(f))).filter((f) => /\.(ts|html|md)$/.test(f));
+  const copies = ["src", "public", "skills"].flatMap(sources).filter((f) => readFileSync(join(root, f), "utf8").includes("plugin_asdk_app_"));
+  check("ChatGPT: our listing's address is written once, in site-kit.ts", copies.join() === join("src", "platform", "pages", "site-kit.ts"), copies.join(", "));
+  const listed = ["/chatgpt", "/dots", "/agents", "/help", "/can-chatgpt-build-a-website"];
+  check("ChatGPT: every page that says how to connect it links our listing", listing.startsWith("https://chatgpt.com/plugins/") && listed.every((p) => m.GUIDE_PAGES[p].includes(`href="${listing}"`)), listed.filter((p) => !m.GUIDE_PAGES[p].includes(`href="${listing}"`)).join(", "));
+  const byHand = Object.keys(m.GUIDE_PAGES).filter((p) => m.GUIDE_PAGES[p].includes("chatgpt.com/plugins\""));
+  check("ChatGPT: adding the server by hand only on /chatgpt and /help, never in the start flow's texts", byHand.sort().join() === "/chatgpt,/help" && !sources("src/platform/strings").some((f) => /custom MCP server/i.test(readFileSync(join(root, f), "utf8"))), byHand.join(", "));
   const refs = new Set();
   for (const g of m.CLIENT_GUIDES) {
     const html = m.GUIDE_PAGES[g.path];
     const found = [...html.matchAll(/openpolsia\.com(?:\/|%2F)mcp(?:\?|%3F)ref(?:=|%3D)([a-z0-9-]+)/g)].map((x) => x[1]);
-    check(`${g.path}: the connector URL carries ?ref=${g.ref}, no other ref`, found.length > 0 && found.every((r) => r === g.ref), found.join(", "));
+    // (Dots: only our listing in ChatGPT, whose server address is OpenAI's to call)
+    check(`${g.path}: the connector URL carries ?ref=${g.ref}, no other ref`, (found.length > 0 || (g.ref === "dots" && html.includes(listing))) && found.every((r) => r === g.ref), found.join(", "));
     check(`${g.path}: the ref is clean (mcp-oauth.ts cleanRef) and no other page's`, /^[a-z0-9-]{1,32}$/.test(g.ref) && !refs.has(g.ref));
     refs.add(g.ref);
     check(`${g.path}: links all AIs (/agents) and the capabilities`, html.includes('href="/agents"') && capPaths.every((p) => html.includes(`href="${p}"`)));
@@ -1220,6 +1232,19 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     cx.includes("<title>Codex MCP: add a server with codex mcp add | OpenPolsia</title>") &&
       ["codex mcp add OpenPolsia --url", "codex mcp login OpenPolsia", "codex mcp add my-server --url", "npx -y @upstash/context7-mcp", "Restart extension", "won't connect. What now?", "https://learn.chatgpt.com/docs/extend/mcp"].every((t) => cx.includes(t))
   );
+  // /cline: people search for "cline mcp" and "cline add mcp server", so the title, today's route (Customize since 4.0), any server, the shared file, and that Cline accounts end on 15 January 2027
+  const cl = m.GUIDE_PAGES["/cline"];
+  check(
+    "/cline: titled for adding a remote MCP server, with Customize, the CLI, the shared file, any other server, help when it won't connect and Cline's own pages",
+    cl.includes("<title>Cline MCP: how to add a remote MCP server | OpenPolsia</title>") &&
+      ["Add Remote Server", "cline mcp add OpenPolsia", "~/.cline/data/settings/cline_mcp_settings.json", "@modelcontextprotocol/server-filesystem", "won't connect. What now?", "15 January 2027", "https://docs.cline.bot/mcp/mcp-overview", "https://docs.cline.bot/joining-replit"].every((x) => cl.includes(x))
+  );
+  // An address with "?ref=" outside quotes stops in zsh, the Mac's default shell: "no matches found"
+  const bare = Object.entries(m.GUIDE_PAGES).filter(([, h]) => /mcp add [^"<\n]*https:\/\/[^\s"<]*\?ref=/.test(h.replace(/&quot;/g, '"')));
+  check("every page's mcp add command has its address in quotes", bare.length === 0, bare.map(([p]) => p).join(", "));
+  // Google isn't the only way in (sign-in-choices.ts): a guide that tells how to sign in to us names the others too
+  const googleOnly = Object.entries(m.GUIDE_PAGES).filter(([, h]) => /[Ss]ign(s|ed)? in with Google(?!, Microsoft)|same Google account/.test(h));
+  check("every guide that says how to sign in names Google, Microsoft and the emailed link", googleOnly.length === 0 && m.GUIDE_PAGES["/claude"].includes("Sign in with Google, Microsoft or a link we email you"), googleOnly.map(([p]) => p).join(", "));
   // Email on an own domain asks for more than a card (paywall.ts mail_domain): the guides say so
   for (const p of ["/email", "/can-claude-build-a-website", "/can-chatgpt-build-a-website", "/can-grok-build-a-website"])
     check(`${p}: email on your domain names the top-up or auto-recharge`, !/\(with a saved card\)|Yes, with a saved card;/.test(m.GUIDE_PAGES[p]) && m.GUIDE_PAGES[p].includes("with a saved card and auto-recharge or a monthly top-up"));
@@ -1248,7 +1273,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       cofMain.includes("Shares, by agreement.") &&
       cofMain.includes('href="/call"') &&
       cofMain.includes('href="https://x.com/janwilmake"') &&
-      cofMain.includes('href="https://github.com/janwilmake/openpolsia"') &&
+      cofMain.includes('href="https://github.com/firmkit-ai/firmkit"') &&
       cofMain.includes('href="/blog/we-built-cloudflare-on-top-of-cloudflare"') &&
       !/@|mailto:/.test(cofMain) &&
       !/\bhours?\b/i.test(cofMain)
@@ -1297,15 +1322,14 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   const top3 = agents.split('<div class="grid g3 top3">')[1]?.split("</section>")[0] || "";
   const topNames = [...top3.matchAll(/<h2>([^<]+?)(?: <span|<\/h2>)/g)].map((x) => x[1]);
   check(
-    "/agents: the three AIs of /start first, as big cards in its order (Claude, Grok Bot, ChatGPT), each with its line and button; ChatGPT says it isn't in yet",
+    "/agents: the three AIs of /start first, as big cards in its order (Claude, Grok Bot, ChatGPT), each with its line and button; ChatGPT's opens our listing",
     topRefs.join() === "claude,grok-bot,chatgpt" &&
       topNames.join() === topGuides.map((g) => g?.name).join() &&
       (top3.match(/<div class="card">/g) || []).length === 3 &&
       top3.includes(`class="btn btn-ink" href="${topGuides[0].add.href}" target="_blank" rel="noopener">Add to Claude</a>`) &&
       top3.includes('class="btn btn-ink" href="/grok-bot">Add to Grok Bot</a>') &&
-      top3.includes('<span class="tag dim">In review</span>') &&
-      top3.includes("Not in ChatGPT yet.") &&
-      top3.includes('class="btn btn-line" href="/chatgpt">') &&
+      top3.includes(`class="btn btn-ink" href="${listing}" target="_blank" rel="noopener">Open in ChatGPT</a>`) &&
+      top3.includes("Listed there as Firmkit.") &&
       agents.indexOf('class="grid g3 top3"') < agents.indexOf('id="clients"'),
     topNames.join(", ")
   );

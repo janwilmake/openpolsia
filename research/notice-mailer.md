@@ -72,7 +72,18 @@ shasum -a 256 public/terms-2027-02-01-f.html public/privacy-2027-02-01-f.html
   3. Once live: `node ~/.openpolsia/deploy/scripts/publish-terms.mjs 2027-02-01-i 2027-02-01-e` publishes -i, then -e again in place. Before that nobody can turn the AI on.
   4. Then `research/phone.md`, "Open it to every company".
 
-- **`2027-02-01-e`** (26 Dec 2026, its privacy page given -f's line on 27 Dec, -h's two paragraphs and -i's texts on 28 Dec): 2027-02-01-i plus the use of X, paid from the wallet at X's price + 10% (the terms' section 10; the privacy page differs only in its version line). **Without an email** (Jan, 28 Dec 2026): it was free, so by the sections on prices and on changes it would need one at least 30 days before, but only Jan's own X accounts are connected. **Look again if another user connects X before 1 February 2027**: then the notice "x-2027-02" below goes out first, and the date moves to at least 30 days after the send. Its date is `X_CHARGED` in `src/capabilities/social/x-price.ts`, where the charging starts too. If that moves, so does the date in the two files' "in force from" line, `public/docs.html` and `skills/grow/social.md` (x-costs-test names the ones that differ). Publish it with `scripts/publish-terms.mjs`, as -i above.
+- **`2027-02-01-j`** (29 Dec 2026): 2027-02-01-i, which is locked (in force and accepted), plus joining a company through its Claude organisation (auto-connect, live since #1058): a paragraph in the terms' section 3, and on the privacy page what Claude sends, what we keep, and that the address of who left a team is kept. **An email or not: Jan decides** (it describes what is live already; a company's owner turns it on). Its date is `AUTO_CONNECT_TERMS` in `src/platform/auto-connect-terms.ts`, and the "Last updated" of /dpa and /security is the same day. At the release:
+
+  1. `node scripts/set-legal-date.mjs <now, in UTC>` sets it in all five files. Push, wait for green, ship.
+  2. Once live: `node ~/.openpolsia/deploy/scripts/publish-terms.mjs 2027-02-01-j 2027-02-01-e` publishes -j, then -e again in place.
+
+- **`2027-02-01-k`** (30 Dec 2026): 2027-02-01-j, which is published, plus "Open call" in the privacy page's section 2: what we keep of who RSVPs for Jan's weekly open call (the Firmkit company's app `opencall`), who gets it and for how long. **No email**: it is only about people who fill in that form, and the form links to the privacy page. The terms change only in their version line and privacy link. Its date is `OPEN_CALL_TERMS` in `src/platform/terms-versions.ts`. At the release, before anyone gets the link to the RSVP page (the app itself is live since 30 Dec):
+
+  1. The date is 31 Dec 2026, 12:00 UTC. Released on a later UTC day: set `OPEN_CALL_TERMS.effectiveAt` to now, in UTC, and the day in the "in force from" line of the two `-k` files (notices-test fails when they differ). Push, wait for green, ship.
+  2. Once live: `node ~/.openpolsia/deploy/scripts/publish-terms.mjs 2027-02-01-k 2027-02-01-e` publishes -k, then -e again in place.
+  3. Then the link can go out. When the app keeps something else or longer, the text changes first (a new version once -k is locked).
+
+- **`2027-02-01-e`** (26 Dec 2026, its privacy page given -f's line on 27 Dec, -h's two paragraphs and -i's texts on 28 Dec, -j's on 29 Dec, -k's paragraph on 30 Dec): 2027-02-01-k plus the use of X, paid from the wallet at X's price + 10% (the terms' section 10; the privacy page differs only in its version line). **Without an email** (Jan, 28 Dec 2026): it was free, so by the sections on prices and on changes it would need one at least 30 days before, but only Jan's own X accounts are connected. **Look again if another user connects X before 1 February 2027**: then the notice "x-2027-02" below goes out first, and the date moves to at least 30 days after the send. Its date is `X_CHARGED` in `src/capabilities/social/x-price.ts`, where the charging starts too. If that moves, so does the date in the two files' "in force from" line, `public/docs.html` and `skills/grow/social.md` (x-costs-test names the ones that differ). Publish it with `scripts/publish-terms.mjs`, as -k above.
 
 - `GET /admin/api/terms`: the versions, the one in force, and per version how many users accepted, were notified, and kept using the service after the date.
 - `user_terms`, per user and version:
@@ -177,7 +188,7 @@ Hi {{first_name}},
 - **Google** (Places, PageSpeed Insights, Search Console): the places searched, the pages measured, your own domain's search data (US).
 - **TikTok**: only when a company runs ads there: the approved ads and the advertiser's name (US, Singapore).
 
-With "This company holds customer data" on, the two new sub-processors get none of that company's data until we have a signed data processing agreement with them, and the features of the three separate controllers stay off.
+With "Only use providers with a data processing agreement" on, the two new sub-processors get none of that company's data until we have a signed data processing agreement with them, and the features of the three separate controllers stay off.
 
 Object to one on reasonable data protection grounds? Reply before 16 January 2027. If we can't solve it, you can end the service before the change and we refund what you paid in advance for the time after it (https://{{site}}/dpa, section 5). The full list: https://{{site}}/security#subprocessors
 
@@ -204,8 +215,9 @@ X charges us for every post and every read. Until now we paid that for you. From
 - A post with a link, or a quote: $0.22
 - A reply to someone who mentions you: $0.011
 - Reading a post's numbers, or a new mention: $0.0055. A new DM: $0.011
+- The name of who wrote it: $0.011, once per person, again after 29 days
 
-You see the price on each post before you approve it. If you let your AI approve its own posts (a posting rule), they go out at these prices without asking you; ask your AI to stop the rule if you don't want that. A post X refuses costs nothing. Reading your new mentions and DMs costs at most $3 a month per company, and stops when your credit is used up. Reading never charges your card by itself.
+You see the price on each post before you approve it. If you let your AI approve its own posts (a posting rule), they go out at these prices without asking you; ask your AI to stop the rule if you don't want that. A post X refuses costs nothing. Reading your new mentions and DMs, with the names, costs at most $3 a month per company, and stops when your credit is used up. Reading never charges your card by itself.
 
 The free $2 a month doesn't cover X, so posting there needs credit in your wallet: https://{{site}}/billing. Other networks stay free to post on. Don't use X? Then nothing changes for you.
 

@@ -279,7 +279,7 @@ function beforeAfter(): string {
   b.push(txt(566, 296, "100 databases: 4,363 req/s, 0 errors", "t-s"));
   return figure(
     svg(id, W, H, "Before and after the edge split", "Before: every visit of every app of a company went through one Durable Object, which topped out at 600 to 750 requests a second for the whole company and failed at once with 503 when an eleventh distinct app sandbox was busy in it. After: each request is answered by the edge Worker that received it, in the app's own sandbox, and apps with a database get one Durable Object per database; the edge path ran at about 4,300 requests a second, the limit of the laptop sending them, and one database at about 1,150.", b.join("")),
-    "<b>The number that changed the design.</b> Measured on Cloudflare from one laptop, 30 Nov 2026 (<a href=\"https://github.com/janwilmake/openpolsia/blob/main/prototypes/app-runtime/RESULTS.md\">raw results</a>).",
+    "<b>The number that changed the design.</b> Measured on Cloudflare from one laptop, 30 Nov 2026 (<a href=\"https://github.com/firmkit-ai/firmkit/blob/main/prototypes/app-runtime/RESULTS.md\">raw results</a>).",
     ["fk", "app"]
   );
 }

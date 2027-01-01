@@ -2,6 +2,7 @@ import { pricingV3BillingOn } from "./pricing";
 import { COMPANY_PAID_SQL } from "./plan";
 import { forgetSwitch } from "./subprocessors";
 import { forgetOutsideEu } from "./outside-eu";
+import { forgetDpaWaits } from "./dpa-waits";
 import { companyCap } from "../capabilities/payments/wallet";
 import { payerOf, payersReady } from "../capabilities/payments/payer-of";
 import { payerLinks, payerPageUrl, payerWalletEmpty } from "../capabilities/payments/payer";
@@ -34,7 +35,7 @@ import { companyBrand, linkSite } from "./brand";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { usd, type CloudAnswer, type UsageStatus } from "./usage";
 import { walletCheck } from "../capabilities/payments/wallet-stripe";
-import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "../capabilities/hosting/apps";
+import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type AppsWithModels, type ServedInfo } from "../capabilities/hosting/apps";
 import type { BuiltCode } from "../capabilities/hosting/app-copies";
 import type { NearRecord, NearUnchanged } from "../capabilities/hosting/app-region";
 import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "../capabilities/hosting/app-serve";
@@ -602,6 +603,14 @@ export class CompanyDO extends DurableObject<Env> {
     if (this.inTrash() || !this.hasApps()) return "gone";
     await this.ensureInit();
     return this.apps.domainsSwitch(String(app));
+  }
+
+  /** Its live apps that use AI models or have video calls (outside-eu-switch.ts). */
+  async appsWithModels(): Promise<AppsWithModels> {
+    await this.regionGate();
+    if (!this.hasApps()) return { ai: [], meet: [], secrets: [] };
+    await this.ensureInit();
+    return this.apps.appsWithModels();
   }
 
   /** An app's AI call before it runs, and after (app-ai.ts aiDeps). */
@@ -1260,6 +1269,12 @@ export class CompanyDO extends DurableObject<Env> {
     await this.regionGate();
     await this.ensureInit();
     return (await late()).storeInboxMessages(this.ctx.storage.sql, msgs as any);
+  }
+  /** The people on X whose name this company has, those just bought too (social/x-known.ts) */
+  async socialXNames(ids: string[], bought?: any) {
+    await this.regionGate();
+    await this.ensureInit();
+    return (await late()).xNames(this.ctx.storage.sql, ids, bought);
   }
   /** key: one account's; "" with network: a whole network's (WhatsApp) */
   async socialInboxForget(key: string, network?: string) {
@@ -2271,11 +2286,12 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json(why ? await this.apps.emailKept(app, rule, why) : await this.apps.deliverEmail(app, rule, request.body, Number(request.headers.get("x-mail-size")), request.headers.get("x-mail-note")));
     }
     if (url.pathname === "/phone/changed" && request.method === "POST") {
-      // (also the switch "This company holds customer data": its apps' phone keys, subprocessors.ts,
-      // and the founder's yes to services outside the EU, outside-eu.ts: this object's copy
-      // of it, so the retry right after the yes goes through)
+      // (also the switch "Only use providers with a data processing agreement": its apps' phone keys, subprocessors.ts,
+      // and the owner's block of services outside the EU, outside-eu.ts: this object's copy
+      // of it, so it holds, or is lifted, at once)
       forgetSwitch();
       forgetOutsideEu();
+      forgetDpaWaits();
       this.apps.phoneChanged();
       return Response.json({ ok: true });
     }

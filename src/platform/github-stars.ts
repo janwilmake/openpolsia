@@ -3,12 +3,14 @@
 // (no visitor's IP goes there) and keeps the answer an hour in the Cache API,
 // far under GitHub's limit for requests without a token.
 
+import { REPO } from "./brand";
+
 export const GITHUB_STARS_PATH = "/api/github-stars";
-const REPO_API = "https://api.github.com/repos/janwilmake/openpolsia";
+const REPO_API = `https://api.github.com/repos/${REPO}`;
 // GitHub limits requests without a token per IP, and Cloudflare's outgoing
 // IPs are shared, so its answer is often a 403. ungh.cc (unjs) serves the
 // same count from its own cache.
-const FALLBACK_API = "https://ungh.cc/repos/janwilmake/openpolsia";
+const FALLBACK_API = `https://ungh.cc/repos/${REPO}`;
 const HOUR = 3600;
 // A failed answer is kept 5 minutes, so an outage or a rate limit isn't asked
 // again by every visitor

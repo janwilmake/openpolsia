@@ -6,7 +6,7 @@ One script gets the template from OpenPolsia's public repo into /work/film:
 mkdir -p /work/film && cd /work/film && : > all.md
 # name, sha256: the code of this version, at its own commit, or nothing
 get() {
-  curl -fsSL --retry 3 -o "$1.md" "https://raw.githubusercontent.com/janwilmake/openpolsia/eb02846e0b5dbc7a4499455e44ec50db7fc6a9f6/skills/edit-video/$1.md" && echo "$2  $1.md" | sha256sum -c --status - && cat "$1.md" >> all.md && return
+  curl -fsSL --retry 3 -o "$1.md" "https://raw.githubusercontent.com/firmkit-ai/firmkit/eb02846e0b5dbc7a4499455e44ec50db7fc6a9f6/skills/edit-video/$1.md" && echo "$2  $1.md" | sha256sum -c --status - && cat "$1.md" >> all.md && return
   echo "$1.md of this version didn't come"; exit 1
 }
 get template-make bca44c1fb427bf3e47aadd3e3eb1231246b53c4acf3023bbdcb7c776df15f88c

@@ -135,7 +135,7 @@ We don't promise anyone that commands or files are never looked at.
 ## An EU company
 
 - Its object and container run in the EU: a container's place follows its object's jurisdiction (Cloudflare's placement page, 25 Dec 2026). What is kept is in the EU bucket. Cloudflare refuses snapshots there ("Snapshots are not available for containers in the "eu" jurisdiction"), so each start installs the tools again: about a minute. What every start needs belongs in the image.
-- Speech is read on the computer itself (`words`, also behind ComputerPlease's `/captions`), so nothing goes to a model elsewhere and no yes is needed. **An app that sends a caller's bytes to a model or a service needs that caller's yes first** (`outside-eu.ts`): the hold of the app's `env.AI` asks the app's own company, which can't say yes for another one.
+- Speech is read on the computer itself (`words`, also behind ComputerPlease's `/captions`), so nothing goes to a model elsewhere, and it works in an EU company that blocks AI outside the EU (`outside-eu.ts`). **An app that sends a caller's bytes to a model or a service must first ask whether that caller blocks it**: the hold of the app's `env.AI` asks the app's own company, not the caller's.
 - Pictures (`/look`), texts and files go only to the caller's own AI, link or upload link; the app sends nothing to a social network. Commands, output and pictures do pass through the app, which runs where its own company lives and stores none of them.
 
 ## Not proven without Cloudflare

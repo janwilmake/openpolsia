@@ -10,8 +10,9 @@
 //      the founder's own AI with the whole interview filled in as their
 //      first message, not sent (interviewMessage, at most MESSAGE_MAX
 //      characters), with the website or social they gave and their account's
-//      email; and ChatGPT, which can't connect yet: the tap is kept, the
-//      page says so. Under them: a person instead (Jan's /call, or a number
+//      email; and ChatGPT, which opens our listing in its plugins
+//      (CHATGPT_PATH; until 30 Dec 2026 the page said it wasn't there
+//      yet). Under them: a person instead (Jan's /call, or a number
 //      to call: /waitlist/call, waitlist.ts), and the message to copy;
 //   3. in that chat: a look at their site, a few questions, a 7-day plan,
 //      then connecting (Claude: our page with the link to its form; Grok Bot
@@ -64,7 +65,7 @@ import { EMAIL_TYPED } from "./email-typed";
 import { LINK_MAX } from "./founder-intro";
 import { markAsked } from "./signup-source";
 import { BY_NAME, LINKS } from "./pages/routines-button";
-import { IN_BROWSER, claudeAddUrl } from "./pages/site-kit";
+import { CHATGPT_LISTING, IN_BROWSER, claudeAddUrl } from "./pages/site-kit";
 import { askLinkPageHTML, connectChooserHTML, connectPageHTML, firstPlanPageHTML, interviewPageHTML, type FirstRunView } from "./pages/first-run-pages";
 import { FOR_INTERVIEW, countField, countStart, fromOurPage, humanPage } from "./start-flow";
 import { DEFAULT_LANG, browserLang, chosenLang, langSwitch, stringsOf, type Lang } from "./strings";
@@ -87,8 +88,10 @@ export const FIRST_PLAN_FILE = "plans/first-7-days.md";
 export const INTERVIEW_AIS = ["claude", "grok-bot"] as const;
 export type InterviewAi = (typeof INTERVIEW_AIS)[number];
 const GO = /^\/start\/interview\/go\/(claude|grok-bot)$/;
-/** ChatGPT, which can't connect yet (in review): the tap is kept (funnel_event
- *  ai_missing), so we know who to write to once it can, and the page says so */
+/** ChatGPT's tile: counted (funnel_event interview_connect, feature chatgpt),
+ *  then our listing in ChatGPT, whose Connect uses our own sign-in. Before 30
+ *  Dec 2026 we weren't listed: those taps are kept as ai_missing, the people
+ *  the page promised an email */
 export const CHATGPT_PATH = "/start/interview/chatgpt";
 /** The short link to connect the founder's AI (no sign-in): which AI, or
  *  signed in with a known one (connectAiOf), straight on to its page. Old
@@ -393,8 +396,8 @@ export async function recordStartFetch(db: D1Database, userId: string, ai: Fetch
 
 /** One more per day: Claude's connect page seen ("page"), Grok Bot's
  *  ("page-grok-bot"), the choice of AI ("page-choose"), or Claude's button
- *  clicked signed out ("claude") */
-type ConnectorDetail = "page" | "page-grok-bot" | "page-choose" | "claude";
+ *  or ChatGPT's clicked signed out ("claude", "chatgpt") */
+type ConnectorDetail = "page" | "page-grok-bot" | "page-choose" | "claude" | "chatgpt";
 const countConnector = (db: D1Database, brand: Brand, detail: ConnectorDetail): Promise<void> =>
   db
     .prepare(`INSERT INTO start_count (day, step, detail, brand, lang, n) VALUES (?, 'connector', ?, ?, ?, 1) ON CONFLICT(day, step, detail, brand, lang) DO UPDATE SET n = n + 1`)
@@ -413,7 +416,7 @@ export async function connectAiOf(db: D1Database, userId: string): Promise<Inter
   const row = await db
     .prepare(
       `SELECT ai FROM (SELECT feature AS ai, last_at AS at FROM funnel_event WHERE user_id = ?1 AND kind = 'interview_ai'
-                       UNION ALL SELECT 'claude' AS ai, last_at AS at FROM funnel_event WHERE user_id = ?1 AND kind = 'interview_connect'
+                       UNION ALL SELECT feature AS ai, last_at AS at FROM funnel_event WHERE user_id = ?1 AND kind = 'interview_connect'
                        UNION ALL SELECT ai, ai_at AS at FROM start_flow WHERE user_id = ?1)
         WHERE ai IN ('claude', 'grok-bot') ORDER BY at DESC LIMIT 1`
     )
@@ -425,22 +428,22 @@ export async function connectAiOf(db: D1Database, userId: string): Promise<Inter
 
 /** Claude's connect page's button (ADD_CLAUDE_PATH): straight on to Claude's Add
  *  connector form, filled in, with no sign-in (it opens in Claude's own
- *  browser, often signed out here). Counted once per click: per account
+ *  browser, often signed out here). ChatGPT's tile (CHATGPT_PATH): our listing there. Counted once per click: per account
  *  when signed in here (funnel_event interview_connect), else per day
  *  (start_count "connector"). A link preview or a crawler counts nothing. */
-async function addClaude(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, auth: Auth, brand: Brand): Promise<Response> {
+async function addIn(ai: "claude" | "chatgpt", request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, auth: Auth, brand: Brand): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405 });
   const ua = request.headers.get("user-agent") || "";
   if (counts(request)) {
     const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
     ctx.waitUntil(
       session
-        ? recordFunnel(env.DB, session.user.id, "interview_connect", { feature: "claude" })
-        : countConnector(env.DB, brand, "claude")
+        ? recordFunnel(env.DB, session.user.id, "interview_connect", { feature: ai })
+        : countConnector(env.DB, brand, ai)
     );
   }
   // (an Android phone opens the app from this address only without the ending)
-  const to = brandText(claudeAddUrl("interview"), brand).replace(/Android/i.test(ua) ? IN_BROWSER : "", "");
+  const to = ai === "chatgpt" ? CHATGPT_LISTING.url : brandText(claudeAddUrl("interview"), brand).replace(/Android/i.test(ua) ? IN_BROWSER : "", "");
   return new Response(null, { status: 302, headers: { Location: to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
 }
 
@@ -469,7 +472,7 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
   const method = request.method;
   const brand = brandOfHost(url.hostname);
   if (own) return ownStartSkill(request, env, ctx, brand, own[1]);
-  if (p === ADD_CLAUDE_PATH) return addClaude(request, env, ctx, auth, brand);
+  if (p === ADD_CLAUDE_PATH || p === CHATGPT_PATH) return addIn(p === CHATGPT_PATH ? "chatgpt" : "claude", request, env, ctx, auth, brand);
   if (p === CONNECT_PATH || addAi) {
     if (method !== "GET" && method !== "HEAD") return new Response("Method not allowed", { status: 405 });
     const switched = langSwitch(request, url);
@@ -504,15 +507,11 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
     // Start pressed where the home page's sign-in window can't open
     // (start-flow.ts countPressed counts it where it can)
     if (p === FIRST_RUN_PATH && fromOurPage(request) && humanPage(request)) ctx.waitUntil(countStart(env.DB, "start", { detail: FOR_INTERVIEW, brand, lang: langFor(request), request }));
-    return signInRedirect(request, go || p === CHATGPT_PATH ? FIRST_RUN_PATH : p);
+    return signInRedirect(request, go ? FIRST_RUN_PATH : p);
   }
   const userId = session.user.id;
   const lang = langFor(request);
 
-  if (p === CHATGPT_PATH) {
-    if (counts(request)) ctx.waitUntil(recordFunnel(env.DB, userId, "ai_missing", { feature: "chatgpt" }));
-    return see(`${FIRST_RUN_PATH}?ai=chatgpt`);
-  }
   const mine = async (): Promise<Mine> => ({ links: await linksOf(env.DB, userId), email: String(session.user.email || "") });
   if (go) {
     // Not before their website or social (askLink)
@@ -539,7 +538,7 @@ export async function handleFirstRun(request: Request, env: Env, ctx: Pick<Execu
     await planCodeFor(env.DB, userId, lang);
     // Their website or social first (askLink)
     if (await askLink(env.DB, session.user)) return end(page(askLinkPageHTML(view, { email: String(session.user.email || "") }), nonce));
-    return end(page(interviewPageHTML(view, { message: interviewMessage(brand, lang, undefined, await mine()), chatgpt: url.searchParams.get("ai") === "chatgpt" }), nonce));
+    return end(page(interviewPageHTML(view, { message: interviewMessage(brand, lang, undefined, await mine()) }), nonce));
   }
 
   // /start/plan
@@ -589,7 +588,7 @@ export interface FirstRunDay {
   opened: number;
   pasted: number;
   saved: number;
-  /** Clicked start.md's Claude link signed in here */
+  /** Clicked Claude's Add button or ChatGPT's tile, signed in here */
   connectClicked: number;
   connected: number;
   /** Connected by the interview's address (?ref=interview: Claude's link or Grok Bot) */

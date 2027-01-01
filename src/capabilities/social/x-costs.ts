@@ -20,26 +20,29 @@
 // - Reads we start: new mentions and DMs for the inbox (inbox-x.ts,
 //   inbox-x-dm.ts): the same, and at most X_INBOX_MONTH_MICROS a company and
 //   month; then they wait.
+// - The name of who wrote a mention, a DM or the post a card answers or
+//   quotes (x-read.ts readXNames; Jan, 30 Dec 2026: the founder pays X's
+//   $0.010 + 10%, before it was on us): only of someone the company doesn't
+//   know yet (x-known.ts), once per X account, person and UTC day, the
+//   inbox's within the same month's most. No credit for it: the message or
+//   post is read all the same, without the name.
 // - No read starts a recharge: only credit that is there. What it uses does
 //   bring the next recharge closer, as all use does (the pages say so).
 // - Carried by us: the look at a newly connected account, whether it has X
-//   Premium (a long text or a video), deleting, and the author X adds to a
-//   mention and to the post a card quotes or answers: X bills that profile
-//   at $0.010 since 22 Nov 2026 (docs/social-apps/x.md); whether the company
-//   pays it is Jan's to decide.
+//   Premium (a long text or a video), and deleting.
 import { capDay, freeKey, releaseDailyAmount, reserveDailyAmount, reserveDailyLimit } from "../../platform/caps";
 import type { Env } from "../../platform/types";
 import { chargeWallet, money, walletNumbers } from "../payments/wallet";
 import { rechargeNow } from "../payments/wallet-stripe";
 import { pausedRefusal } from "../payments/billing-state";
-import { X_ANSWER_MICROS, X_DM_MICROS, X_FROM_LABEL, X_POST_MICROS, X_POST_READ_MICROS, X_PROFILE_READ_MICROS, X_READS_KIND, X_READS_LABEL, isX, xCharged, xPartCost, xPrice, type XLink } from "./x-price";
+import { X_ANSWER_MICROS, X_DM_MICROS, X_DM_READ_MICROS, X_FROM_LABEL, X_NAME_READ_MICROS, X_POST_MICROS, X_POST_READ_MICROS, X_PROFILE_READ_MICROS, X_READS_KIND, X_READS_LABEL, isX, xCharged, xPartCost, xPrice, type XLink } from "./x-price";
 
 /** Until X_CHARGED.from we pay: X posts with a link (X's dear ones, $0.20)
  *  per person's companies and UTC day, and for the platform */
 export const X_FREE_LINK_POSTS = 10;
 export const X_FREE_LINK_POSTS_PLATFORM = 200;
 /** What the inbox's own reads of X may cost a company a month ($3: about
- *  545 mentions, or 270 DMs) */
+ *  545 mentions, or 270 DMs; 181 mentions by as many new people, with their names) */
 export const X_INBOX_MONTH_MICROS = 3_000_000;
 
 const ownerOf = async (db: D1Database, companyId: string): Promise<string | null> =>
@@ -270,13 +273,13 @@ export async function chargeXReads(
 export const walletShort = (micros: number) =>
   `The company's usage wallet can't pay for these X reads (up to ${money(Math.max(micros, 10_000) / 1_000_000)}, X's price + 10%): the founder adds credit (walletSettings topUp). Reads on X never charge the card by themselves.`;
 
-/** Before n posts are read: why they can't be paid, or null. (As if none was
- *  read today yet: a cent more at most.) */
-export async function xReadRefusal(env: Env, companyId: string, n: number): Promise<string | null> {
+/** Before n posts (or, each: something else) are read: why they can't be
+ *  paid, or null. (As if none was read today yet: a cent more at most.) */
+export async function xReadRefusal(env: Env, companyId: string, n: number, each = X_POST_READ_MICROS): Promise<string | null> {
   if (!xCharged() || !n) return null;
   const owner = await ownerOf(env.DB, companyId);
   if (!owner) return "No such company.";
-  return (await pausedRefusal(env, owner)) ?? ((await hasCredit(env.DB, owner, n * X_POST_READ_MICROS)) ? null : walletShort(n * X_POST_READ_MICROS));
+  return (await pausedRefusal(env, owner)) ?? ((await hasCredit(env.DB, owner, n * each)) ? null : walletShort(n * each));
 }
 /** The posts X returned, booked: what they cost (0 before X_CHARGED.from).
  *  The reads happened: the ledger's trouble is logged, never thrown. */
@@ -298,6 +301,7 @@ export async function bookPostReads(env: Env, companyId: string, accountId: stri
 
 export const X_INBOX_NO_MONEY = "New X mentions and DMs aren't read now: the company's usage wallet has no credit for them. The founder adds credit (walletSettings topUp), and the newest 60 come within the hour.";
 export const X_INBOX_MONTH_FULL = `New X mentions and DMs aren't read until next month: reading them cost ${money(X_INBOX_MONTH_MICROS / 1_000_000)} this month, the most we let it. Then the newest 60 come; look in the X app until then.`;
+export const X_INBOX_NO_NAMES = "Who wrote some new X messages isn't shown: the company's usage wallet has no credit for the names, or the inbox's most for this month is used.";
 /** The month's counter in daily_cap: a day no month ends after, so it is pruned with the month */
 const monthKey = (now = Date.now()) => `${capDay(now).slice(0, 7)}-31`;
 const inboxKey = (companyId: string) => `x_inbox:${companyId}`;
@@ -320,17 +324,25 @@ export async function xInboxRoom(env: Env, companyId: string, each: number, size
   return { size: 0, note: available < sizes[sizes.length - 1] * each ? X_INBOX_NO_MONEY : X_INBOX_MONTH_FULL, done: none };
 }
 
-/** The DM events X returned, booked: each once a UTC day, as X counts them. What they cost. */
-export async function bookDmReads(env: Env, companyId: string, accountId: string, events: readonly string[], each: number): Promise<number> {
-  if (!xCharged() || !events.length) return 0;
+/** What X returned one by one, booked: each id once a UTC day per X account,
+ *  as X counts them. What they cost (0 before X_CHARGED.from); the ledger's
+ *  trouble is logged, never thrown. */
+async function bookEach(env: Env, companyId: string, ids: readonly string[], o: { ref: string; each: number; what: string }): Promise<number> {
+  if (!xCharged() || !ids.length) return 0;
   const day = capDay();
   let sum = 0;
   try {
     const userId = await ownerOf(env.DB, companyId);
     if (!userId) return 0;
-    for (const id of new Set(events)) if ((await chargeWallet(env.DB, { userId, companyId, kind: X_READS_KIND, micros: each, ref: `x_dm:${accountId}:${id}:${day}`, note: `${X_READS_LABEL}: a DM read for the inbox, ${day}`, day, prepaid: false })) === "charged") sum += each;
+    for (const id of new Set(ids)) if ((await chargeWallet(env.DB, { userId, companyId, kind: X_READS_KIND, micros: o.each, ref: `${o.ref}:${id}:${day}`, note: `${X_READS_LABEL}: ${o.what}, ${day}`, day, prepaid: false })) === "charged") sum += o.each;
   } catch (e) {
-    console.error("x dm reads not booked", companyId, String((e as Error)?.message || e).slice(0, 160));
+    console.error("x reads not booked", companyId, String((e as Error)?.message || e).slice(0, 160));
   }
   return sum;
 }
+/** The DM events X returned */
+export const bookDmReads = (env: Env, companyId: string, accountId: string, events: readonly string[]) =>
+  bookEach(env, companyId, events, { ref: `x_dm:${accountId}`, each: X_DM_READ_MICROS, what: "a DM read for the inbox" });
+/** The people X named */
+export const bookNameReads = (env: Env, companyId: string, accountId: string, people: readonly string[]) =>
+  bookEach(env, companyId, people, { ref: `x_name:${accountId}`, each: X_NAME_READ_MICROS, what: "the name of who wrote a message or post" });

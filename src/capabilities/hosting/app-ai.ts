@@ -21,9 +21,9 @@
 // AI_ALIASES), a model we can't bill (no price, and no neurons reported),
 // the licence exception (LICENCE_EXCLUDED), and, for a company that holds
 // customer data, a maker without a DPA with us (aiDpaCheck), and in an EU
-// company every model until the founder's yes (outside-eu.ts: Workers AI's
-// run worldwide too; asked by the company's object with the hold below,
-// CompanyApps.aiHold, reserveAi).
+// company whose owner blocks AI outside the EU every model (outside-eu.ts:
+// Workers AI's run worldwide too; asked by the company's object with the hold
+// below, CompanyApps.aiHold, reserveAi).
 //
 // Before a call, the most it can cost is taken from the company's daily AI
 // allowance (AI_DAILY_NEURONS, D1 daily_cap) and held in its monthly budget
@@ -52,12 +52,12 @@ import type { Env } from "../../platform/types";
 import type { AppEnv, Tier } from "./app-serve";
 import { addDailyAmount, capDay, freeKey, reserveDailyAmount, releaseDailyAmount } from "../../platform/caps";
 import { usageBuffer, companySink } from "../../platform/usage";
-import { AI_ALIASES, LICENCE_EXCLUDED, aiCatalog, markUnmetered, type AiKind, type AiModelInfo } from "./app-ai-catalog";
+import { AI_ALIASES, LICENCE_EXCLUDED, aiCatalog, aiLate, markUnmetered, type AiKind, type AiModelInfo } from "./app-ai-catalog";
 import { GatewayUnread, UNIFIED_BILLING_FEE, gatewayConfig, gatewayNeurons, runGateway, type GatewayConfig } from "./app-ai-gateway";
 import { runWireInputs } from "./app-ai-api";
 import { mostUsd, tokenPrices, tokensUsd } from "./app-ai-price";
-import { UsageMeter } from "./app-ai-wire";
-import { companyDo } from "../../platform/company-region";
+import { CHAT_DROPPED, UsageMeter } from "./app-ai-wire";
+import { companyDo, companyRegion, type CompanyRegion } from "../../platform/company-region";
 import { regionEnv } from "../../platform/region-files";
 
 /** USD per neuron (Workers AI: $0.011 per 1,000 neurons). */
@@ -185,7 +185,7 @@ export async function aiDpaCheck(deps: Pick<AiDeps, "db">, companyId: string, m:
   const no = who && deps.db ? await requireDpa(deps.db, companyId, who) : null;
   if (!no) return;
   if (no !== dpaRefusal(who!)) throw new AiError(no, 503, "unavailable");
-  throw new AiError(`This company holds customer data, so its apps only use AI models whose maker has a DPA with us; ${m.maker} has none yet. Allowed: Cloudflare's models (@cf/...) and ${dpaMakers()}. An admin can change this in the company's settings.`, 403, "dpa_required");
+  throw new AiError(`This company only uses providers with a data processing agreement (DPA), so its apps only use AI models whose maker has one with us; ${m.maker} has none yet. Allowed: Cloudflare's models (@cf/...) and ${dpaMakers()}. An admin can change this on the company's page, under Stricter privacy.`, 403, "dpa_required");
 }
 
 /** A model through AI Gateway (Claude, GPT, Gemini and the other makers')
@@ -194,10 +194,25 @@ export async function aiDpaCheck(deps: Pick<AiDeps, "db">, companyId: string, m:
 export const freeGatewayRefusal = (id: string) =>
   `${id.slice(0, 80)} runs through AI Gateway (Claude, GPT, Gemini and the other makers' models): that needs a saved card with a monthly top-up or auto-recharge. Without one, use a Workers AI model (its id starts with @cf/).`;
 
+/** A model a company may call now, with the gateway its call goes through
+ *  (via "gateway"). Only usableModel makes one, so no gateway call goes
+ *  around its checks. */
+export type UsableModel = AiModelInfo & { gateway?: GatewayConfig };
+
+/** The gateway of a call to another maker's model: in an EU company, for a
+ *  model that offers zero data retention (app-ai-zdr.ts), the one that has
+ *  it on, or none: never quietly the ordinary one. AI_GATEWAY_ZDR_ID unset:
+ *  not in use yet, the ordinary one for all. (An EU company whose owner
+ *  blocks AI outside the EU: refused at the hold, reserveAi.) */
+async function gatewayFor(deps: AiDeps, m: AiModelInfo): Promise<GatewayConfig> {
+  const region = deps.zdr ? await deps.region().catch(String) : null;
+  return (region && (await deps.zdr!(m.id, region))) || deps.gateway!;
+}
+
 /** The model, if this company's app may call it now; else AiError. An id
  *  Cloudflare dropped runs on its alias (AI_ALIASES). tier: the company's
  *  (without a saved card: Workers AI's models only). */
-export async function usableModel(deps: AiDeps, companyId: string, model: string, tier: Tier = "paid"): Promise<AiModelInfo> {
+export async function usableModel(deps: AiDeps, companyId: string, model: string, tier: Tier = "paid"): Promise<UsableModel> {
   const catalog = await deps.catalog();
   const m = catalog.get(model) ?? (Object.prototype.hasOwnProperty.call(AI_ALIASES, model) ? catalog.get(AI_ALIASES[model]) : undefined);
   if (!m) throw new AiError(`The model "${model.slice(0, 80)}" isn't in Cloudflare's catalog. env.AI.models() lists every model there is, with prices.`, 404, "model_not_found");
@@ -205,7 +220,7 @@ export async function usableModel(deps: AiDeps, companyId: string, model: string
   if (no) throw new AiError(no, 404, "model_not_found");
   if (tier !== "paid" && m.via === "gateway") throw new AiError(freeGatewayRefusal(m.id), 402, "card_needed");
   await aiDpaCheck(deps, companyId, m);
-  return m;
+  return m.via === "gateway" ? { ...m, gateway: await gatewayFor(deps, m) } : m;
 }
 
 /** The models apps can use with what they cost (env.AI.models()):
@@ -234,6 +249,11 @@ export interface AiDeps {
   now?: () => number;
   /** AI Gateway (app-ai-gateway.ts); off when unset */
   gateway?: GatewayConfig;
+  /** The gateway for a model that offers zero data retention, or null: it
+   *  doesn't (app-ai-zdr.ts zdrGateway); unset: not in use */
+  zdr?(id: string, region: string): Promise<GatewayConfig | null>;
+  /** Where the company's data is (company-region.ts); throws when it can't be known */
+  region(): Promise<CompanyRegion | null>;
   /** fetch, for the gateway's REST API (tests) */
   fetch?: typeof fetch;
   /** Work after the answer (the gateway's cost) */
@@ -297,10 +317,10 @@ export async function reserveAi(deps: AiDeps, caller: { companyId: string; tier:
     }
     if (no) {
       await releaseDailyAmount(deps.db, key, reserved, day);
-      // An EU company without the founder's yes (CompanyApps.aiHold asks
-      // outside-eu.ts; its refusal has the founder's link), else the budget.
+      // An EU company whose owner blocks AI outside the EU (CompanyApps.aiHold
+      // asks outside-eu.ts; its refusal has the link to the card), else the budget.
       // The check is in the company's object, so this door doesn't carry it
-      const eu = no.includes("/outside-eu/");
+      const eu = no.includes("#outside-eu");
       throw new AiError(no, eu ? 403 : 402, eu ? "outside_eu" : "budget");
     }
   }
@@ -510,6 +530,8 @@ export async function runAppAi(deps: AiDeps, caller: { companyId: string; tier: 
     const p = tokenPrices(m.price, "most");
     most = p ? inTokens * p.input + c.maxOut * p.output : null;
   } else {
+    // As for text: nothing that asks the maker to keep it or says who the user is
+    if (m.via === "gateway") inputs = Object.fromEntries(Object.entries(inputs).filter(([k]) => k === "model" || !CHAT_DROPPED.has(k)));
     try {
       inTokens = estimateTokens(JSON.stringify(inputs, (_, v) => (typeof v === "string" && v.length > 10_000 ? "" : v)));
     } catch {
@@ -539,11 +561,11 @@ export async function runAppAi(deps: AiDeps, caller: { companyId: string; tier: 
   }
   let r: { out: unknown; logId: string | null };
   try {
-    r = await runGateway(deps.gateway!, doFetch, m.id, inputs, meta);
+    r = await runGateway(m.gateway!, doFetch, m.id, inputs, meta);
   } catch (e) {
     // It ran, but its answer can't be read: billed all the same
     if (e instanceof GatewayUnread) {
-      await settleGateway(deps, held, e.logId, most);
+      await settleGateway(deps, m.gateway!, held, e.logId, most);
       logAiFailure(caller, m.id, "200");
       throw new AiError("AI: the answer couldn't be read.", 502, "model_failed");
     }
@@ -551,15 +573,15 @@ export async function runAppAi(deps: AiDeps, caller: { companyId: string; tier: 
     logAiFailure(caller, m.id, e instanceof AiError ? String(e.status) : String((e as Error)?.message || e));
     throw e instanceof AiError ? e : workersAiError(m.id, e);
   }
-  await settleGateway(deps, held, r.logId, most);
+  await settleGateway(deps, m.gateway!, held, r.logId, most);
   return shapeOutput(deps, m, r.out);
 }
 
 /** A gateway call that isn't text, billed: the cost its log gives, else
  *  its catalog price for these inputs (`most`), else its hold; plus the
  *  fee. After the answer (waitUntil) where there is one. */
-async function settleGateway(deps: AiDeps, held: AiReservation, logId: string | null, most: number | null): Promise<void> {
-  const billed = gatewayNeurons(deps.gateway!, deps.fetch || fetch, logId, deps.wait || pause).then((n) => held.settle(n ?? (most === null ? null : (most * (1 + UNIFIED_BILLING_FEE)) / NEURON_USD)));
+async function settleGateway(deps: AiDeps, gateway: GatewayConfig, held: AiReservation, logId: string | null, most: number | null): Promise<void> {
+  const billed = gatewayNeurons(gateway, deps.fetch || fetch, logId, deps.wait || pause).then((n) => held.settle(n ?? (most === null ? null : (most * (1 + UNIFIED_BILLING_FEE)) / NEURON_USD)));
   if (deps.waitUntil) deps.waitUntil(billed.catch((e) => console.error("ai gateway cost failed", String(e).slice(0, 200))));
   else await billed;
 }
@@ -620,6 +642,8 @@ export function aiDeps(env: Env, p: AppAIProps, waitUntil: (p: Promise<unknown>)
       }
     },
     gateway: gatewayConfig(env),
+    ...(typeof env.AI_GATEWAY_ZDR_ID === "string" ? { zdr: (id: string, region: string) => aiLate.zdr!(env, id, region) } : {}),
+    region: () => companyRegion(env, p.companyId),
     waitUntil,
     unmetered: (model, companyId) => markUnmetered(env.DB, model, companyId)
   };

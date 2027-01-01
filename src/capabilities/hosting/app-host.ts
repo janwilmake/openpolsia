@@ -364,28 +364,38 @@ for (const C of Object.values(m)) {
  *  object that called it, in plain text) gets a 503 to try again in a
  *  moment instead: it is no error of the app's. */
 const MOVING_GUARD = "is moving to another company: its data is read-only";
+/** Those words aren't enough: an app can throw them too. The guard's own
+ *  error has the guard on top of its stack; an alarm's, refused by the
+ *  AppHost, says it in its message (REFUSED_ALARM: a stack is lost between
+ *  Workers). Both also through a call between objects. An app that writes
+ *  such a stack itself only changes what its own visitors see and what
+ *  counts as its error, in its own freeze: its lines stay in its log. */
+const REFUSED_ALARM = `This app ${MOVING_GUARD}. Try again in a moment.\n    at __guard (__openpolsia_main.js:0)`;
+const GUARDED = new RegExp(MOVING_GUARD + ".*\\n\\s+at __guard \\(\\S*__openpolsia_main\\.js:");
 function movingWait(res: Response, plain?: boolean): Response | null {
-  const exc = res.status === 500 ? res.headers.get(EXC_HEADER) : null;
-  if (!exc || !decodeHeaderText(exc).includes(MOVING_GUARD)) return null;
+  const exc = decodeHeaderText((res.status === 500 && res.headers.get(EXC_HEADER)) || "");
+  if (!GUARDED.test(exc)) return null;
   res.body?.cancel().catch(() => {});
   const out = moving(plain);
-  const logs = res.headers.get(LOG_HEADER);
-  if (logs) out.headers.set(LOG_HEADER, logs);
+  // (Its lines, use and size are kept as any answer's)
+  for (const k of [LOG_HEADER, USAGE_HEADER, DB_BYTES_HEADER]) if (res.headers.has(k)) out.headers.set(k, res.headers.get(k)!);
   return out;
 }
 /** ... and the answer itself (also for a request the freeze's restart cut off) */
 function moving(plain?: boolean): Response {
   const text = "This app is moving: it can't save anything for a few seconds. Please try again in a moment.";
-  const out = plain ? new Response(text, { status: 503, headers: { "content-type": "text/plain;charset=utf-8" } }) : page(503, "One moment", text);
+  const out = plain ? plainText(text, 503) : page(503, "One moment", text);
   out.headers.set("Retry-After", "5");
   return out;
 }
 
+const plainText = (text: string, status: number) => new Response(text, { status, headers: { "content-type": "text/plain;charset=utf-8" } });
+const failed = () => plainText("This app ran into an error.", 500);
 /** An error inside the facet (it didn't load, ran out of CPU, ...) as the
  *  wrapper reports an app's exception: the caller counts it as the app's. */
 function crash(e: unknown): Response {
   const text = String((e as Error)?.stack || (e as Error)?.message || e).slice(0, 4000);
-  const res = new Response("This app ran into an error.", { status: 500, headers: { "content-type": "text/plain;charset=utf-8" } });
+  const res = failed();
   res.headers.set(EXC_HEADER, encodeURIComponent(text));
   return res;
 }
@@ -777,9 +787,10 @@ export class AppHost extends DurableObject<Env> {
       const starts = this.startedFrom !== before;
       if (facet instanceof Response) throw new Error(await facet.text());
       let out: any;
+      const mode = this.modeFor(s);
       const stopped: CapturedLog[] = [];
       try {
-        out = await inFacet(() => facet.__openpolsiaCall(method, args, s.name, this.modeFor(s), this.hostInfo()));
+        out = await inFacet(() => facet.__openpolsiaCall(method, args, s.name, mode, this.hostInfo()));
       } catch (e) {
         const stop = plainStop(e, s) as Error;
         out = { error: String(stop?.message || stop).slice(0, 3000) };
@@ -788,7 +799,7 @@ export class AppHost extends DurableObject<Env> {
       const ran = Date.now();
       this.count(s, usageOfAnswer(out?.usage));
       await this.spent(s, out);
-      this.queueLines(s, [...linesOf(out?.logs, `call ${method}`), ...stopped], out?.error ? `call ${method}: ${out.error}` : null);
+      this.queueLines(s, [...linesOf(out?.logs, `call ${method}`), ...stopped], out?.error && !(mode === "moving" && GUARDED.test(out.error)) ? `call ${method}: ${out.error}` : null);
       if (typeof out?.bytes === "number") this.noteSize(s, out.bytes);
       if (out?.error) throw new Error(String(out.error));
       return timed ? { value: out?.value, parts: [Date.now() - began, leased - began, ready - leased, ran - ready, starts ? 1 : 0] } : out?.value;
@@ -827,7 +838,7 @@ export class AppHost extends DurableObject<Env> {
     // last check found it as a write, over and over in an app whose visitors
     // each set one. What began before the freeze (spec.moving isn't set) still
     // sets its own: the move reads the alarm after it
-    if (s.moving && this.frozen()) throw new Error(`This app ${MOVING_GUARD}. Try again in a moment.`);
+    if (s.moving && this.frozen()) throw new Error(REFUSED_ALARM);
     if (op === "delete") {
       this.restOver();
       await this.host.storage.deleteAlarm();
@@ -998,7 +1009,7 @@ export class AppHost extends DurableObject<Env> {
     // within the limits)? A stale request of an old incarnation stops here
     // (registered: the caller, the company DO itself, did that)
     const r = registered ? {} : await this.control(spec.companyId).appObjectRegister(spec.app, spec.env, spec.cls, spec.name, spec.incarnation);
-    if ("error" in r) return new Response(JSON.stringify({ error: r.error }), { status: 403, headers: { "content-type": "application/json" } });
+    if ("error" in r) return Response.json({ error: r.error }, { status: 403 });
     // A new app under an old name (the old one was deleted): start empty;
     // if the old data can't be deleted, the new app doesn't get this object
     if (row) {
@@ -1006,7 +1017,7 @@ export class AppHost extends DurableObject<Env> {
         await this.wipe();
       } catch (e) {
         console.error("app host: old data not deleted", String(e).slice(0, 200));
-        return new Response(JSON.stringify({ error: "This object's old data couldn't be deleted; try again later." }), { status: 500, headers: { "content-type": "application/json" } });
+        return Response.json({ error: "This object's old data couldn't be deleted; try again later." }, { status: 500 });
       }
     }
     sql.exec(
@@ -1131,7 +1142,7 @@ export class AppHost extends DurableObject<Env> {
     }
     // Without a saved card: no WebSockets (hibernated ones keep the object
     // running between requests)
-    if (spec.tier !== "paid" && isWebSocketRequest(request)) return new Response(FREE_REFUSED.websockets, { status: 403, headers: { "content-type": "text/plain;charset=utf-8" } });
+    if (spec.tier !== "paid" && isWebSocketRequest(request)) return plainText(FREE_REFUSED.websockets, 403);
     // A move's freeze closed the sockets there were, and takes no new one: it
     // could wake the object, or outlive the freeze in the class for it
     if (isWebSocketRequest(request)) {
@@ -1146,10 +1157,7 @@ export class AppHost extends DurableObject<Env> {
       const op = request.headers.get(OP_HEADER);
       const reads = request.method === "GET" || request.method === "HEAD" || op === "query" || op === MOVE_COUNTS_OP || op === MOVE_EXPORT_OP;
       if (spec.tier !== "paid" && !(spec.cls === MAIN_CLASS && spec.name === MAIN_OBJECT) && !reads) {
-        return new Response(JSON.stringify({ error: "This object is read-only without a saved card (Durable Objects besides the app's main one need a saved card with a monthly top-up or auto-recharge)." }), {
-          status: 403,
-          headers: { "content-type": "application/json" }
-        });
+        return Response.json({ error: "This object is read-only without a saved card (Durable Objects besides the app's main one need a saved card with a monthly top-up or auto-recharge)." }, { status: 403 });
       }
       const facet = await this.start(spec, opts);
       if (facet instanceof Response) return facet;
@@ -1161,7 +1169,7 @@ export class AppHost extends DurableObject<Env> {
       headers.set(OBJECT_MODE_HEADER, mode);
       const inner = new Request(request, { headers });
       const aborts = this.aborts;
-      const call = async () => {
+      const ask = async () => {
         try {
           return (await inFacet(() => facet.fetch(inner))) as Response;
         } catch (e) {
@@ -1172,6 +1180,12 @@ export class AppHost extends DurableObject<Env> {
           if (opts.script && this.scriptRun?.id === spec.loaderId) this.scriptRun = null;
         }
       };
+      // Before runCaptured: it takes the error off the answer and throws it.
+      // (A move's own operation keeps its explanation)
+      const call = async () => {
+        const res = await ask();
+        return (mode === "moving" && !opts.quiet && movingWait(res, spec.capture)) || res;
+      };
       let res: Response;
       if (spec.capture) {
         // A request through env.OBJECTS: its lines are kept here
@@ -1181,7 +1195,7 @@ export class AppHost extends DurableObject<Env> {
           res = await runCaptured(call, request, lines);
         } catch (e) {
           error = String((e as Error)?.stack || (e as Error)?.message || e);
-          res = new Response("This app ran into an error.", { status: 500, headers: { "content-type": "text/plain;charset=utf-8" } });
+          res = failed();
         }
         this.queueLines(spec, lines.map((l) => ({ ...l, text: `${spec.cls} ${spec.name}: ${l.text}` })), error);
       } else res = await call();
@@ -1189,7 +1203,7 @@ export class AppHost extends DurableObject<Env> {
       const bytes = Number(res.headers.get(DB_BYTES_HEADER));
       if (res.headers.has(DB_BYTES_HEADER) && Number.isFinite(bytes)) this.noteSize(spec, bytes);
       this.count(spec, usageOfAnswer(res.headers.get(USAGE_HEADER)));
-      return (mode === "moving" && movingWait(res, spec.capture)) || res;
+      return res;
     } finally {
       this.inFlight--;
     }

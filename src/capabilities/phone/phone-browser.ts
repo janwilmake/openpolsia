@@ -25,11 +25,12 @@ import { outsideEuRefusalStrict } from "../../platform/outside-eu";
 import { requireDpaStrict } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
 import { validAppName } from "../hosting/company-host";
-import { phoneAccount, subCreds, type PhoneAccountRow, type PhoneEnv } from "./phone";
+import { phoneAccount, subCreds, type PhoneAccountRow, type PhoneEnv, type PhoneNumberRow } from "./phone";
 import { browserKey, type BrowserKey } from "./phone-browser-key";
 import { loadPhoneKey, phoneHookBase, phoneOrigin } from "./phone-keys";
 import { hmac } from "../../platform/hmac";
-import { TWILIO_HOSTS, same, twilioList } from "./twilio";
+import { irelandCreds } from "./phone-region";
+import { TWILIO_HOSTS, same, twilioList, type TwilioCreds } from "./twilio";
 
 /** In a hook's address where an app's name is (phone-hook.ts) */
 export const BROWSER_HOOK_APP = "_browser";
@@ -62,12 +63,12 @@ const b64url = (b: Uint8Array | string) => btoa(typeof b === "string" ? b : Stri
 
 /** Twilio's access token: a JWT signed with the key's secret
  *  (twilio.com/docs/iam/access-tokens; as twilio-node's AccessToken). */
-export async function signToken(key: BrowserKey, accountSid: string, identity: string, incoming: boolean, now = Date.now()): Promise<{ token: string; expires: number }> {
+export async function signToken(key: BrowserKey, accountSid: string, identity: string, incoming: boolean, now = Date.now(), region?: TwilioCreds["region"]): Promise<{ token: string; expires: number }> {
   const iat = Math.floor(now / 1000);
   const exp = iat + BROWSER.tokenSeconds;
   const voice = { ...(incoming ? { incoming: { allow: true } } : {}), outgoing: { application_sid: key.appSid } };
   const body = [
-    { typ: "JWT", alg: "HS256", cty: "twilio-fpa;v=1" },
+    { typ: "JWT", alg: "HS256", cty: "twilio-fpa;v=1", ...(region ? { twr: region } : {}) },
     { jti: `${key.keySid}-${crypto.randomUUID()}`, iss: key.keySid, sub: accountSid, iat, exp, grants: { identity, voice } }
   ].map((p) => b64url(JSON.stringify(p))).join(".");
   return { token: `${body}.${b64url(await hmac(key.secret, body))}`, expires: exp * 1000 };
@@ -78,7 +79,9 @@ const PAUSED: Record<string, string> = {
   cap: "Phone is paused until tomorrow (UTC): today's spend cap is reached.",
   month: "Phone is paused: the company's monthly wallet cap is reached.",
   wallet: "Phone is paused: the wallet is empty.",
-  plan: "Phone is paused: there is no saved card."
+  plan: "Phone is paused: there is no saved card.",
+  block: "Phone is off: the company's owner blocks phone services outside the EU.",
+  eu: "Phone is paused by an earlier setting. Your AI can turn it on again (setupPhone on)."
 };
 
 /** AppGateway's answer to POST PHONE_URL + "/_browser". caller: the app that
@@ -100,15 +103,17 @@ export async function browserToken(request: Request, env: Env, caller: { company
     if (row?.status !== "active") return json(409, { error: (row?.status === "suspended" && PAUSED[row.suspend_reason || ""]) || "Phone isn't on for this company." });
     const mine = await loadPhoneKey(env, companyId);
     if (!mine || !same(request.headers.get("authorization") || "", "Basic " + btoa(`${mine.keySid}:${mine.keySecret}`))) return json(403, { error: "This version of the app doesn't have the company's phone key: the owner or an admin deploys it." });
-    if (!(await env.DB.prepare(`SELECT 1 AS x FROM phone_number WHERE company_id = ? AND number = ? AND app = ? AND released_at IS NULL`).bind(companyId, number, app).first())) return json(403, { error: "The number in config.js isn't a number of this company that this app answers (setupPhone assign)." });
-    const creds = await subCreds(env as PhoneEnv, row);
+    const line = await env.DB.prepare(`SELECT * FROM phone_number WHERE company_id = ? AND number = ? AND app = ? AND released_at IS NULL`).bind(companyId, number, app).first<PhoneNumberRow>();
+    if (!line) return json(403, { error: "The number in config.js isn't a number of this company that this app answers (setupPhone assign)." });
+    // Where the number's calls are: a page rings only for calls of its own region
+    const creds = line.voice_region ? await irelandCreds(env, row.account_sid) : await subCreds(env as PhoneEnv, row);
     if (!creds) return json(503, { error: "Phone's credentials couldn't be read." });
     const key = await browserKey(env, creds, `${await phoneOrigin(env, companyId)}/api/phone/${encodeURIComponent(companyId)}/${BROWSER_HOOK_APP}/live/voice`);
     const identity = identityOf(app, appEnv, person);
     // Counted once there is a key: tries while Twilio is away have their own limit (browserKey)
     if (!(await reserveDailyLimit(env.DB, `phone_browser_person:${companyId}:${identity}:${hour(Date.now())}`, BROWSER.personTokensPerHour))) return json(429, { error: "You opened this page too often this hour. Try again later." });
     if (!(await reserveDailyLimit(env.DB, `phone_browser_token:${companyId}:${hour(Date.now())}`, BROWSER.tokensPerHour))) return json(429, { error: "Too many phone pages opened this hour. Try again later." });
-    return json(200, { identity, ...(await signToken(key, creds.user, identity, b?.incoming === true)) });
+    return json(200, { identity, ...(await signToken(key, creds.user, identity, b?.incoming === true, Date.now(), creds.region)) });
   } catch (e) {
     console.error("phone: no browser token", companyId, String((e as Error)?.message || e).slice(0, 200));
     return json(503, { error: "Calling in the browser isn't available just now. Try again in a minute." });
@@ -129,9 +134,9 @@ export async function browserCall(env: Env, row: PhoneAccountRow, form: URLSearc
   // place for some seconds (never given back, it ends by itself).
   // Twilio not reached: the other limits hold
   if (!(await lockFor(env.DB, `phone_browser:${row.company_id}:${form.get("From")}`, BROWSER.startMs))) return { say: "You started another call just now. Wait a few seconds and try again." };
-  const creds = await subCreds(env as PhoneEnv, row);
-  const busy = async (Status: string) => (await twilioList(creds!, `${TWILIO_HOSTS.api}/Accounts/${row.account_sid}/Calls.json`, "calls", { From: form.get("From"), Status, PageSize: 20 }, 20)).some((c) => c?.sid && c.sid !== form.get("CallSid"));
-  if (creds && (await Promise.all([busy("in-progress"), busy("ringing")]).catch(() => [false])).some(Boolean)) return { say: "You already have a call in another window. End that one first." };
+  const places = [await subCreds(env as PhoneEnv, row), await irelandCreds(env, row.account_sid).catch(() => null)].filter((c): c is TwilioCreds => !!c);
+  const busy = async (creds: TwilioCreds, Status: string) => (await twilioList(creds, `${TWILIO_HOSTS.api}/Accounts/${row.account_sid}/Calls.json`, "calls", { From: form.get("From"), Status, PageSize: 20 }, 20)).some((c) => c?.sid && c.sid !== form.get("CallSid"));
+  if ((await Promise.all(places.flatMap((c) => [busy(c, "in-progress"), busy(c, "ringing")])).catch(() => [false])).some(Boolean)) return { say: "You already have a call in another window. End that one first." };
   if (!(await reserveDailyLimit(env.DB, `phone_browser_call:${row.company_id}:${hour(Date.now())}`, BROWSER.callsPerHour))) return { say: `That is more than ${BROWSER.callsPerHour} calls this hour. Please try again later.` };
   return who;
 }

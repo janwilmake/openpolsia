@@ -15,6 +15,9 @@
 // text reaches. Twilio is faked; any other request fails.
 // Node's SQLite stands in for D1, with every migration applied.
 // Run: node scripts/check.mjs whatsapp
+import { AppGateway } from "../src/capabilities/hosting/apps";
+import { twimlSendsWhatsApp } from "../src/capabilities/phone/whatsapp-gate";
+import { PROCESSORS, forgetSwitch } from "../src/platform/subprocessors";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -560,6 +563,97 @@ await test("inbound: signature checked with the subaccount's token, into the soc
   const photo = inboxRows()[1];
   assert.equal(photo.body, "[a photo]");
   assert.equal(JSON.stringify(photo).includes("api.twilio.com"), false, "no media URL (it needs the account's credentials)");
+});
+
+await test("a company that holds customer data: WhatsApp stays closed without Meta's DPA, also if Twilio had one: nothing in the inbox, no answer out; off again: back", async () => {
+  const { db, env } = await online();
+  await inbound(env);
+  db.exec(`DELETE FROM whatsapp_window`);
+  try {
+    db.prepare(`UPDATE company SET customer_data_at = ? WHERE id = 'c1'`).run(new Date().toISOString());
+    forgetSwitch();
+    const before = inboxRows().length;
+    const r = await inbound(env);
+    assert.equal(r.status, 200, "Twilio doesn't send it again");
+    assert.equal(inboxRows().length, before);
+    assert.equal(q(db, `SELECT COUNT(*) AS n FROM whatsapp_window`)[0].n, 0, "nothing kept of who wrote");
+    const refused = async () => String(((await sendWhatsApp(env, "c1", { to: CONTACT, text: "Hi" })) as any).error);
+    assert.match(await refused(), /Twilio has none\./);
+    PROCESSORS.twilio.dpa = true;
+    assert.match(await refused().finally(() => (PROCESSORS.twilio.dpa = false)), /WhatsApp\) has none\./);
+    db.prepare(`UPDATE company SET customer_data_at = NULL WHERE id = 'c1'`).run();
+    forgetSwitch();
+    await inbound(env);
+    assert.equal(inboxRows().length, before + 1);
+  } finally {
+    forgetSwitch();
+  }
+});
+
+await test("... nor through an app's own requests to Twilio: a send, a TwiML answer, the lists it reads; texts and calls go on; another account's key is not ours", async () => {
+  const { db, env } = await online();
+  const KEY = "SK" + "c".repeat(32);
+  const got: string[] = [];
+  const wa = { sid: "SM1", from: `whatsapp:${CONTACT}`, to: `whatsapp:${NUMBER}`, body: "secret" };
+  const sms = { sid: "SM2", from: CONTACT, to: NUMBER, body: "is this whatsapp: too?" };
+  const before = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const req = new Request(input, init);
+    const u = new URL(req.url);
+    if (!u.hostname.endsWith("twilio.com")) return before(input, init);
+    got.push(`${req.method} ${u.pathname} ${req.method === "POST" ? await req.text() : ""}`.trim());
+    if (/\/Messages\/SM1\.json$/.test(u.pathname)) return Response.json(wa);
+    if (/\/Messages\/SM2\.json$/.test(u.pathname)) return Response.json(sms);
+    if (/\/Media/.test(u.pathname)) return Response.json({ media_list: [] });
+    if (u.hostname === "monitor.twilio.com") return Response.json({ alerts: [{ sid: "NO1", request_variables: "To=whatsapp%3A%2B1" }, { sid: "NO2", request_variables: "To=%2B1" }] });
+    if (/\/Calls\.json$/.test(u.pathname) && req.method === "GET") return Response.json({ calls: [{ sid: "CA1", from: `whatsapp:${CONTACT}`, to: NUMBER }, { sid: "CA2", from: CONTACT, to: NUMBER }] });
+    if (/\/Messages\.json$/.test(u.pathname) && req.method === "GET") return Response.json({ messages: [wa, sms], next_page_uri: "/next" });
+    return Response.json({ sid: "SM9", status: "queued" }, { status: 201 });
+  }) as typeof fetch;
+  const gate = Object.assign(Object.create(AppGateway.prototype), { env, ctx: { props: { companyId: "c1", app: "phone", tier: "paid", env: "production" }, waitUntil() {} } }) as AppGateway;
+  const base = `https://api.twilio.com/2010-04-01/Accounts/${SUB}`;
+  const ask = (url: string, form?: Record<string, string> | FormData, key = KEY) =>
+    gate.fetch(new Request(url, { method: form ? "POST" : "GET", headers: { authorization: "Basic " + btoa(key + ":x") }, body: form ? (form instanceof FormData ? form : new URLSearchParams(form)) : undefined }));
+  const refused = async (what: string, url: string, form?: Record<string, string> | FormData) => {
+    const n = got.length;
+    const r = await ask(url, form);
+    assert.equal(r.status, 403, what);
+    assert.match(await r.text(), /WhatsApp\) has none\./, what);
+    return got.length - n;
+  };
+  const on = (at: string | null) => (db.prepare(`UPDATE company SET customer_data_at = ? WHERE id = 'c1'`).run(at), forgetSwitch());
+  try {
+    // Off: as Twilio answers
+    assert.equal((await ask(`${base}/Messages.json`, { From: `whatsapp:${NUMBER}`, To: `whatsapp:${CONTACT}`, Body: "Hi" })).status, 201);
+    assert.equal(((await (await ask(`${base}/Messages.json`)).json()) as any).messages.length, 2);
+    on(new Date().toISOString());
+    assert.equal(await refused("a send", `${base}/Messages.json`, { From: `whatsapp:${NUMBER}`, To: `whatsapp:${CONTACT}`, Body: "Hi" }), 0);
+    const multi = new FormData();
+    multi.set("MessagingServiceSid", "MG1");
+    multi.set("To", `WhatsApp:${CONTACT}`);
+    assert.equal(await refused("a multipart send", `${base}/Messages.json`, multi), 0);
+    assert.equal(await refused("a call whose TwiML sends one", `${base}/Calls.json`, { To: CONTACT, From: NUMBER, Twiml: `<Response><Message to="whatsapp:${CONTACT}">Hi</Message></Response>` }), 0);
+    assert.equal(await refused("a list of them", `${base}/Messages.json?To=whatsapp:${encodeURIComponent(NUMBER)}`), 0);
+    assert.equal(await refused("a list as CSV", `${base}/Messages.csv`), 0);
+    assert.equal(await refused("one of them", `${base}/Messages/SM1.json`), 1);
+    assert.equal(await refused("its files: only the message was asked", `${base}/Messages/SM1/Media.json`), 1);
+    const list = (await (await ask(`${base}/Messages.json`)).json()) as any;
+    assert.deepEqual([list.messages.map((m: any) => m.sid), list.next_page_uri], [["SM2"], "/next"]);
+    assert.deepEqual(((await (await ask("https://monitor.twilio.com/v1/Alerts")).json()) as any).alerts.map((a: any) => a.sid), ["NO2"]);
+    assert.deepEqual(((await (await ask(`${base}/Calls.json`)).json()) as any).calls.map((c: any) => c.sid), ["CA2"]);
+    // Texts and calls go on, also with the word in the text
+    assert.equal((await ask(`${base}/Messages.json`, { From: NUMBER, To: CONTACT, Body: "Our whatsapp: +1" })).status, 201);
+    assert.match(got.at(-1)!, /Body=Our/, "with its body");
+    assert.equal((await ask(`${base}/Messages/SM2.json`)).status, 200);
+    assert.equal((await ask(`${base}/Messages/SM2/Media.json`)).status, 200);
+    assert.equal((await ask(`${base}/Calls.json`, { To: CONTACT, From: NUMBER, Twiml: "<Response><Say>Our whatsapp: is closed</Say></Response>" })).status, 201);
+    // The founder's own Twilio account: theirs
+    assert.equal((await ask(`https://api.twilio.com/2010-04-01/Accounts/AC${"9".repeat(32)}/Messages.json`, { From: `whatsapp:${NUMBER}`, To: `whatsapp:${CONTACT}`, Body: "Hi" }, "SK" + "9".repeat(32))).status, 201);
+    assert.ok([`<Message to='whatsapp:+1'>x</Message>`, `<Message action="/a>b" to="what&#115;app&#x3a;+1">x</Message>`, `<Dial><WhatsApp>+1</WhatsApp></Dial>`].every((x) => twimlSendsWhatsApp(`<Response>${x}</Response>`)) && !twimlSendsWhatsApp("<Response><Message>on whatsapp: +1</Message></Response>"));
+  } finally {
+    globalThis.fetch = before;
+    on(null);
+  }
 });
 
 await test("status callbacks: a failed message's code kept on the sender", async () => {

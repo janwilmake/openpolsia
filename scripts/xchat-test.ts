@@ -171,13 +171,14 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   if (path === `/2/users/${ME}/mentions`) return Response.json(mentions);
   let m = /^\/2\/users\/(\d+)\/public_keys$/.exec(path);
   if (m) return records[m[1]] ? Response.json({ data: records[m[1]] }) : Response.json({}, { status: 404 });
+  if (path === "/2/users") return Response.json({ data: s.url.searchParams.get("ids")!.split(",").map((id) => ({ id, username: `user${id}`, name: `Person ${id}` })) });
   if (path === "/2/chat/conversations") {
     const from = Date.parse(s.url.searchParams.get("start_time") || "");
     const data = [...convos].filter(([, c]) => c.events.length && xTimeOf(c.events.at(-1)!.id) >= from).map(([id, c]) => ({ id, type: "direct", newest_event_id: c.events.at(-1)!.id }));
     data.sort((a, b) => (BigInt(a.newest_event_id) > BigInt(b.newest_event_id) ? -1 : 1));
     const size = Math.min(Number(s.url.searchParams.get("max_results")), listSize);
     const at = Number(s.url.searchParams.get("pagination_token") || 0);
-    return Response.json({ data: data.slice(at, at + size), includes: { users: [...convos.values()].map((c) => ({ id: c.with.id, username: `user${c.with.id}`, name: `Person ${c.with.id}` })) }, meta: { has_message_requests: requests, ...(at + size < data.length ? { has_more: true, next_token: String(at + size) } : {}) } });
+    return Response.json({ data: data.slice(at, at + size), meta: { has_message_requests: requests, ...(at + size < data.length ? { has_more: true, next_token: String(at + size) } : {}) } });
   }
   m = /^\/2\/chat\/conversations\/(\d+-\d+)\/(events|keys|messages)$/.exec(path);
   const c = m && convos.get(m[1]);
@@ -366,7 +367,7 @@ await test("a chat from before the connection: one line that it can't be opened;
   const id = writes(ann, "secret two");
   const r = await poll();
   assert.deepEqual(r.messages.map((m) => [m.externalId, m.body]), [[`dm:${id}`, X_DM_CLOSED]]);
-  assert.deepEqual(r.messages[0].meta, { closed: true });
+  assert.equal(r.messages[0].meta.closed, true);
   await X.reply(env, account(), stored(r.messages[0]), "Sorry for the wait!");
   assert.deepEqual(posted.map((p) => p.path.split("/").at(-1)), ["keys", "messages"]);
   assert.deepEqual(posted[0].body.conversation_participant_keys.map((k: any) => k.user_id).sort(), [ME, ann.id].sort());
@@ -495,7 +496,7 @@ await test("a chat X doesn't give for two weeks: one line in it that says so, th
   start(ann), writes(ann, "never given");
   odd = (s) => (s.url.pathname === eventsOf(ann) ? new Response("{}", { status: 500 }) : undefined);
   const r = await polls(24 * 14 + 3, null);
-  assert.deepEqual(r.got.map((m) => [m.body, m.authorId, m.meta]), [[X_DM_LOST, ann.id, { closed: true }]]);
+  assert.deepEqual(r.got.map((m) => [m.body, m.authorId, m.meta.closed]), [[X_DM_LOST, ann.id, true]]);
   assert.equal(waiting().length, 0);
   assert.equal(note(), null);
   odd = null;
@@ -868,8 +869,8 @@ await test("from the date X is charged: each DM event read is paid once, from cr
     main.prepare("INSERT INTO wallet_ledger (user_id, kind, amount_micros, ref, created_at) VALUES ('u1', 'topup', 1000000, 'seed', '')").run();
     const r = await poll(none.cursor);
     assert.deepEqual(r.messages.map((m) => m.body), ["Still open?"]);
-    assert.equal(spent(), 11_000);
-    assert.equal(taken("x_inbox:c1"), 11_000);
+    assert.equal(spent(), 22_000, "the event, and who wrote it");
+    assert.equal(taken("x_inbox:c1"), 22_000);
     assert.equal(note(), null);
   } finally {
     X_CHARGED.from = free;

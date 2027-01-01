@@ -106,6 +106,7 @@
 // Written naming OpenPolsia (brandText renames it on firmkit.ai; "Polsia"
 // alone stays). Never write "Open Polsia" with a space for us here.
 
+import { REPO_URL } from "../brand";
 import { SITE, appLd, faqBlock, faqLd, page, type Faq } from "./site-kit";
 
 /** The day their side was read, as the page says it */
@@ -134,7 +135,7 @@ const OURS = {
   phone: "A business number forwarded to your mobile, voicemail by email (Twilio's price + 10%)",
   ads: "Opening soon: Google, Meta, Microsoft, Snapchat from our ad accounts; spend + 10%; you approve each campaign",
   social: "From your own accounts (LinkedIn, X, Bluesky, Mastodon and more); each post waits for your OK",
-  code: 'The platform is open source, <a href="https://github.com/janwilmake/openpolsia">AGPL-3.0</a>; your apps live in Git repos you can clone'
+  code: `The platform is open source, <a href="${REPO_URL}">AGPL-3.0</a>; your apps live in Git repos you can clone`
 };
 
 export interface Alternative {

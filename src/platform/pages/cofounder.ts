@@ -4,10 +4,10 @@
 // out, the company brain (/for/teams). How partners work today:
 // /for/ai-agencies. Few words; the lists carry it. Contact is a call (/call,
 // the booking app, worker.ts) or a DM on X; no email address on the page.
+import { REPO_URL } from "../brand";
 import { MARK, appLd, hero, icon, page, section } from "./site-kit";
 
 const X_URL = "https://x.com/janwilmake";
-const REPO_URL = "https://github.com/janwilmake/openpolsia";
 const POST_PATH = "/blog/we-built-cloudflare-on-top-of-cloudflare";
 
 const SPLIT: string[] = [

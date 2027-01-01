@@ -11,7 +11,7 @@
 // (DB_READ_ONLY, db-read-only.ts) both say so ("readOnly": true), with 200:
 // scripts/d1-move-eu.sh checks it before it copies anything.
 import { INCIDENTS, type Incident } from "./incidents";
-import { brandText, type Brand } from "./brand";
+import { REPO_URL, brandText, type Brand } from "./brand";
 import { escapeHtml, type Env } from "./types";
 import { D1_READ_ONLY_MESSAGE, isReadOnlyDb } from "./db-read-only";
 
@@ -139,7 +139,7 @@ export function statusPageHTML(r: StatusResult, brand: Brand): string {
       <a href="/security">Security</a>
       <a href="/privacy">Privacy</a>
       <a href="/terms">Terms</a>
-      <a href="https://github.com/janwilmake/openpolsia">Source</a>
+      <a href="${REPO_URL}">Source</a>
     </div>
   </div>
 </body>

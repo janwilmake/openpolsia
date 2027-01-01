@@ -7,18 +7,19 @@
 /** X's pay-per-use prices in USD, before the mark-up.
  *  Source: https://docs.x.com/x-api/getting-started/pricing, read 26 Dec 2026.
  *  Reads, per resource returned: "Posts: Read $0.005", "DM Event: Read
- *  $0.010"; for the people GET /2/tweets/:id/liking_users and /retweeted_by
- *  return, the page lists both "User: Read $0.010" and "Like: Read $0.001"
+ *  $0.010", "User: Read $0.010" (who wrote a mention, a DM or the post a card
+ *  answers or quotes: GET /2/users; read again 30 Dec 2026). For the people
+ *  GET /2/tweets/:id/liking_users and /retweeted_by return, the page lists both "User: Read $0.010" and "Like: Read $0.001"
  *  and doesn't say which applies. Never more than cost + 10%: a profile from
  *  either list is charged at the LOWER BOUND, $0.001, until X's Developer
  *  Console shows what the first real calls cost (then this is set to that;
  *  Jan's money review of 24 Dec 2026). Not X's Owned Reads: those are only
  *  for the developer app owner's own data. Objects X adds through
- *  "expansions" are billed like any read since 22 Nov 2026 and aren't in
- *  these prices: ask for none that isn't needed (scripts/x-costs-test.ts
- *  names the ones there are; docs/social-apps/x.md). X counts a resource once per UTC
+ *  "expansions" are billed like any read since 22 Nov 2026, whether we need
+ *  them or not: we ask for none (scripts/x-costs-test.ts;
+ *  docs/social-apps/x.md). X counts a resource once per UTC
  *  day ("deduplicated within a 24-hour UTC day window"). */
-export const X_READ_PRICES = { postUsd: 0.005, profileUsd: 0.001, dmUsd: 0.01 } as const;
+export const X_READ_PRICES = { postUsd: 0.005, profileUsd: 0.001, dmUsd: 0.01, nameUsd: 0.01 } as const;
 /** ... writes, per request: "Post: Create $0.015", "(with URL) $0.200" (a
  *  quote is the other post's link), "(summoned) $0.010" (a reply to someone
  *  who mentioned or quoted the account, also with a link: X's changelog of
@@ -32,6 +33,8 @@ const micros = (usd: number) => Math.round((usd * 1_000_000 * (10_000 + X_READS_
 export const X_POST_READ_MICROS = micros(X_READ_PRICES.postUsd);
 export const X_PROFILE_READ_MICROS = micros(X_READ_PRICES.profileUsd);
 export const X_DM_READ_MICROS = micros(X_READ_PRICES.dmUsd);
+/** The name of who wrote something (a profile looked up by its id) */
+export const X_NAME_READ_MICROS = micros(X_READ_PRICES.nameUsd);
 export const X_POST_MICROS = micros(X_WRITE_PRICES.postUsd);
 export const X_LINK_POST_MICROS = micros(X_WRITE_PRICES.linkPostUsd);
 export const X_ANSWER_MICROS = micros(X_WRITE_PRICES.answerUsd);

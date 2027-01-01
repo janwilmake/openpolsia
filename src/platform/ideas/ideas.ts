@@ -48,11 +48,11 @@ import { newsOf, type News } from "./news";
 import { contextShown, readContexts } from "../company-context";
 import { attestAnswer, attestationMissing } from "../customer-data";
 import { MANAGED_REFUSAL, closedFor } from "../ai-access";
-import { requireDpa } from "../subprocessors";
+import { requireResend } from "../dpa-waits";
 import { messagesOut } from "../founder-step";
 
 /** Why a company is left out of the ideas (companiesSplit) */
-const LEFT_OUT = "These hold customer data: they stay out of the ideas and their email (no DPA with the email provider yet), whatever this connection may do there.";
+const LEFT_OUT = "These only use providers with a data processing agreement (DPA): they stay out of the ideas until the founder confirms this AI account for them (a tool call on that company gives the link) and, where the company's page asks it under Stricter privacy, its owner allows email.";
 import type { LogEntry } from "../company-log";
 
 const DAY = 86400_000;
@@ -241,7 +241,7 @@ async function companiesSplit(db: D1Database, userId: string, grantId: string): 
   const named: string[] = [];
   for (const c of all) {
     const missing = await attestationMissing(db, grantId, c.id);
-    const closed = !!missing || !!(await requireDpa(db, c.id, "resend"));
+    const closed = !!missing || !!(await requireResend(db, c.id));
     (closed ? out : kept).push(c);
     if (closed && !(missing && !("since" in missing))) named.push(c.name);
   }

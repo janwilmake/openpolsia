@@ -5,7 +5,7 @@
   "description": "Start and run a company from your AI: website, apps, own domain, email, Stripe payments, analytics.",
   "version": "1.0.0",
   "websiteUrl": "https://firmkit.cc",
-  "repository": { "url": "https://github.com/janwilmake/openpolsia", "source": "github" },
+  "repository": { "url": "https://github.com/firmkit-ai/firmkit", "source": "github" },
   "icons": [
     { "src": "https://firmkit.cc/favicon.svg", "mimeType": "image/svg+xml", "sizes": ["any"] },
     { "src": "https://firmkit.cc/logo-512.png", "mimeType": "image/png", "sizes": ["512x512"] },

@@ -27,6 +27,7 @@ import { BUILT_TOOLS, CARRY_MINUTES, CARRY_PER_IP_HOUR, deviceOf, inAppOf, start
 import { classifyAgent } from "../src/capabilities/analytics/analytics";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { CLIENTS } from "../src/platform/pages/clients";
+import { CHATGPT_LISTING } from "../src/platform/pages/site-kit";
 import { aiPageHTML, connectPageHTML, donePageHTML, signInStepHTML } from "../src/platform/pages/start-pages";
 import { SIGNUP_WORDS, TIP_CSS, brandSection, moneyByWeek, moneySection, onboardingSection, pieHTML, signupFunnelSection, sourceSlices, whoComesSection } from "../src/platform/pages/admin-metrics";
 import { SIGNUP_STEPS, signupFunnel } from "../src/platform/signup-funnel";
@@ -369,7 +370,7 @@ await test("landing: one promise, the AIs, the website field (then the interview
   assert.equal(photo.status, 200);
   assert.equal(photo.headers.get("content-type"), "image/webp");
   assert.ok((await photo.arrayBuffer()).byteLength < 20_000);
-  assert.doesNotMatch(withoutSeoTags(fk).replaceAll("github.com/janwilmake/openpolsia", ""), /open ?polsia/i);
+  assert.doesNotMatch(withoutSeoTags(fk), /open ?polsia/i);
   // Its canonical on openpolsia.com, like every host's (site-seo.ts)
   assert.ok(fk.includes('<link rel="canonical" href="https://openpolsia.com/" />') && fk.includes('<meta property="og:url" content="https://openpolsia.com/" />'));
 });
@@ -1045,7 +1046,8 @@ await test("install steps: each AI's own link or command with this flow's addres
   assert.equal(claude.path, "/start/connect/claude");
   assert.ok(claude.html.includes("https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Open%20Polsia&amp;connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dstart"));
   const gpt = await pick("chatgpt");
-  assert.ok(gpt.html.includes('href="https://chatgpt.com/plugins"') && gpt.html.includes("Business, Enterprise or Edu") && gpt.html.includes("https://openpolsia.com/mcp?ref=start"));
+  assert.ok(gpt.html.includes(`href="${CHATGPT_LISTING.url}" target="_blank" rel="noopener" data-install>Open Firmkit in ChatGPT</a>`) && gpt.html.includes("Press <strong>Connect</strong>") && gpt.html.includes("In ChatGPT, OpenPolsia is called <strong>Firmkit</strong>"), "our listing, by its name there");
+  assert.doesNotMatch(gpt.html, /custom MCP server|Business, Enterprise|\/mcp\?ref/, "no manual setup, no plans");
   const cc = await pick("claude-code");
   assert.ok(cc.html.includes("claude mcp add --transport http --scope user OpenPolsia &quot;https://openpolsia.com/mcp?ref=start&quot;\nclaude mcp login OpenPolsia"));
   const cursor = await pick("cursor");
@@ -1068,8 +1070,9 @@ await test("install steps: each AI's own link or command with this flow's addres
   for (const ai of rest) {
     const p = await pick(ai);
     assert.equal(p.path, `/start/connect/${ai}`);
-    // (Gemini CLI installs an extension, which holds the address itself)
-    if (ai !== "gemini") assert.match(p.html, /ref(=|%3D)start/, ai);
+    // (Gemini CLI installs an extension, which holds the address itself; ChatGPT and its dots have our listing)
+    if (["chatgpt", "dots"].includes(ai)) assert.ok(p.html.includes(CHATGPT_LISTING.url), ai);
+    else if (ai !== "gemini") assert.match(p.html, /ref(=|%3D)start/, ai);
     const other = p.html.match(/.{60}ref(=|%3D)(?!start)[a-z].{20}/)?.[0];
     assert.equal(other, undefined, ai);
   }
@@ -1210,7 +1213,8 @@ await test("stopped halfway: /start goes on at the step, on another device too; 
   grant("sam@example.com", "ChatGPT");
   assert.equal((await other.go("/start")).path, "/start/done", "done here: the first message");
   assert.equal((await other.go("/start/connect/chatgpt")).path, "/start/done");
-  assert.ok((await other.go("/start/done")).html.includes("Use OpenPolsia to start my company."));
+  const said = (await other.go("/start/done")).html;
+  assert.ok(said.includes("Use Firmkit to start my company.") && said.includes("pick Firmkit"), "ChatGPT: the listing's name");
 });
 
 await test("connected with something built already: /start/done and /dashboard turn daily ideas on, until they are on or stopped", async () => {
@@ -1277,7 +1281,7 @@ await test("landing: an address per language with canonical and hreflang; the ro
   const html = await nl.text();
   assert.ok(html.includes(`>${LANGS.nl.landing.start}<svg`) && html.includes('canonical" href="https://openpolsia.com/nl"'));
   for (const l of LANG_CODES) assert.ok(html.includes(`hreflang="${langTag(l)}" href="${ORIGIN}${landingPath(l)}" />`), `firmkit.ai > ${l}`);
-  assert.doesNotMatch(withoutSeoTags(html).replaceAll("github.com/janwilmake/openpolsia", ""), /open ?polsia/i);
+  assert.doesNotMatch(withoutSeoTags(html), /open ?polsia/i);
   const bot = await new Browser("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", ORIGIN, "nl").get("/");
   assert.equal(bot.status, 200);
   assert.ok((await bot.text()).includes('<html lang="en">'));
@@ -1652,7 +1656,7 @@ await test("the sign-up funnel: page seen per brand, website sign-ups only, the 
       ('eve', 'interview_ai', 'claude', NULL, '${later}', '${later}', 1), ('own', 'interview_ai', 'claude', NULL, '${later}', '${later}', 1),
       ('ann', 'start_fetched', 'claude', NULL, '${later}', '${later}', 1), ('bob', 'start_fetched', 'other', NULL, '${later}', '${later}', 2), ('dan', 'start_fetched', 'claude', NULL, '2026-12-19T01:00:00.000Z', '2026-12-19T01:00:00.000Z', 1),
       ('eve', 'start_fetched', 'claude', NULL, '${later}', '${later}', 1), ('own', 'start_fetched', 'claude', NULL, '${later}', '${later}', 1),
-      ('ann', 'ai_missing', 'chatgpt', NULL, '${later}', '${later}', 3), ('cat', 'ai_missing', 'other', NULL, '${old}', '${old}', 1), ('own', 'ai_missing', 'chatgpt', NULL, '${later}', '${later}', 1);
+      ('gil', 'interview_connect', 'chatgpt', NULL, '${later}', '${later}', 1), ('ann', 'ai_missing', 'chatgpt', NULL, '${later}', '${later}', 3), ('cat', 'ai_missing', 'other', NULL, '${old}', '${old}', 1), ('own', 'ai_missing', 'chatgpt', NULL, '${later}', '${later}', 1);
     INSERT INTO first_plan VALUES ('bob', 's', 'p', '${later}', '${later}', 'paste'), ('dan', 's', 'p', '${later}', '${later}', NULL), ('eve', 's', 'p', '${later}', '${later}', 'paste');
     INSERT INTO mcp_grant VALUES ('g1', 'ann', '${later}', 'interview'), ('g2', 'cat', '${old}', NULL), ('g3', 'gil', '${later}', 'interview'), ('g4', 'eve', '${today}', NULL);
     INSERT INTO mcp_call VALUES ('${later}', 'g1', 'whoami', 1), ('${later}', 'g4', 'whoami', 1);`);
@@ -1669,7 +1673,7 @@ await test("the sign-up funnel: page seen per brand, website sign-ups only, the 
   assert.deepEqual([r.readBy, r.signUpBy], [{ claude: 1, grokBot: 0, other: 1 }, { start: 5, aiSignIn: 1 }], "AI read it per AI; the AI sign-in counted apart (not invited, not us)");
   const by = (s: string) => r.steps.find((x) => x.step === s)!.byBrand;
   assert.deepEqual([by("seen"), by("start"), by("signedUp"), by("connect")], [{ openpolsia: 4, firmkit: 10 }, { openpolsia: 2, firmkit: 5 }, { openpolsia: 2, firmkit: 3 }, { openpolsia: 1, firmkit: 2 }], "page seen per brand; a NULL brand is OpenPolsia");
-  assert.deepEqual(r.chatgpt, { tapped: 1, only: 0 }, "ChatGPT tapped: people, each once, not us; ann opened Claude too");
+  assert.deepEqual(r.chatgpt, { tapped: 2, only: 0 }, "ChatGPT tapped, before and since our listing: people, each once, not us; ann and gil opened another too");
   assert.deepEqual([r.interviewBy, r.connectSignedOut, r.addSeen], [{ claude: 2, grokBot: 2, other: 1 }, 3, 6]);
   assert.deepEqual(r.perDay.map((d) => d.day), ["2026-12-18", "2026-12-17", "2026-12-16", "2026-12-15", "2026-12-14", "2026-12-13", "2026-12-12"], "every day, newest first");
   assert.deepEqual([r.perDay[0].signedUp, r.perDay[0].seen, r.perDay[0].connect, r.perDay[0].connectSignedOut, r.perDay[3].signedUp, r.perDay[3].connect, r.perDay[3].firstCall], [4, 14, 2, 3, 1, 1, 1], "by the day of the account");
