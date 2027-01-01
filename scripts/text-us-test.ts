@@ -40,7 +40,8 @@ main.exec(`CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT); CREATE TABLE "
   CREATE TABLE phone_number (number TEXT, company_id TEXT, app TEXT, released_at TEXT, created_at TEXT);
   INSERT INTO phone_number VALUES ('+12025550100', 'ours', 'line', NULL, '1'), ('+18885550100', 'ours', 'line', NULL, '2');
   CREATE TABLE whatsapp_sender (company_id TEXT, number TEXT); INSERT INTO whatsapp_sender VALUES ('ours', '+12025550100');`);
-main.exec(readFileSync(join(ROOT, "migrations/0225_text_us.sql"), "utf8"));
+main.exec(`CREATE TABLE account_deletion (user_id TEXT PRIMARY KEY)`);
+for (const m of ["0201_one_time", "0225_text_us"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 const DB = d1(main);
 const env = { DB, ADMIN_EMAILS: "one@x.example" } as any;
 const authOf = (id: string | null): any => ({ api: { getSession: async () => (id ? { user: { id, email: id === "u1" ? "one@x.example" : "two@x.example", name: null } } : null) } });
@@ -60,7 +61,7 @@ await test("off: only an admin sees the page; signed out: sign in first", async 
   assert.deepEqual([no.status, no.headers.get("location")], [302, "https://firmkit.ai/account"]);
   assert.equal((await visit("u1")).status, 200);
   assert.ok([302, 303].includes((await visit(null, { open: true })).status));
-  assert.equal(main.prepare("SELECT COUNT(*) AS n FROM text_us_code WHERE user_id = 'u2'").get()!.n, 0);
+  assert.equal(main.prepare("SELECT COUNT(*) AS n FROM one_time WHERE user_id = 'u2'").get()!.n, 0);
 });
 
 await test("the button: WhatsApp first abroad, a text to the toll-free number first in the US, the code in the message and only its hash kept", async () => {
@@ -68,9 +69,7 @@ await test("the button: WhatsApp first abroad, a text to the toll-free number fi
   const us = await (await visit("u1", { country: "US" })).text();
   assert.ok(nl.indexOf("https://wa.me/12025550100?text=") > 0 && nl.indexOf("wa.me") < nl.indexOf("sms:"));
   assert.ok(us.indexOf("sms:+18885550100?&amp;body=") > 0 && us.indexOf("sms:") < us.indexOf("wa.me"));
-  assert.ok(!JSON.stringify(main.prepare("SELECT * FROM text_us_code").all()).includes(codeIn(nl)));
-  for (let i = 0; i < 8; i++) await visit("u1");
-  assert.equal(main.prepare("SELECT COUNT(*) AS n FROM text_us_code WHERE user_id = 'u1'").get()!.n, 5);
+  assert.ok(!JSON.stringify(main.prepare("SELECT * FROM one_time").all()).includes(codeIn(nl).slice(3)));
 });
 
 await test("a message with the code links its number, once; without one a number is nobody's; not after half an hour, not for another company", async () => {
@@ -93,6 +92,15 @@ await test("the newest code wins; Disconnect takes off only one's own number; a 
   assert.ok((await (await visit("u2", { open: true })).text()).includes(NL));
   await off("u2");
   assert.equal(await hook("ours", NL, "hi"), null);
+  // A link that couldn't be saved leaves the code good; an account being deleted gets no number
+  const again = codeIn(await (await visit("u2", { open: true })).text());
+  const noSave = { prepare: (q: string) => { if (q.includes("INSERT INTO text_us_number")) throw new Error("down"); return DB.prepare(q); } } as unknown as D1Database;
+  assert.equal(await textUsFrom(noSave, "ours", new URLSearchParams({ From: NL, Body: again })), null);
+  main.exec("INSERT INTO account_deletion VALUES ('u1')");
+  assert.equal(await hook("ours", NL, codeIn(await (await visit("u1")).text())), null);
+  assert.equal(await hook("ours", NL, again), "two@x.example");
+  const slow = { prepare: () => ({ bind: () => ({ first: () => new Promise(() => {}) }) }) } as unknown as D1Database;
+  assert.equal(await textUsFrom(slow, "ours", new URLSearchParams({ From: NL, Body: "hi" })), null, "a slow database: the message goes on");
   const broken = { prepare: () => { throw new Error("down"); } } as unknown as D1Database;
   assert.equal(await textUsFrom(broken, "ours", new URLSearchParams({ From: NL, Body: "hi" })), null);
 });

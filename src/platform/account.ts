@@ -861,7 +861,6 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM mail_steps WHERE user_id = ?`,
     `DELETE FROM connect_welcome WHERE user_id = ?`,
     `DELETE FROM connect_reminder WHERE user_id = ?`,
-    `DELETE FROM text_us_code WHERE user_id = ?`,
     `DELETE FROM text_us_number WHERE user_id = ?`,
     // (the proof of each registration stays with it: domain_registration)
     `DELETE FROM registrant_email_link WHERE user_id = ?`,
