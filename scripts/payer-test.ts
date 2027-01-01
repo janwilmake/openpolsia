@@ -711,6 +711,7 @@ await test("the owner's plan ends mid-month: charged only for use after it, the 
   assert.equal(s.wallet!.cap, 50, "the limit as set");
   const r = await w.company("c1").apps.usageReport();
   assert.deepEqual([r.cost, r.included, r.notCharged, r.wallet.used, r.wallet.cap], ["$45.00", "$2.00", "$40.00", "$3.00", "$50.00"]);
+  assert.deepEqual([r.budget, r.used], ["$92.00", "10%"], "the real limit; what nobody is charged for uses none of it");
   // Again, after a restart: the same
   w.restart("c1");
   await w.company("c1").apps.usageStatus(true);
