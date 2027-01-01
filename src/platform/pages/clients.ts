@@ -83,7 +83,9 @@ export interface ClientGuide {
   faq: [string, string][];
 }
 
-const signIn = "Sign in with Google and allow the connection. One connection reaches all your companies.";
+/** The ways to sign in (sign-in-choices.ts), as every guide says them */
+export const SIGN_IN_WAYS = "Google, Microsoft or a link we email you";
+const signIn = `Sign in with ${SIGN_IN_WAYS}, and allow the connection. One connection reaches all your companies.`;
 /** The founder's connectors in Claude (claude.com/docs/connectors/getting-started,
  *  12 Dec 2026); Claude documents no link to one connector's page */
 export const CLAUDE_CONNECTORS_URL = "https://claude.ai/customize/connectors/yours";
@@ -498,7 +500,7 @@ export const CLIENTS: ClientGuide[] = [
     usesSub: "Claude Code already writes the code; OpenPolsia is where it runs, sells and answers email.",
     faq: [
       ["Plugin or connector only?", "The plugin adds the six skills (/firmkit:start-my-business and more) on top of the same connector. The connector alone gives every tool."],
-      ["Where do I sign in?", "Run <code>/mcp</code> in Claude Code, pick the server and sign in with Google in the browser that opens."],
+      ["Where do I sign in?", `Run <code>/mcp</code> in Claude Code and pick the server. In the browser that opens, sign in with ${SIGN_IN_WAYS}.`],
       ["Does it upload my whole folder?", "Only what you ask for: Claude asks OpenPolsia for an upload link and sends the folder you name, then deploys it to a preview."],
       ["Why no views?", "Claude Code is a terminal: the overview and approvals come back as text with the same content."]
     ]
@@ -547,7 +549,7 @@ export const CLIENTS: ClientGuide[] = [
     faq: [
       ["Cursor or Grok Build?", "Cursor is now Grok Build. The mcp.json entry and the steps are the same."],
       ["Global or per project?", "<code>~/.cursor/mcp.json</code> makes it work in every project; <code>.cursor/mcp.json</code> only in this one."],
-      ["Does it need an API key?", "No. You sign in with Google once; there is no key to paste."],
+      ["Does it need an API key?", `No. You sign in once, with ${SIGN_IN_WAYS}; there is no key to paste.`],
       ["What does the agent deploy?", "Your project's files, to a preview first. Putting it live is a separate step, and a rollback is one step."]
     ]
   },
@@ -1212,7 +1214,7 @@ export const CLIENTS: ClientGuide[] = [
     faq: [
       ["Le Chat or Vibe?", "Le Chat is now Mistral Vibe; the chat is Vibe Work, still at chat.mistral.ai."],
       ["Who can add a connector?", "An administrator. On Free, Pro and Student plans, the account owner is the administrator."],
-      ["How is it signed in?", "Vibe detects OAuth 2.1 with dynamic client registration on its own; you sign in with Google."]
+      ["How is it signed in?", `Vibe detects OAuth 2.1 with dynamic client registration on its own; you sign in with ${SIGN_IN_WAYS}.`]
     ]
   },
   // ------------------------------------------------------------------- Kimi

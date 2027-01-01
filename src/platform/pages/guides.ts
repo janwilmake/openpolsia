@@ -17,7 +17,7 @@
 import { REPO_URL, brandOfHost, brandText } from "../brand";
 import { LANG_CODES, landingPath } from "../strings";
 import { CAPABILITIES, NETWORK_STATUS, type Capability } from "./capabilities";
-import { CLIENTS, USES, type ClientGuide, type Support } from "./clients";
+import { CLIENTS, SIGN_IN_WAYS, USES, type ClientGuide, type Support } from "./clients";
 import {
   CHATGPT_LISTING,
   MARK,
@@ -98,7 +98,7 @@ function capStrip(): string {
 
 const HOW_IT_WORKS = `<div class="grid g3 hiw">
       <div class="card"><span class="cap-ic">${icon("plug")}</span><h3>One connector</h3><p>One URL gives your AI the website, email, domain, Stripe, social posts and files. Nothing to host yourself.</p></div>
-      <div class="card"><span class="cap-ic">${icon("lock")}</span><h3>Sign in, no keys</h3><p>OAuth: you sign in with Google and allow the client. One connection reaches all your companies; revoke it any time.</p></div>
+      <div class="card"><span class="cap-ic">${icon("lock")}</span><h3>Sign in, no keys</h3><p>OAuth: you sign in with ${SIGN_IN_WAYS}, and allow the client. One connection reaches all your companies; revoke it any time.</p></div>
       <div class="card"><span class="cap-ic">${icon("shield")}</span><h3>Your OK where it counts</h3><p>Live Stripe writes, ad campaigns and deleting a company wait for your own click. Before it posts, your AI is told to ask you.</p></div>
     </div>`;
 
@@ -133,7 +133,7 @@ export function stepCards(c: ClientGuide, box: { label: string; text: string } =
       <div class="card step"><div class="step-h"><span class="num">1</span>Connect<span class="badge">${icon("clock")}about a minute</span></div>
         <h3>${c.add ? c.add.label : "Add the connector"}</h3><p>${c.connect.text}</p>${copyBox(box.label, box.text)}</div>
       <div class="card step"><div class="step-h"><span class="num">2</span>Approve<span class="badge">${icon("clock")}30 seconds</span></div>
-        <h3>Sign in and allow</h3><p>Sign in with Google and allow ${c.name}. One connection reaches all your companies.</p>
+        <h3>Sign in and allow</h3><p>Sign in with ${SIGN_IN_WAYS}, and allow ${c.name}. One connection reaches all your companies.</p>
         <div class="consent"><div class="who">${tile(c.logo, c.name)}<span class="arr">→</span>${MARK}OpenPolsia</div><div class="row">${icon("check")}Works on all your companies</div><div class="row">${icon("shield")}Live payments still wait for your click</div><span class="allow">Allow</span></div></div>
       <div class="card step"><div class="step-h"><span class="num">3</span>Ask<span class="badge live">live in ${c.name}</span></div>
         <h3>Ask for what you need</h3>${exchange({ ask: c.ask.prompt, reply: c.ask.reply, tools: c.ask.tools })}</div>
@@ -208,7 +208,7 @@ ${section({ h2: "Works with your other AI tools", sub: "The same companies in ev
         totalTime: "PT2M",
         step: [
           { "@type": "HowToStep", name: "Connect", text: plain(c.connect.text) + " " + c.connect.box },
-          { "@type": "HowToStep", name: "Approve", text: `Sign in with Google and allow ${c.name}.` },
+          { "@type": "HowToStep", name: "Approve", text: `Sign in with ${SIGN_IN_WAYS}, and allow ${c.name}.` },
           { "@type": "HowToStep", name: "Ask", text: plain(c.ask.prompt) }
         ]
       },
@@ -313,7 +313,7 @@ function agentsPage(): string {
   const rest = CLIENTS.filter((c) => !top.some((t) => t.c === c));
   const names = top.map((t) => t.c.name).join(", ");
   const faq: [string, string][] = [
-    ["Do I need an account per AI?", "No. Each client signs in with the same Google account and reaches the same companies."],
+    ["Do I need an account per AI?", "No. Sign in to your one account from each client, and it reaches the same companies."],
     ["Which clients show the views?", `The overview and approvals views (MCP Apps) show in ${CLIENTS.filter((c) => c.apps === "yes").map((c) => c.name).join(", ")}; partly in ${CLIENTS.filter((c) => c.apps === "part").map((c) => c.name).join(", ")}. Elsewhere the same answers come as text.`],
     ["My AI isn't listed", "Any MCP client that adds a remote server (Streamable HTTP) and signs in with OAuth works: dynamic client registration or a Client ID Metadata Document. Use the URL above."],
     ["Can I use two clients at once?", "Yes. Claude in the browser and Cursor on your laptop work on the same company."]
@@ -374,7 +374,7 @@ function featuresPage(): string {
  *  (7 Dec 2026), checked again on 13 Dec 2026. */
 function phonePage(): string {
   const faq: [string, string][] = [
-    ["Do I need a computer?", "No. Connect it, sign in with Google and run it all from your phone."],
+    ["Do I need a computer?", `No. Connect it, sign in with ${SIGN_IN_WAYS}, and run it all from your phone.`],
     ["Which is easiest?", "Poke: one tap fills in its form. Pally: you send it one message. Then you text what you want."],
     ["Can I add it to ChatGPT on my phone?", 'We haven\'t tried that yet. Connect it on a computer: <a href="/chatgpt">how</a>.'],
     ["Is it the same company everywhere?", "Yes. One sign-in reaches all your companies, from your phone or a computer."]
