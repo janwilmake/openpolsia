@@ -118,7 +118,7 @@ globalThis.fetch = (async (input: any, init?: RequestInit) => {
 accountStripe.endPlan = async () => "none";
 accountStripe.invoices = async () => [];
 /** The emails about who pays (not the budget's own: usage, the wallet) */
-const about = () => mails.filter((m) => !/free usage is used up|apps are paused|[Aa]uto-recharge|card was declined|wallet is low/.test(m.subject));
+const about = () => mails.filter((m) => !/free usage is used up|wallet credit now pays|apps are paused|[Aa]uto-recharge|card was declined|wallet is low/.test(m.subject));
 const topUps: any[] = [];
 walletStripe.customer = async (_e, userId) => "cus_" + userId;
 walletStripe.topUpSession = async (_e, o) => (topUps.push(o), "https://checkout.stripe.com/c/pay/test");
@@ -1402,13 +1402,16 @@ await test("the account's free $2 used up: one email and card, not one per compa
   w.db.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('c5', 'olive', 'Fifth', 'fifth', 'manual', ?, 1)`).run(at);
   for (const id of ["c1", "c2", "c4", "c5"]) w.db.prepare(`INSERT INTO v3_grandfather (company_id, at) VALUES (?, ?)`).run(id, at);
   for (const id of ["c4", "c5"]) await w.company(id).ensureInit?.();
-  const free = /free usage is used up/;
+  // (with credit in the wallet: what it pays from here)
+  const free = /free usage is used up|wallet credit now pays/;
+  const credit = /^Your wallet credit now pays for your apps$/;
   const paused = /^Your apps are paused: your wallet is empty/;
   const got = (re: RegExp, to = "olive@owner.example") => mails.filter((m) => m.to === to && re.test(m.subject)).length;
   const cards = (id: string, re: RegExp) => [...w.company(id).ctx.storage.sql.exec("SELECT title FROM card")].filter((c: any) => re.test(c.title)).length;
   // Not sent (the mail provider; then D1 at the day's count)
   mailDown = true;
   await w.use("c1", 2.25);
+  await w.company("c1").apps.mirrorUsageNow(true);
   mailDown = false;
   w.fail.when = /daily_cap/;
   await w.use("c2", 0.25);
@@ -1419,7 +1422,7 @@ await test("the account's free $2 used up: one email and card, not one per compa
   assert.equal(got(free), 1);
   assert.deepEqual([cards("c4", free), cards("c5", free)], [1, 0]);
   const text = mails.find((m) => free.test(m.subject))!.text;
-  assert.match(text, /From here your prepaid wallet pays/);
+  assert.match(text, /From here your wallet credit pays/);
   assert.doesNotMatch(text, /Your apps cost/);
   // Their apps stopped: the wallet is the account's, so one email that day
   // (not one per company), with no one company's numbers
@@ -1431,6 +1434,50 @@ await test("the account's free $2 used up: one email and card, not one per compa
   await w.card("pete", 5, "visa PAYERCARD");
   await w.use("c3", 2.25);
   assert.equal(got(free, "pete@payer.example"), 1);
+});
+
+await test("the free $2 all drawn but hardly used: no email; really used by all companies together: one, and with credit no warning", async () => {
+  const w = await fresh();
+  await w.card("olive", 20, "visa OWNERCARD");
+  w.db.prepare(`UPDATE wallet SET auto_on = 0 WHERE user_id = 'olive'`).run();
+  const ids = ["c1", "c2", ...Array.from({ length: 10 }, (_, i) => `d${i}`)];
+  for (const id of ids.slice(2)) w.db.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES (?, 'olive', ?, ?, 'manual', ?, 1)`).run(id, id, id, w.at);
+  for (const id of ids) w.db.prepare(`INSERT INTO v3_grandfather (company_id, at) VALUES (?, ?)`).run(id, w.at);
+  for (const id of ids.slice(2)) await w.company(id).ensureInit?.();
+  const about = /free usage is used up|wallet credit now pays/;
+  const got = () => mails.filter((m) => m.to === "olive@owner.example" && about.test(m.subject));
+  const mirror = (id: string) => w.company(id).apps.mirrorUsageNow(true);
+  // A few cents each: $0.20 drawn per company, so the allowance is empty
+  for (const id of ids) {
+    await w.use(id, 0.02);
+    await mirror(id);
+  }
+  assert.equal(w.free("olive"), 2, "all drawn");
+  assert.equal(got().length, 0, "$0.24 used: nothing to say");
+  const later = () => (shift += 11 * 60_000);
+  // (another account's use says nothing about this one)
+  await w.card("pete", 20, "visa PAYERCARD");
+  await w.use("c3", 1.9);
+  await mirror("c3");
+  later();
+  await w.use("c1", 1);
+  await mirror("c1");
+  assert.equal(got().length, 0, "$1.24 used");
+  later();
+  w.fail.when = /counted_usd/;
+  await w.use("c2", 0.9);
+  w.fail.when = null;
+  assert.equal(got().length, 0, "not read: not said");
+  later();
+  await w.use("c2", 0.01);
+  assert.equal(got().length, 1, "$2.15 used by all together");
+  assert.equal(got()[0].subject, "Your wallet credit now pays for your apps");
+  assert.match(got()[0].text, /Your account used this month's \$2\.00 of free usage \(all your companies together\)\. From here your wallet credit pays/);
+  assert.doesNotMatch(got()[0].text, /paused|add credit|topUp/);
+  await mirror("c2");
+  later();
+  for (const id of ids) await w.use(id, 0.3);
+  assert.equal(got().length, 1, "once a month for the account");
 });
 
 await test("nothing unfaked: no request of these checks reached the network (api.stripe.com)", () => assert.deepEqual(reached, []));

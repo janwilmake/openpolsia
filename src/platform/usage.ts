@@ -484,7 +484,8 @@ export interface UsageStatus {
   capMax: number;
   /** cost / cap */
   ratio: number;
-  /** 80% of the included amount used */
+  /** 80% of the included amount used; with `allowance`: nothing of it is
+   *  left to draw (the account may have used less: apps.ts allowanceSpent) */
   warn: boolean;
   reached: boolean;
   /** Why it is reached (null while it isn't) */
@@ -1164,6 +1165,12 @@ export class CompanyUsage {
     return { cap: v };
   }
 
+  /** Whether a once-a-month alert was claimed this month. */
+  alertClaimed(month: string, kind: string): boolean {
+    this.ensure();
+    return [...this.sql.exec("SELECT 1 AS n FROM usage_alert WHERE month = ? AND kind = ?", month, kind)].length > 0;
+  }
+
   /** Claim a once-a-month alert (true the first time this month). */
   claimAlert(month: string, kind: string): boolean {
     this.ensure();
@@ -1264,7 +1271,7 @@ export class CompanyUsage {
       capSet: this.capSetting() !== null,
       capMax: CompanyUsage.capMax(tier, raise),
       ratio,
-      // Pricing v3: the warning is the account's allowance used up (the wallet pays from here)
+      // Pricing v3: the account's allowance is all drawn (the wallet pays from here)
       warn: this.allowanceMode ? this.allowanceEmpty(month) : billed >= USAGE_CAPS.warnAt * included,
       reached,
       stop,

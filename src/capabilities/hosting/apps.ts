@@ -174,7 +174,7 @@ import {
   storageBillingStart,
   usageAppLabel
 } from "../../platform/usage";
-import { ALLOWANCE, CompanyWallet, WALLET, drawAllowance, holdStep } from "../payments/wallet";
+import { ALLOWANCE, CompanyWallet, WALLET, drawAllowance, holdStep, othersUsed } from "../payments/wallet";
 import { handleImageTransform, isImageTransformUrl } from "../files/image-transform";
 import { AI_DAILY_NEURONS, NEURON_USD } from "./app-ai";
 import { aliasesIn } from "./app-ai-catalog";
@@ -2518,7 +2518,7 @@ export class CompanyApps {
       // cap)
       if (this.usage.noteReached(status.month, status.reached)) this.stopObjects(true);
       if (status.stop === "unchecked" && this.usage.claimAlert(status.month, "unchecked:admins")) this.o.onUnchecked?.(status, ceiling);
-      if (status.warn && this.usage.claimAlert(status.month, "warn")) this.o.onBudget?.("warn", status);
+      if (status.warn && (!status.allowance || (await this.allowanceSpent(status, now))) && this.usage.claimAlert(status.month, "warn")) this.o.onBudget?.("warn", status);
       if (status.reached && !unsure && this.usage.claimAlert(status.month, status.stop === "included" || !status.stop ? "reached" : `reached:${status.stop}`)) this.o.onBudget?.("reached", status);
     } catch (e) {
       console.error("apps: budget alert failed", String(e).slice(0, 200));
@@ -4004,6 +4004,24 @@ export class CompanyApps {
       else this.allowanceBroken = true;
     }
     return false;
+  }
+
+  private spentCheckedAt = 0;
+  /** Whether the account's companies together really used its free allowance
+   *  (for the email that says so, sent once: asked only until then, at most
+   *  every WALLET.checkMs). D1 down: not now, asked again. */
+  private async allowanceSpent(st: UsageStatus, now: number): Promise<boolean> {
+    if (this.usage.alertClaimed(st.month, "warn")) return false;
+    if (st.cost >= FREE_ALLOWANCE_USD) return true;
+    const db = this.o.env.DB as D1Database | undefined;
+    if (!db || now - this.spentCheckedAt < WALLET.checkMs) return false;
+    this.spentCheckedAt = now;
+    try {
+      return st.cost + (await othersUsed(db, await this.o.companyId(), st.month, await payersReady(this.o.env as Env))) >= FREE_ALLOWANCE_USD;
+    } catch (e) {
+      console.error("apps: the account's use not read", String(e).slice(0, 200));
+      return false;
+    }
   }
 
   private paidRead: Promise<void> | null = null;
