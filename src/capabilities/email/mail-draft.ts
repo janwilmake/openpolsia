@@ -15,16 +15,18 @@
 // (pending -> sending) makes it work once.
 // A client without views has no code: there an email still goes out with
 // decideApproval on the founder's word in the chat, as at /mcp.
-import { siteOf, type ToolContext } from "../../mcp/tools/context";
+import { pageOf, siteOf, type ToolContext } from "../../mcp/tools/context";
 import { createCard, draftReply, editCard, formatCard, wrapUntrusted, type Card } from "../../platform/cards";
 import { companyBrand } from "../../platform/brand";
 import { b64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
 import { hmac } from "../../platform/hmac";
 import { replyFromFor, resolveFrom, singleAddress, verifiedMailDomains } from "./mail";
 import { recipientGate } from "./outreach";
+import { attach, type Attached } from "./mail-attach";
+import { MAIL_OUT } from "./company-send";
 
 // A new URI per change hosts must see (mcp-apps.ts RETIRED_URIS)
-export const DRAFT_URI = "ui://openpolsia/draft-1.html";
+export const DRAFT_URI = "ui://openpolsia/draft-2.html";
 export const draftViewMeta = () => ({ ui: { resourceUri: DRAFT_URI, visibility: ["model", "app"] }, "ui/resourceUri": DRAFT_URI });
 /** The result's _meta key with the draft as it is stored, and its send code: for the view only */
 export const DRAFT_META = "com.openpolsia/draft";
@@ -86,7 +88,31 @@ export interface DraftInput {
   subject?: string;
   body?: string;
   note?: string;
+  cc?: string[];
+  bcc?: string[];
+  attachments?: string[];
 }
+
+/** What a draft can have next to one person and a text (the card's payload) */
+interface More {
+  cc?: string[];
+  bcc?: string[];
+  attachments?: Attached[];
+}
+export const hasMore = (payload: unknown): boolean => {
+  const p = (payload ?? {}) as More;
+  return !!(p.cc?.length || p.bcc?.length || p.attachments?.length);
+};
+/** A file's name for a model: what a stranger called it stays out (it is in the view) */
+export const fileForAI = (f: Attached): string => (f.path.startsWith("mail/") ? f.path : f.name);
+
+export const MORE_UNSEEN = "Not sent: this reply has cc, bcc or files, so the founder sends it from its card, in an app that shows cards (draftMail made it there).";
+/** A draft made from what someone outside wrote or said: cc, bcc and files on it only as the founder saw them */
+export const fromOutside = (origin: string | null | undefined): boolean => origin === "customer_email" || origin === "meeting";
+
+/** The approvals view's files, by card id: their version, size and page (mcp-apps.ts) */
+export const FILES_META = "com.openpolsia/files";
+export const MORE_NEEDS_CARD = "A reply with cc, bcc or attachments is sent only from its card, where the founder sees them, and this app shows no cards. Draft it without them, or the founder uses an app that shows cards.";
 
 const cardOf = (sql: any, id: string): Card | null => {
   const row = [...sql.exec("SELECT * FROM card WHERE id = ? AND kind = 'email_reply'", id)][0];
@@ -95,15 +121,53 @@ const cardOf = (sql: any, id: string): Card | null => {
 
 /** May the company write to them? Asked when a new email is drafted, so the
  *  founder isn't shown one that can't go out; sending asks again. */
-async function mayWriteTo(ctx: ToolContext, to: string): Promise<{ error: string } | null> {
-  const gate = await recipientGate(ctx, to);
+async function mayWriteTo(ctx: ToolContext, to: string, replyTo?: string, many = false): Promise<{ error: string } | null> {
+  const gate = await recipientGate(ctx, to, { replyTo });
   if ("error" in gate) return { error: gate.error.replace(/^Not sent: /, "Not drafted: ") };
   gate.release?.();
-  return null;
+  // (as company-send.ts postCompanyEmail: their own link to stop is in it)
+  return many && gate.optOut ? { error: `Not drafted: ${to} never wrote to the company, so an email to them carries their own link to stop it. Write to them alone.` } : null;
 }
+
+/** cc and bcc as asked, or as the draft has them: each person once (to before
+ *  cc before bcc), each someone the company may write to. And the files. */
+async function moreOf(ctx: ToolContext, a: DraftInput, to: string, was: More & { inReplyToEmailId?: string }, moved: boolean): Promise<{ more: More } | { error: string }> {
+  const more: More = {};
+  const people = a.cc !== undefined || a.bcc !== undefined || moved;
+  if (people) {
+    const seen = new Set([to.toLowerCase()]);
+    for (const kind of ["cc", "bcc"] as const) {
+      more[kind] = [];
+      for (const given of a[kind] ?? was[kind] ?? []) {
+        const one = singleAddress(given);
+        if (!one) return { error: `"${String(given).slice(0, 100)}" in ${kind} isn't one valid email address.` };
+        if (seen.has(one.toLowerCase())) continue;
+        seen.add(one.toLowerCase());
+        more[kind]!.push(one);
+      }
+    }
+    const others = [...more.cc!, ...more.bcc!];
+    if (others.length + 1 > MAIL_OUT.people) return { error: `An email can go to at most ${MAIL_OUT.people} people.` };
+    if (others.length) {
+      for (const one of [to, ...others]) {
+        const no = await mayWriteTo(ctx, one, was.inReplyToEmailId, true);
+        if (no) return no;
+      }
+    }
+  }
+  if (a.attachments !== undefined) {
+    const files = await attach(ctx, a.attachments);
+    if ("error" in files) return files;
+    more.attachments = files;
+  }
+  return { more };
+}
+const showsCard = (ctx: ToolContext) => sendsInView({ panel: ctx.mcp?.panel, editions: ctx.mcp?.editions });
 
 async function made(ctx: ToolContext, a: DraftInput): Promise<{ card: Card } | { error: string }> {
   const sql = ctx.sql;
+  // In the same step as the card is made: it never waits without them
+  const withMore = (out: { card: Card } | { error: string }, more: More) => ("error" in out || !hasMore(more) ? out : editCard(sql, siteOf(ctx), out.card.id, { payload: { ...more } }));
   if (a.emailId) {
     const open = [...sql.exec("SELECT id FROM card WHERE kind = 'email_reply' AND status IN ('pending', 'sending') AND json_valid(payload) AND json_extract(payload, '$.inReplyToEmailId') = ? LIMIT 1", a.emailId)][0] as { id: string } | undefined;
     if (open) return { error: `A reply to this email already waits for the founder: change it with draftMail id ${open.id}.` };
@@ -112,23 +176,30 @@ async function made(ctx: ToolContext, a: DraftInput): Promise<{ card: Card } | {
     const mail = [...sql.exec("SELECT from_addr, reply_to FROM email WHERE id = ?", a.emailId)][0] as { from_addr: string; reply_to: string | null } | undefined;
     const may = mail ? [mail.from_addr, mail.reply_to].map((x) => singleAddress(String(x || ""))).filter(Boolean) : [];
     if (mail && a.to && !may.includes(singleAddress(a.to))) return { error: `A reply goes to who wrote it (${may.join(" or ")}). For someone else, draft a new email without emailId.` };
-    return draftReply(sql, siteOf(ctx), { emailId: a.emailId, body: a.body, subject: a.subject, to: a.to, note: a.note });
+    const extra = await moreOf(ctx, a, singleAddress(a.to ?? "") || may[0] || "", { inReplyToEmailId: a.emailId }, false);
+    if ("error" in extra) return extra;
+    if (hasMore(extra.more) && !showsCard(ctx)) return { error: MORE_NEEDS_CARD };
+    return withMore(draftReply(sql, siteOf(ctx), { emailId: a.emailId, body: a.body, subject: a.subject, to: a.to, note: a.note }), extra.more);
   }
   const to = singleAddress(a.to ?? "");
   if (!to || !a.subject || !a.body) return { error: "A new email needs to (one address), subject and body; an answer needs emailId and body; a change needs the draft's id." };
   const no = await mayWriteTo(ctx, to);
   if (no) return no;
-  return createCard(sql, siteOf(ctx), { kind: "email_reply", title: `Email to ${to}`, body: a.note ?? "", payload: { to, subject: a.subject, body: a.body } });
+  const extra = await moreOf(ctx, a, to, {}, false);
+  if ("error" in extra) return extra;
+  return withMore(createCard(sql, siteOf(ctx), { kind: "email_reply", title: `Email to ${to}`, body: a.note ?? "", payload: { to, subject: a.subject, body: a.body } }), extra.more);
 }
+
+const asksMore = (a: DraftInput) => a.cc !== undefined || a.bcc !== undefined || a.attachments !== undefined;
 
 async function changed(ctx: ToolContext, id: string, a: DraftInput): Promise<{ card: Card } | { error: string }> {
   const sql = ctx.sql;
   const was = cardOf(sql, id);
   if (!was) return { error: "No draft with this id." };
   if (a.emailId) return { error: "emailId is for a new draft: a draft keeps the email it answers." };
-  if (a.to === undefined && a.subject === undefined && a.body === undefined && a.note === undefined) return { card: was };
+  if (a.to === undefined && a.subject === undefined && a.body === undefined && a.note === undefined && !asksMore(a)) return { card: was };
   if (was.status !== "pending") return { error: was.status === "done" ? "This email was already sent: it can't be changed any more." : "This draft can't be changed any more." };
-  const p = was.payload as { to: string; toOptions?: string[]; inReplyToEmailId?: string };
+  const p = was.payload as { to: string; toOptions?: string[]; inReplyToEmailId?: string } & More;
   const to = a.to === undefined ? p.to : singleAddress(a.to);
   if (!to) return { error: "to is one email address." };
   if (to !== p.to) {
@@ -136,9 +207,12 @@ async function changed(ctx: ToolContext, id: string, a: DraftInput): Promise<{ c
     const no = p.inReplyToEmailId ? null : await mayWriteTo(ctx, to);
     if (no) return no;
   }
+  const extra = await moreOf(ctx, a, to, p, to !== p.to);
+  if ("error" in extra) return extra;
+  if (fromOutside(was.origin) && hasMore(extra.more) && !showsCard(ctx)) return { error: MORE_NEEDS_CARD };
   const out = editCard(sql, siteOf(ctx), id, {
     ...(a.note !== undefined ? { body: a.note } : {}),
-    payload: { to, ...(a.subject !== undefined ? { subject: a.subject } : {}), ...(a.body !== undefined ? { body: a.body } : {}) }
+    payload: { to, ...extra.more, ...(a.subject !== undefined ? { subject: a.subject } : {}), ...(a.body !== undefined ? { body: a.body } : {}) }
   });
   if ("error" in out || to === p.to) return out;
   // Its title in the approvals names who it goes to
@@ -149,17 +223,17 @@ async function changed(ctx: ToolContext, id: string, a: DraftInput): Promise<{ c
 /** draftMail: make, change or show a draft. */
 export async function draftMail(ctx: ToolContext, a: DraftInput): Promise<Record<string, unknown>> {
   if ([a.subject, a.body, a.note].some((t) => t !== undefined && MARKER.test(t))) return { error: "subject, body and note can't contain the UNTRUSTED INPUT markers: give only the words themselves." };
-  const changes = [a.to, a.subject, a.body, a.note].some((v) => v !== undefined);
+  const changes = asksMore(a) || [a.to, a.subject, a.body, a.note].some((v) => v !== undefined);
   const out = a.id ? await changed(ctx, a.id.trim(), a) : await made(ctx, a);
   if ("error" in out) return out;
   if (changes) ctx.onDataChange?.("card");
   const { card } = out;
-  const p = card.payload as { to: string; subject: string; body: string; inReplyToEmailId?: string };
+  const p = card.payload as { to: string; subject: string; body: string; inReplyToEmailId?: string } & More;
   const from = await draftFrom(ctx, p.inReplyToEmailId);
   const waits = card.status === "pending";
   // Who decides cards (tool-roles.ts decideCard)
   const maySend = ctx.mcp?.role !== "member";
-  const view = sendsInView({ panel: ctx.mcp?.panel, editions: ctx.mcp?.editions });
+  const view = showsCard(ctx);
   const code = view && waits && maySend ? await sendCode(ctx.env?.BETTER_AUTH_SECRET, { grantId: ctx.mcp?.grantId ?? "", userId: ctx.mcp?.userId ?? "", companyId: ctx.companyId, card }) : null;
   // A draft that answers mail from outside may quote it
   const shown = (what: string, text: string) => (card.origin === "operator" ? text : wrapUntrusted(`${what} of a draft that answers mail from outside`, text));
@@ -167,6 +241,9 @@ export async function draftMail(ctx: ToolContext, a: DraftInput): Promise<Record
     id: card.id,
     status: waits ? "draft" : card.status === "done" ? "sent" : card.status === "rejected" ? "discarded" : card.status,
     to: p.to,
+    ...(p.cc ? { cc: p.cc } : {}),
+    ...(p.bcc ? { bcc: p.bcc } : {}),
+    ...(p.attachments ? { attachments: p.attachments.map((f) => f.path) } : {}),
     ...(from ? { from } : {}),
     subject: shown("subject", p.subject),
     // (The founder may have changed it in the card)
@@ -178,7 +255,7 @@ export async function draftMail(ctx: ToolContext, a: DraftInput): Promise<Record
             ? "Nothing is sent. An admin or the owner of the company sends it: it waits in listApprovals."
             : view
               ? "Nothing is sent. The founder sees the draft as a card in the chat, can change it there, and sends it with its Send button; you can't send it for them. Don't repeat the text."
-              : "Nothing is sent. Show the founder who it goes to, the subject and the whole text; on their clear yes: decideApproval approve with this id."
+              : "Nothing is sent. Show the founder everyone it goes to (cc and bcc too), its files, the subject and the whole text; on their clear yes: decideApproval approve with this id."
         }
       : {}),
     ...(view
@@ -189,6 +266,10 @@ export async function draftMail(ctx: ToolContext, a: DraftInput): Promise<Record
               status: card.status,
               to: p.to,
               from: from ?? null,
+              cc: p.cc ?? [],
+              bcc: p.bcc ?? [],
+              // url: the file's own page, to read it before sending
+              files: (p.attachments ?? []).map((f) => ({ name: f.name, path: f.path, size: f.size, v: f.v, url: pageOf(ctx, f.path) ?? null })),
               subject: p.subject,
               body: p.body,
               note: card.body || "",

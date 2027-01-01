@@ -288,6 +288,9 @@ export function mailTools(ctx: ToolContext) {
         to: z.string().optional().describe("A new email: the recipient. A reply: default the sender; or their Reply-To address"),
         subject: z.string().max(200).optional().describe("A reply's default: Re: <their subject>"),
         body: z.string().max(10_000).optional().describe("The whole email, plain text; a clear placeholder for what the site and documents don't answer"),
+        cc: z.array(z.string()).max(20).optional().describe("Also to, seen by all; [] takes them off"),
+        bcc: z.array(z.string()).max(20).optional().describe("Also to, unseen by the others; [] takes them off"),
+        attachments: z.array(z.string()).max(20).optional().describe("Paths of company files (at most 10 MB together); the whole list, [] for none"),
         note: z.string().max(300).optional().describe("One line for the founder, e.g. 'needs your price'"),
         id: z.string().optional().describe("An earlier draft's id: to change it or show it again")
       }),

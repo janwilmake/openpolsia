@@ -45,6 +45,7 @@
 // A reply to a copy of someone's own mailbox (copied-mail.ts) is refused:
 // its recipient and subject answer a received copy, or its card's
 // inReplyToEmailId is a copy.
+import type { Attached } from "./mail-attach";
 import { late } from "../../late";
 import { sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
@@ -84,7 +85,7 @@ export interface MailSender {
    *  when needed */
   userEmail?: string;
   /** outreach.ts: the opt-out link's secret, the lists' hash key */
-  env?: Partial<Pick<Env, "BETTER_AUTH_SECRET" | "OUTREACH_HASH_KEY">>;
+  env?: Partial<Pick<Env, "BETTER_AUTH_SECRET" | "OUTREACH_HASH_KEY" | "FILES">>;
 }
 
 /** The company's own email domain as mail_domain stores it (mail-domain.ts). */
@@ -508,6 +509,8 @@ export interface CompanyMail {
   body: string;
   from?: string;
   files?: { name: string; data: Uint8Array }[];
+  /** A card's files, read when it goes (mail-attach.ts) */
+  attached?: Attached[];
 }
 export interface CompanyMailOptions {
   headers?: Record<string, string>;

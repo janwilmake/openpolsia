@@ -5,6 +5,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { sendCompanyEmail, singleAddress, addressIn, shortHash, replyFromFor, type MailSender } from "../capabilities/email/mail";
+import type { Attached } from "../capabilities/email/mail-attach";
 import { SITES_DOMAIN, SITES_DOMAINS, companyAddress, siteHostOf } from "./hosts";
 import { COLD_MAIL_REFUSAL } from "../capabilities/email/outreach";
 import { copyMarker, copyRefusal, repliedCopy } from "../capabilities/email/copied-mail";
@@ -447,7 +448,9 @@ function normalizePayload(
         subject,
         body,
         ...(inReplyToEmailId ? { inReplyToEmailId } : {}),
-        ...(toOptions.length > 1 ? { toOptions } : {})
+        ...(toOptions.length > 1 ? { toOptions } : {}),
+        // Only on a stored card: draftMail sets them (mail-draft.ts), after its checks; proposeCard can't
+        ...(keepPosted ? Object.fromEntries(["cc", "bcc", "attachments"].filter((k) => Array.isArray(p[k]) && (p[k] as unknown[]).length).map((k) => [k, p[k]])) : {})
       }
     };
   }
@@ -807,7 +810,7 @@ function applyEdits(sql: any, row: any, edits?: CardEdits): { body: string; payl
     // Keys starting with "_" (like _action) are set by code only
     const allowed = Object.fromEntries(Object.entries(edits.payload).filter(([k]) => !k.startsWith("_")));
     // A call's follow-up goes to its guest only (outreach.ts callGuest)
-    if (row.origin === "meeting" && allowed.to !== undefined && singleAddress(String(allowed.to)) !== payload.to) {
+    if (row.origin === "meeting" && ((allowed.to !== undefined && singleAddress(String(allowed.to)) !== payload.to) || allowed.cc || allowed.bcc)) {
       return { error: "This email goes only to the guest of the call. Write to someone else with a new email." };
     }
     // The founder approves an answer to this very post
@@ -984,19 +987,20 @@ export async function decideCard(
 
   if (row.kind === "email_reply" && action === "approve") {
     if (!move("pending", "sending", null)) return raced();
-    const p = next.payload as { to: string; subject: string; body: string; inReplyToEmailId?: unknown };
+    const p = next.payload as { to: string; subject: string; body: string; inReplyToEmailId?: unknown; cc?: string[]; bcc?: string[]; attachments?: Attached[] };
+    const more = { ...(p.cc ? { cc: p.cc } : {}), ...(p.bcc ? { bcc: p.bcc } : {}), ...(p.attachments ? { attached: p.attachments } : {}) };
     let sent;
     try {
       // Same card and same text: Resend sends it once, even when it is approved
       // again after a restart. An edited text is a new email.
-      const key = `card-${id}-${await shortHash(`${p.to}\n${p.subject}\n${p.body}`)}`;
+      const key = `card-${id}-${await shortHash(`${p.to}\n${p.subject}\n${p.body}${Object.keys(more).length ? `\n${JSON.stringify(more)}` : ""}`)}`;
       // From the address the customer wrote to, when it is on one of the
       // company's verified own domains; else the default address
       const original = p.inReplyToEmailId ? ([...sql.exec("SELECT to_addr FROM email WHERE id = ?", String(p.inReplyToEmailId))][0] as { to_addr?: string } | undefined) : undefined;
       const from = replyFromFor(original?.to_addr);
       sent = await sendCompanyEmail(
         sender,
-        { to: p.to, subject: p.subject, body: p.body, ...(from ? { from } : {}) },
+        { to: p.to, subject: p.subject, body: p.body, ...more, ...(from ? { from } : {}) },
         { idempotencyKey: key, emailId: id, fromFallback: true, callGuest: row.origin === "meeting", ...(p.inReplyToEmailId ? { inReplyToEmailId: String(p.inReplyToEmailId) } : {}) }
       );
     } catch (e) {

@@ -11,6 +11,7 @@ import { MAIL_FILES, fileName, filesOf, keepFiles, mailFile, mailFilePath, recei
 import { sendFromMailApp } from "../src/capabilities/email/mailbox-send";
 import { MAIL_OUT } from "../src/capabilities/email/company-send";
 import { fileObjects } from "./file-index-fakes";
+import { attach, readAttached } from "../src/capabilities/email/mail-attach";
 import { topicOf } from "../src/capabilities/email/quoted-mail";
 
 let passed = 0;
@@ -356,6 +357,44 @@ await test("the mail app's Send: to, cc and bcc in one email with its files, kep
     c.sql.exec("ALTER TABLE email_more DROP COLUMN bcc");
     assert.ok((await send({ id: "d5", bcc: ["bob@y.example"] })).ok);
     assert.equal(c.get("SELECT bcc FROM email_more WHERE id = 'd5'").bcc, '["bob@y.example"]');
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+await test("a card's files go out as they were when it was shown: a file by its version, a document by its words; changed or gone, nothing goes", async () => {
+  const c = company();
+  c.sql.exec("CREATE TABLE document (title TEXT, content TEXT, created_at TEXT)");
+  const write = (title: string, content: string) => c.db.prepare("INSERT INTO document (title, content, created_at) VALUES (?, ?, ?)").run(title, content, new Date().toISOString());
+  write("plans/offer.md", "# Offer é");
+  const stored = new Map<string, { text: string; etag: string }>([["c1/files/reports/q3.pdf", { text: "%PDF-1", etag: "e1" }]]);
+  const meta = (k: string) => ({ size: stored.get(k)!.text.length, etag: stored.get(k)!.etag });
+  const FILES: any = { head: async (k: string) => (stored.has(k) ? meta(k) : null), get: async (k: string) => (stored.has(k) ? { ...meta(k), body: new Response(stored.get(k)!.text).body } : null) };
+  const at: any = { env: { FILES }, sql: c.sql, companyId: "c1" };
+  for (const bad of ["../x.pdf", "nope.pdf", "", "a//b"]) assert.ok("error" in (await attach(at, [bad])), bad);
+  const list = (await attach(at, ["/reports/q3.pdf", "reports/q3.pdf", "plans/offer.md"])) as any[];
+  assert.deepEqual(list.map((f) => [f.path, f.name, f.size]), [["reports/q3.pdf", "q3.pdf", 6], ["plans/offer.md", "offer.md", 10]]);
+  // (a stranger's name for a file of an email that came in)
+  storeInbound(c.sql, { subject: "F", body: "t", from_addr: "ann@x.example", to_addr: OURS, origin: "external", received_id: "r9", contact: "ann@x.example", more: { files: [{ id: "f1", name: "Their list.pdf", size: 3 }] } });
+  const mail = mailFilePath(c.get("SELECT id FROM email WHERE received_id = 'r9'").id, 1, "Their list.pdf");
+  stored.set(`c1/files/${mail}`, { text: "abc", etag: "e9" });
+  assert.equal(((await attach(at, [mail])) as any[])[0].name, "Their list.pdf");
+
+  const bodies: any[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (_u: any, init: any) => (bodies.push(JSON.parse(init.body)), Response.json({ id: "re1" }))) as any;
+  const go = () => sendCompanyEmail({ sql: c.sql, resendApiKey: "re_test", companySlug: "acme", companyName: "Firm", companyId: "c1", env: { FILES } } as any, { to: "ann@x.example", subject: "S", body: "B", attached: list }) as Promise<any>;
+  try {
+    assert.equal((await go()).sent, true);
+    assert.deepEqual(bodies[0].attachments, [{ filename: "q3.pdf", content: btoa("%PDF-1") }, { filename: "offer.md", content: Buffer.from("# Offer é").toString("base64") }]);
+    write("plans/offer.md", "# Other");
+    c.db.prepare("DELETE FROM document WHERE content = '# Offer é'").run();
+    assert.match((await go()).error, /offer\.md was changed or deleted/);
+    stored.set("c1/files/reports/q3.pdf", { text: "%PDF-2", etag: "e2" });
+    assert.match((await go()).error, /q3\.pdf was changed or deleted/);
+    stored.delete("c1/files/reports/q3.pdf");
+    assert.ok("error" in (await readAttached(at, list)));
+    assert.equal(bodies.length, 1);
   } finally {
     globalThis.fetch = real;
   }

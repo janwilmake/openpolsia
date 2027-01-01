@@ -50,6 +50,7 @@
   input:hover, input:focus, textarea:focus { border-color: var(--line); background: var(--leaf); }
   .read { white-space: pre-wrap; overflow-wrap: anywhere; border-top: 1px solid var(--line); padding-top: 10px; margin-top: 4px; unicode-bidi: plaintext; }
   .ok { color: var(--forest); font-weight: 600; margin-top: 12px; }
+  button.link { border: 0; background: none; padding: 0; min-height: 0; color: var(--forest); text-decoration: underline; text-align: left; font: inherit; }
   .note { margin: 6px 0; font-size: 13px; }
 </style>
 </head>
@@ -170,7 +171,9 @@
     });
   }
   // Is this draft what is on screen?
-  function same(m) { return m.to === d.to && m.from === d.from && trimmed(m.subject) === trimmed(subject) && trimmed(m.body) === trimmed(body); }
+  function same(m) { return apart(m) === apart(d) && trimmed(m.subject) === trimmed(subject) && trimmed(m.body) === trimmed(body); }
+  // What the founder can't type here: who it goes to, and the files
+  function apart(m) { return JSON.stringify([m.to, m.from, m.cc || [], m.bcc || [], (m.files || []).map(function (f) { return [f.path, f.name, f.v]; })]); }
   function trimmed(s) { return String(s).replace(/\r\n?/g, "\n").trim(); }
 
   // What the founder typed, kept in the draft; its answer has the new code.
@@ -187,7 +190,7 @@
       var m = metaOf(r);
       if (!m) throw { message: "Your changes weren't saved. Try again." };
       // Typed on meanwhile: the next save has it
-      if (subject !== s || body !== b) { if (m.to !== d.to || m.from !== d.from) { changedElsewhere(m); return false; } d = m; return save(); }
+      if (subject !== s || body !== b) { if (apart(m) !== apart(d)) { changedElsewhere(m); return false; } d = m; return save(); }
       if (!same(m)) { changedElsewhere(m); return false; }
       d = m; subject = m.subject; body = m.body;
       return true;
@@ -196,7 +199,7 @@
   }
   function changedElsewhere(m) { error = ""; show(m); if (mode === "draft") { error = "This draft was changed meanwhile. Read it again, then press Send."; render(); } }
   function autosave() { if (mode === "draft") save().catch(function (e) { if (mode === "draft") { error = e.message; render(); } }); }
-  function onScreen() { return JSON.stringify([d.to, d.from, trimmed(subject), trimmed(body)]); }
+  function onScreen() { return JSON.stringify([apart(d), trimmed(subject), trimmed(body)]); }
 
   function send(again) {
     if (mode !== "draft" && !again) return;
@@ -243,6 +246,14 @@
   // ---------- View (DOM nodes, never HTML from data) ----------
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function row(rows, k, v) { var r = el("div", "row"); r.appendChild(el("span", "k", k)); var c = el("bdi", "v"); if (typeof v === "string") c.textContent = v; else c.appendChild(v); r.appendChild(c); rows.appendChild(r); }
+  // A file's name (and where it is, when that says more), its size, and its page to read it first
+  function fileNode(f) {
+    var n = el("span");
+    if (f.url) { var b = el("button", "link", f.name); b.addEventListener("click", function () { request("ui/open-link", { url: f.url }).catch(function () {}); }); n.appendChild(b); } else n.appendChild(el("bdi", "", f.name));
+    n.appendChild(el("span", "fine", " " + (f.size < 1024 * 1024 ? Math.max(1, Math.round(f.size / 1024)) + " KB" : (f.size / 1024 / 1024).toFixed(1) + " MB") + (f.path !== f.name ? " · " + f.path : "")));
+    return n;
+  }
+  function others() { var n = (d.cc || []).length + (d.bcc || []).length; return n ? " and " + n + (n > 1 ? " others" : " other") : ""; }
   function grow(t) { t.style.height = "auto"; if (t.scrollHeight) t.style.height = Math.min(t.scrollHeight + 2, 520) + "px"; sendSize(); }
   function render() {
     var main = document.getElementById("main"); main.textContent = "";
@@ -257,6 +268,9 @@
     var rows = el("div", "rows");
     if (d.from) row(rows, "From", d.from);
     row(rows, "To", d.to);
+    if (d.cc && d.cc.length) row(rows, "Cc", d.cc.join(", "));
+    if (d.bcc && d.bcc.length) row(rows, "Bcc", d.bcc.join(", "));
+    (d.files || []).forEach(function (f, i) { row(rows, i ? "" : d.files.length > 1 ? "Files" : "File", fileNode(f)); });
     if (edit) {
       var line = el("input"); line.value = subject; line.maxLength = 200; line.setAttribute("aria-label", "Subject");
       line.addEventListener("input", function () { subject = line.value; });
@@ -279,7 +293,7 @@
       btns.appendChild(no); btns.appendChild(go); card.appendChild(btns);
       if (!d.reply) card.appendChild(el("div", "fine", "Someone who only signed up also gets a link to stop."));
     } else if (open) card.appendChild(el("div", "fine", "An admin or the owner of the company can send this."));
-    if (mode === "sent") card.appendChild(el("div", "ok", "✓ Sent to " + d.to));
+    if (mode === "sent") card.appendChild(el("div", "ok", "✓ Sent to " + d.to + others()));
     if (error && mode !== "sent") card.appendChild(el("div", "err", error));
     if (box) grow(box);
     sendSize();

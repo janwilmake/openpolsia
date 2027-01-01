@@ -3,7 +3,7 @@
 // behind late(). Before Resend gets it: the sender (resolveFrom), who it may
 // go to (outreach.ts recipientGate) and the day's limit.
 //
-// To several people (to, cc, bcc; only our own mail app asks for it):
+// To several people (to, cc, bcc; our own mail app, and a card of draftMail):
 // - each address passes the same gate and takes its own place of every
 //   limit; one that may not be mailed and nothing goes out;
 // - not with someone who only signed up: that email carries their own link
@@ -21,6 +21,7 @@ import { COMPANY_MAIL_KIND, countCompanyMailSent, optOutExtras, recipientGate } 
 import { copyRefusal, repliedCopy } from "./copied-mail";
 import { answerHeaders, threadMail } from "./mailbox";
 import { fileName } from "./mail-files";
+import { readAttached } from "./mail-attach";
 import {
   DAILY_EMAIL_LIMIT,
   MAILBOX_COMPANY,
@@ -107,7 +108,9 @@ export async function postCompanyEmail(from: MailSender, mail: CompanyMail, opts
   if ("error" in people) return people;
   const to = people.to[0];
   const many = people.all.length > 1;
-  const files = mail.files ?? [];
+  const attached = mail.attached?.length ? await readAttached({ env: from.env, sql, companyId: from.companyId ?? "" }, mail.attached) : [];
+  if ("error" in attached) return attached;
+  const files = [...(mail.files ?? []), ...attached];
   if (files.length > MAIL_OUT.files) return { error: `Not sent: an email can have at most ${MAIL_OUT.files} files.` };
   if (files.reduce((n, f) => n + f.data.byteLength, 0) > MAIL_OUT.bytes) return { error: `Not sent: the files of one email can be at most ${MAIL_OUT.bytes / 1024 / 1024} MB together.` };
   // A reply to a copy of someone's own mailbox (copied-mail.ts): Firmkit

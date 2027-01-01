@@ -198,7 +198,7 @@
   // ---------- State ----------
   // busy: null, or the call running ({ what: "go" | "reject" | "save" | "key", label });
   // posted: a post just posted, shown with its links until Next
-  var cards = null, at = 0, done = [], confirmUntil = 0, rejectUntil = 0, editing = false, busy = null, note = null, error = null, answers = {}, texts = {}, stored = {}, codes = {};
+  var cards = null, at = 0, done = [], confirmUntil = 0, rejectUntil = 0, editing = false, busy = null, note = null, error = null, answers = {}, texts = {}, stored = {}, codes = {}, files = {};
   var posted = null, mediaCache = {}, refreshed = {};
   // Text drafted from a customer email arrives between untrusted markers
   // (for the model): shown without them. The edit box gets the stored text
@@ -216,10 +216,13 @@
     // An email's send code: only this view has it, for the founder's press on Send
     var s = r && r._meta && r._meta["com.openpolsia/send"];
     if (s && typeof s === "object") Object.keys(s).forEach(function (k) { if (typeof s[k] === "string") codes[k] = s[k]; });
+    // An email's files, in the order of its File rows: their version, size and page
+    var f = r && r._meta && r._meta["com.openpolsia/files"];
+    if (f && typeof f === "object") Object.keys(f).forEach(function (k) { if (Array.isArray(f[k])) files[k] = f[k]; });
   }
   function editable(c) { return stored[c.id] != null ? stored[c.id] : c.text ? plain(c.text.value) : ""; }
   // An email as its card shows it, without what the founder typed
-  function mailOf(c) { return JSON.stringify([(c.details || []).map(function (x) { return plain(x[1]); }), editable(c)]); }
+  function mailOf(c) { return JSON.stringify([(c.details || []).map(function (x) { return plain(x[1]); }), (files[c.id] || []).map(function (f) { return f.v; }), editable(c)]); }
   function gotResult(r) {
     var s = r && r.structuredContent;
     if (turn) return refresh();
@@ -516,10 +519,18 @@
       if (c.body) card.appendChild(el("p", "body", plain(c.body)));
       if (c.details && c.details.length) {
         var rows = el("div", "rows");
+        var left = c.kind === "email_reply" ? (files[c.id] || []).slice() : [];
         c.details.forEach(function (d) {
           var r = el("div", "row");
           r.appendChild(el("span", "k", d[0]));
-          r.appendChild(el("span", "v", plain(d[1])));
+          var v = el("span", "v", plain(d[1]));
+          // A file of an email: its size, and its page to read it before sending
+          var f = d[0] === "File" && left.shift();
+          if (f) {
+            v.appendChild(document.createTextNode(" (" + Math.max(1, Math.round(f.size / 1024)) + " KB) "));
+            v.appendChild(button("Open", "small", function () { openLink(f.url); }));
+          }
+          r.appendChild(v);
           rows.appendChild(r);
         });
         card.appendChild(rows);
