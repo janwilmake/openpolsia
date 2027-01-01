@@ -316,6 +316,7 @@ export async function runAppCompany(
   // The files of the company's emails (mail-files.ts): only by mailFile, not for a member's other app
   const mailsOwn = deps.companySlug === MAILBOX_COMPANY && /^mail(\/|$)/.test(path ?? (op === "listFiles" ? cleanPath(args[0]) : null) ?? "");
   const audit = (ok: boolean) =>
+    write && op !== "markSeen"
       ? recordAudit(deps.db, { companyId: deps.companyId, kind: "user", actorId: person.userId, label: who.email, via: `app ${app}`.slice(0, 64), signedIn: "app sign-in", action: inbox ? op : tool === "uploadFiles" ? "uploadFile" : tool, detail: op === "moveMail" ? `to ${str(args[1], 20) ?? ""}: ${Array.isArray(args[0]) ? args[0].length : 0} emails` : path ? `path: ${path}` : op === "sendMail" ? `email: ${str((args[0] as { id?: unknown } | null)?.id, 64) ?? ""}` : inbox && /^(sm_[0-9a-f]{20}|(SM|MM|CA)[0-9a-f]{32})$/.test(String(args[0])) ? `id: ${args[0]}` : null, ok })
       : Promise.resolve();
   if (mailsOwn) return (await audit(false), fail("The files of the company's emails aren't open to apps.", 403));
