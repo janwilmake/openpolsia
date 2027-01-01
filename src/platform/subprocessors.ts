@@ -57,7 +57,8 @@ export type SubprocessorId =
   | "unipile"
   | "tiktok-ads"
   | "whatsapp"
-  | "openai-voice";
+  | "openai-voice"
+  | "scrapecreators";
 
 /** Each sub-processor's name (as on the page and in a refusal) and whether
  *  a DPA with it applies (signed, or through its terms). Then dpa: true (the switch then
@@ -90,7 +91,8 @@ export const PROCESSORS: Record<SubprocessorId, { name: string; dpa: boolean }> 
   "unipile": { name: "Unipile", dpa: false },
   "tiktok-ads": { name: "TikTok", dpa: false },
   "whatsapp": { name: "Meta (WhatsApp)", dpa: false },
-  "openai-voice": { name: "OpenAI (AI on the phone)", dpa: true }
+  "openai-voice": { name: "OpenAI (AI on the phone)", dpa: true },
+  "scrapecreators": { name: "ScrapeCreators", dpa: false }
 };
 
 /** The day apps may send their data to "ai-makers" (the makers of

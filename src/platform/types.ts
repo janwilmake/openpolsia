@@ -459,6 +459,9 @@ export interface Env {
    *  (docs/gbp-api-access.md) */
   GBP_CLIENT_ID?: string;
   GBP_CLIENT_SECRET?: string;
+  /** Research (capabilities/research): our key at ScrapeCreators, for every
+   *  company's reads. Not set: the tool says so */
+  SCRAPECREATORS_API_KEY?: string;
   /** Unipile (unipile.ts): founders connect their own LinkedIn, Instagram,
    *  WhatsApp or Telegram login (unofficial, opt-in per account). Off
    *  ("Not available yet") until all three are set. UNIPILE_DSN: the

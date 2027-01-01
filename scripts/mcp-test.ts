@@ -768,6 +768,8 @@ await test("the company tools are exactly the one access level: the old Build to
       "callApp", "useApp",
       // The company's own Linux computer (tools/computer.ts; /mcp/latest only)
       "computer",
+      // Other businesses' public pages, posts and ads (capabilities/research; /mcp/latest only)
+      "research",
       // What the platform covers for the business, and other MCP servers for its gaps (fit.ts)
       "businessFit", "readSkill",
       // How a page looks (app-browser.ts)

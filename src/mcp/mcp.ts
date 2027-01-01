@@ -58,6 +58,7 @@ import { AUTO_ACCOUNT_TOOLS, autoConnectHolds, autoInstructions, autoRefusal, au
 import { heldLine, heldSocials } from "../capabilities/social/join-share";
 import { autoConnectForUser } from "../platform/claude-org";
 import { bashSummary } from "./tools/bash";
+import { RESEARCH_READS } from "../capabilities/research/catalog";
 import { textBooleans } from "./arg-help";
 import { listedTools, resolveCall, shownAnswer } from "./tool-surface";
 import { listedHere } from "./mcp-stable";
@@ -414,6 +415,8 @@ const MASKED_ARGS: Record<string, string[]> = {
   bash: ["command"],
   bashWrite: ["command"],
   computer: ["command"],
+  // Whose page was looked at: may be a person's (capabilities/research; and LOGGED_ARGS)
+  research: ["find", "args", "only"],
   // The company's details: a person's name, contact and address (company-identity.ts)
   // parent: the caller's own structure (company-tree.ts), not for the activity
   updateCompany: ["identity", "postalAddress", "parent"],
@@ -437,7 +440,9 @@ const LOGGED_ARGS: Record<string, string[]> = {
   sendIdeas: ["days", "lang"],
   // Who the founder is (mcp-founder-intro.ts): only theirs
   saveFounderIntro: ["skip"],
-  founderIntro: []
+  founderIntro: [],
+  // Also an argument beside args, where a handle doesn't belong
+  research: ["read", "maxUsd", "company"]
 };
 /** Tools whose path's query is masked: a Stripe path (stripeRequest: the
  *  old name), an app's (callApp) */
@@ -477,6 +482,8 @@ export function argsSummary(args: unknown, tool = ""): string {
     const app: string = (args as any).app;
     args = { ...(args as object), app: app.slice(0, app.indexOf("?")) + "?…" };
   }
+  // research's read: only a name of the catalogue, not an address with a handle in it
+  if (bare(tool) === "research" && args && typeof args === "object" && (args as any).read !== undefined && !RESEARCH_READS.some((r) => r.path === (args as any).read)) args = { ...(args as object), read: "***" };
   // A Stripe or app path's query string can hold customer details (search by email)
   if (STRIPE_PATH_TOOLS.some((t) => bare(t) === bare(tool)) && args && typeof args === "object" && typeof (args as any).path === "string") {
     const path: string = (args as any).path;
@@ -528,6 +535,8 @@ export function errorSummary(answer: McpCallAnswer, tool = "", thrown?: string, 
   // A limit's message can quote the script, and the name of a file that a
   // command makes can be text out of another file
   if (isBash(tool)) msg = msg.replace(/(the command was stopped|this command would|the command couldn't read|can't save)[^]*/, "$1");
+  // What the service said can name whose page it was
+  if (bare(tool) === "research") msg = msg.replace(/<<<UNTRUSTED[^]*/, "***");
   if (thrown) msg += ` (thrown: ${thrown})`;
   // An argument called value, said back
   if (typeof value === "string" && value.length > 3) msg = msg.split(value).join("***");

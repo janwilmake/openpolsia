@@ -142,6 +142,8 @@ export const TOOL_ROLES: Record<string, Need> = {
   setAppEnabled: "admin",
   // It spends the wallet; raising its limit is the owner's (tools/computer.ts)
   computer: "admin",
+  // It spends the wallet (capabilities/research/research.ts)
+  research: "admin",
   setupDomain: "admin",
   removeDomain: "admin",
   setupMailDomain: "admin",
