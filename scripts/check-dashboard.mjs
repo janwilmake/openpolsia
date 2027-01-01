@@ -1242,6 +1242,12 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   // An address with "?ref=" outside quotes stops in zsh, the Mac's default shell: "no matches found"
   const bare = Object.entries(m.GUIDE_PAGES).filter(([, h]) => /mcp add [^"<\n]*https:\/\/[^\s"<]*\?ref=/.test(h.replace(/&quot;/g, '"')));
   check("every page's mcp add command has its address in quotes", bare.length === 0, bare.map(([p]) => p).join(", "));
+  // /email: the services with an MCP server, each linked to its own page, ours marked as ours with when not to pick it; linked from /agents, where Google shows the question
+  check(
+    "/email: seven email services with an MCP server, each with its own page; ours named as ours; linked from /agents",
+    ["resend.com/docs/mcp-server", "developers.mailersend.com/mcp", "sidemail.io/docs/mcp-server/", "elasticemail.com/mcp", "docs.mailtrap.io/for-ai-agents/tools/mcp-server", "github.com/mailgun/mailgun-mcp-server", "postmarkapp.com/lp/mcp", "OpenPolsia (ours)", "Choose one of the seven"].every((t) => m.GUIDE_PAGES["/email"].includes(t)) &&
+      m.GUIDE_PAGES["/agents"].includes('href="/email#mcp-servers"')
+  );
   // Email on an own domain asks for more than a card (paywall.ts mail_domain): the guides say so
   for (const p of ["/email", "/can-claude-build-a-website", "/can-chatgpt-build-a-website", "/can-grok-build-a-website"])
     check(`${p}: email on your domain names the top-up or auto-recharge`, !/\(with a saved card\)|Yes, with a saved card;/.test(m.GUIDE_PAGES[p]) && m.GUIDE_PAGES[p].includes("with a saved card and auto-recharge or a monthly top-up"));

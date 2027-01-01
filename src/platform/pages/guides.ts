@@ -16,7 +16,7 @@
 
 import { REPO_URL, brandOfHost, brandText } from "../brand";
 import { LANG_CODES, landingPath } from "../strings";
-import { CAPABILITIES, NETWORK_STATUS, type Capability } from "./capabilities";
+import { CAPABILITIES, EMAIL_MCP, EMAIL_MCP_CHECKED, NETWORK_STATUS, type Capability } from "./capabilities";
 import { CLIENTS, USES, type ClientGuide, type Support } from "./clients";
 import {
   CHATGPT_LISTING,
@@ -246,6 +246,19 @@ function capabilityPage(k: Capability): string {
           body: `<div class="tbl"><div class="tbl-scroll"><table>${INBOX_NETWORKS.map(([n, what]) => `<tr><td>${n}</td><td>${what}</td></tr>`).join("")}</table></div></div><p class="note">Tools: <code>socialInbox</code>, <code>replySocial</code>. Instagram, Facebook, Threads, WhatsApp and Google reviews: coming soon, after the networks' approval.</p>`
         })
       : "";
+  const services =
+    k.path === "/email"
+      ? section({
+          id: "mcp-servers",
+          h2: "Which email services have an MCP server?",
+          sub: "With an MCP server, your AI can work in your account there. These seven have an official one that sends email. They differ in what else your AI can do.",
+          body: `<div class="tbl"><div class="tbl-scroll"><table><tr><th>Service</th><th>A sending domain</th><th>Email that comes in</th><th>Connecting</th></tr>${EMAIL_MCP.map(
+            ([name, url, domain, inbound, how]) => `<tr><td><a href="${url}" target="_blank" rel="noopener">${name}</a></td><td>${domain}</td><td>${inbound}</td><td>${how}</td></tr>`
+          ).join("")}<tr><td>OpenPolsia (ours)</td><td>Buys one from the chat, or uses yours; checks the DNS records (needs a saved card and auto-recharge or a monthly top-up)</td><td>Reads it and drafts answers you approve</td><td>By URL, then sign in</td></tr></table></div></div>
+    <p class="note"><b>Choose one of the seven</b> when your own software sends the email, or when you send a lot: with us a company sends 20 emails a day, 200 once you have paid, besides its newsletter. <b>Choose OpenPolsia</b> when you also need the website, the domain and payments, and want one connector for all of it. We send through Resend ourselves.</p>
+    <p class="legal">With every service, a domain only works once its DNS records are set where the domain lives. Read on each service's own page, ${EMAIL_MCP_CHECKED}; we didn't test their servers. Names are their owners' trademarks. OpenPolsia is not affiliated with or endorsed by them.</p>`
+        })
+      : "";
   const faq = [...k.faq, ...SHARED_FAQ];
   const body = `
 ${hero({
@@ -268,6 +281,7 @@ ${section({
   h2: "Plans and limits",
   body: `<div class="tbl"><div class="tbl-scroll"><table>${k.facts.map(([w, v]) => `<tr><td>${w}</td><td>${v}</td></tr>`).join("")}</table></div></div><p class="note">All plans: <a href="/pricing">pricing</a>. Every tool: <a href="/docs">docs</a>.</p>`
 })}
+${services}
 ${section({ h2: "How it works", sub: "A connector, a sign-in, and your OK where it matters.", body: HOW_IT_WORKS })}
 ${section({ h2: "Questions", body: faqBlock(faq) })}
 ${section({ h2: "In the AI you already use", body: clientCards(CLIENTS) })}
@@ -316,7 +330,8 @@ function agentsPage(): string {
     ["Do I need an account per AI?", "No. Each client signs in with the same Google account and reaches the same companies."],
     ["Which clients show the views?", `The overview and approvals views (MCP Apps) show in ${CLIENTS.filter((c) => c.apps === "yes").map((c) => c.name).join(", ")}; partly in ${CLIENTS.filter((c) => c.apps === "part").map((c) => c.name).join(", ")}. Elsewhere the same answers come as text.`],
     ["My AI isn't listed", "Any MCP client that adds a remote server (Streamable HTTP) and signs in with OAuth works: dynamic client registration or a Client ID Metadata Document. Use the URL above."],
-    ["Can I use two clients at once?", "Yes. Claude in the browser and Cursor on your laptop work on the same company."]
+    ["Can I use two clients at once?", "Yes. Claude in the browser and Cursor on your laptop work on the same company."],
+    ["Which email services have an MCP server?", 'Resend, MailerSend, Sidemail, Elastic Email, Mailtrap, Mailgun and Postmark each have their own. <a href="/email#mcp-servers">What an AI can do with each</a>.']
   ];
   const body = `
   <section class="sec"><div class="wrap">

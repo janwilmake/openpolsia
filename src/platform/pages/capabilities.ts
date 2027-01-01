@@ -51,6 +51,21 @@ export const NETWORK_STATUS: { id: string; status: "live" | "review"; note: stri
   { id: "facebook", status: "review", note: "A Facebook Page; waiting for Meta's app review" }
 ];
 
+/** "Which email services have an MCP server, so an AI can send email and set
+ *  up domains?" (/email): [name, its own page, adding a sending domain, mail
+ *  that comes in, how it connects]. Each from the service's own page, read
+ *  on EMAIL_MCP_CHECKED; read it again before changing a row. */
+export const EMAIL_MCP_CHECKED = "1 January 2027";
+export const EMAIL_MCP: [string, string, string, string, string][] = [
+  ["Resend", "https://resend.com/docs/mcp-server", "Adds and verifies it", "Reads and answers it", "By URL, then sign in"],
+  ["MailerSend", "https://developers.mailersend.com/mcp", "Adds it, gives the DNS records, verifies it", "Sets up routes that forward it", "By URL, then sign in"],
+  ["Sidemail", "https://sidemail.io/docs/mcp-server/", "Manages sending domains", "Shows what came in", "By URL, then sign in"],
+  ["Elastic Email", "https://elasticemail.com/mcp", "Adds it, gives the DNS records, verifies it", "Sets up routes for it", "By URL, with an API key or a sign-in"],
+  ["Mailtrap", "https://docs.mailtrap.io/for-ai-agents/tools/mcp-server", "Adds it and gives the DNS records", "Reads and answers it", "Runs on your computer, with an API token"],
+  ["Mailgun", "https://github.com/mailgun/mailgun-mcp-server", "Shows the DNS records and checks them again; adding a domain isn't in its list", "Changes existing routes", "Runs on your computer, with an API key"],
+  ["Postmark", "https://postmarkapp.com/lp/mcp", "Not in its list of tools", "Not in its list of tools", "Runs on your computer, with a server token"]
+];
+
 export const CAPABILITIES: Capability[] = [
   {
     path: "/website",
@@ -113,7 +128,7 @@ export const CAPABILITIES: Capability[] = [
     ic: "mail",
     colors: ["#9fc2ff", "#2c5fb8", "#0a1838"],
     title: "Company email your AI reads and answers | OpenPolsia",
-    description: "A company email address from day one, email on your own domain, and an AI that drafts replies you approve. Apps can send email too.",
+    description: "A company address from day one, email on your own domain, and an AI that drafts replies you approve. Plus: which email services have an MCP server.",
     h1: "Company email your AI reads and answers",
     bullets: ["An address from day one; your own domain later", "Reply drafts wait for your OK", "Your apps send email too"],
     mock: {
