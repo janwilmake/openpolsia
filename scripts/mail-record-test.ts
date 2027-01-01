@@ -12,7 +12,8 @@ import {
 } from "../src/capabilities/email/mail-record";
 import { mailNumbers, mailNumbersForAi, mailNumbersLine, mailRecordOverview } from "../src/capabilities/email/mail-numbers";
 import { CompanyDO } from "../src/platform/company-do";
-import { APP_MAIL_SQL, COMPANY_MAIL_PAUSE, CompanyAppMail } from "../src/capabilities/email/app-mail";
+import { APP_MAIL_SQL, CompanyAppMail } from "../src/capabilities/email/app-mail";
+import { COMPANY_MAIL_PAUSE } from "../src/capabilities/email/mail-pause";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
 import { forgetPaidAccounts } from "../src/platform/paid-limits";
 
@@ -357,6 +358,7 @@ await test("the company's own email pauses itself to people who never wrote: 3 p
       ctx: { storage: { sql, get: async () => "c1" }, waitUntil: (p: Promise<unknown>) => void waits.push(p) },
       regionGate: async () => {},
       ensureInit: async () => {},
+      hasApps: () => true,
       copyMailSoon: () => {},
       appMailPausedAlert: async (...a: unknown[]) => void told.push(a)
     });
@@ -383,7 +385,7 @@ await test("the company's own email pauses itself to people who never wrote: 3 p
   assert.deepEqual(c.told, [[c.paused(), false, true]], "the founder and the owner, once");
   // Back on: what came back so far is forgiven, a late one counts again
   const late = await c.mailed("late@x.example");
-  assert.deepEqual(c.mail.unpause(), { ok: true, wasPaused: true });
+  assert.deepEqual(await c.self.appMailSetPaused(false), { ok: true, wasPaused: true });
   assert.equal(c.paused(), null);
   await c.mailed("e@x.example", "bounced");
   assert.equal(c.paused(), null);
@@ -406,10 +408,10 @@ await test("the company's own email pauses itself to people who never wrote: 3 p
   assert.match(String(c.paused()), /^1 person marked/);
   // Lifting only its own pause keeps what its apps' email got back
   c.sql.exec("INSERT INTO app_mail_event (at, kind, address) VALUES (?, 'bounce', 'app@x.example')", Date.now());
-  c.mail.unpause();
+  await c.self.appMailSetPaused(false);
   assert.equal(c.sql.exec("SELECT 1 FROM app_mail_event").toArray().length, 1);
   c.mail.pause("apps.", Date.now(), true);
-  c.mail.unpause();
+  await c.self.appMailSetPaused(false);
   assert.equal(c.sql.exec("SELECT 1 FROM app_mail_event").toArray().length, 0);
   // In the trash: counted, not paused (nobody could be told)
   c = company();
@@ -427,7 +429,7 @@ await test("the company's own email pauses itself to people who never wrote: 3 p
   for (let i = 0; i < 2; i++) {
     await c.mailed(`spam${i}@x.example`, "complained");
     await Promise.all(c.waits);
-    c.mail.unpause();
+    await c.self.appMailSetPaused(false);
     await new Promise((done) => setTimeout(done, 5));
   }
   assert.equal(alerts.prepare("SELECT COUNT(*) AS n FROM alert_log").get()!.n, 2);

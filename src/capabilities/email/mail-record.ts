@@ -17,7 +17,7 @@
 //   the domain is removed (a bad record isn't wiped by starting again), and
 //   go with the owner's account (account.ts).
 // - What came back for the company's own email also pauses it to people who
-//   never wrote (companyMailCounts; app-mail.ts COMPANY_MAIL_PAUSE): from
+//   never wrote (mail-pause.ts): from
 //   the emails themselves, not from the steps.
 // - Not known: what happened to email sent before this was deployed; replied
 //   is NULL for the days before replies were counted (unknown, not 0).
@@ -187,27 +187,6 @@ export function recordEvent(sql: any, resendId: string, what: "delivered" | "bou
     const after = at - row.at;
     add(sql, row.day, row.domain, row.kind, ["bounced", ...(after <= 3 * 60_000 ? (["bounced_3m"] as const) : []), ...(after <= 30 * 60_000 ? (["bounced_30m"] as const) : [])]);
   });
-}
-
-/** The company's own email (sendMail, replies), in different people: mailed
- *  and bounced since a time, and who marked one as spam in sentDays (a
- *  complaint can come days later). Forgiven ones (2) no longer count. */
-export function companyMailCounts(sql: any, since: number): { people: number; bounced: number; complained: number } {
-  const row = sql
-    .exec(
-      `SELECT COUNT(DISTINCT CASE WHEN at >= ?1 THEN address END) AS people, COUNT(DISTINCT CASE WHEN at >= ?1 AND bounced = 1 THEN address END) AS bounced,
-         COUNT(DISTINCT CASE WHEN complained = 1 THEN address END) AS complained
-       FROM mail_sent WHERE kind IN ('reply', 'first_contact')`,
-      since
-    )
-    .toArray()[0];
-  return { people: Number(row.people), bounced: Number(row.bounced), complained: Number(row.complained) };
-}
-
-/** The company's email is turned back on (app-mail.ts unpause): what came
- *  back so far no longer pauses it. The day counts stay. */
-export function forgiveCompanyMail(sql: any): void {
-  for (const what of ["bounced", "complained"]) sql.exec(`UPDATE mail_sent SET ${what} = 2 WHERE ${what} = 1 AND kind IN ('reply', 'first_contact')`);
 }
 
 /** Someone unsubscribed: counted for the last email of that kind they got
