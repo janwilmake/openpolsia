@@ -314,7 +314,7 @@ export function billingV3HTML(v: BillingV3View, brand: Brand = DEFAULT_BRAND): s
   // Nothing asked for and nothing running: paying for use comes first, a fixed amount a month is the extra
   const payg = !v.card && !v.monthly && !v.monthlyAsk;
   const card = `<section class="card${payg ? " feat" : ""}" id="add-card">
-<h3>${v.card ? "Top up and auto-recharge" : "Add a card"}</h3>
+${payg ? "<h2>Add a card</h2>" : `<h3>${v.card ? "Top up and auto-recharge" : "Add a card"}</h3>`}
 ${v.card ? "" : `<p class="note">Companies are free. Add a card only when you want something that needs one, and pay for what you use.</p>\n`}<form method="post" action="/billing"><input type="hidden" name="op" value="topup">
 <div class="row"><span class="muted">${v.card ? "Top up" : "First top-up"}</span>${moneyInput(v.card ? "Pay (USD)" : "Pay and save a card (USD)", `name="amount" type="number" min="10" max="1000" value="20"`)}
 <label class="check"><input type="checkbox" name="auto" value="1"${v.autoOn || !v.card ? " checked" : ""}> Auto-recharge: below $5, add $20</label></div>
@@ -503,11 +503,11 @@ function monthlyHTML(v: BillingV3View, brand: Brand, first = true): string {
   if (!mo) {
     const ask = v.monthlyAsk ?? 50;
     return `<section class="card${first ? " feat" : ""}">
-${first ? "<h2>Monthly top-up</h2>" : "<h3>Monthly top-up<small>optional</small></h3>"}
+<h2>Monthly top-up</h2>
 <form method="post" action="/billing"><input type="hidden" name="op" value="monthly"><input type="hidden" name="act" value="set">
 <div class="row">${amount(ask, "Add to your wallet each month")}<button type="submit" class="${first ? "pri" : "sec"}">${first ? `Start ${escapeHtml(m(ask))} a month` : "Start"}</button></div>
 <div class="row">${mandateBox(brand)}</div></form>
-<p class="note">First charge now${v.card ? ", on your saved card" : `; $${v.bonusUsd ?? 5} bonus on your first card`}. Change, pause or stop any time.</p>
+<p class="note">${first ? "" : "Optional. "}First charge now${v.card ? ", on your saved card" : `; $${v.bonusUsd ?? 5} bonus on your first card`}. Change, pause or stop any time.</p>
 </section>`;
   }
   const state =

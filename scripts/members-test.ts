@@ -1828,6 +1828,8 @@ await test("takeover without a card: a company with a phone, email on its own do
   assert.match(plain, /<button type="submit" class="primary">Take over papa<\/button>/);
   assert.doesNotMatch(plain, /Until you add a card|\/billing/);
   // What needs one: named, and still no card asked for
+  needCard.c38 = [{ app: "site", pages: false }];
+  assert.ok((await page()).includes("<li>Until you add a card, this pauses: the website.</li>"), "a website its code renders stops whole");
   needCard.c38 = [{ app: "crm", pages: false }, { app: "site", pages: true }];
   main.prepare(`INSERT INTO company_usage (company_id, month, app, metric, amount) VALUES ('c38', ?, 'crm', 'fetches', 3)`).run(nowIso.slice(0, 7));
   main.prepare(`INSERT INTO phone_number (sid, company_id, number, country, type, monthly_micros, paid_until, created_at, updated_at) VALUES ('PN8', 'c38', '+31971', 'NL', 'mobile', 1, ?, ?, ?)`).run(nowIso, nowIso, nowIso);
@@ -1843,7 +1845,9 @@ await test("takeover without a card: a company with a phone, email on its own do
   assert.ok(again.data.moves.withoutCard.includes(said), "and the old owner's AI");
   // With a card: nothing pauses
   setPaid(main, "u131");
-  const now = new URL(again.data.url).pathname;
+  const carded = await tool(maker.token, "members", { action: "invite", email: "noor@example.com", role: "owner", company: "papa" });
+  assert.deepEqual(carded.data.moves, again.data.moves, "the old owner doesn't learn whether they have a card");
+  const now = new URL(carded.data.url).pathname;
   assert.doesNotMatch(await (await call(ORIGIN + now, { headers: { cookie } })).text(), /Until you add a card/);
   main.exec(`DELETE FROM wallet WHERE user_id = 'u131'; DELETE FROM monthly_topup WHERE user_id = 'u131'`);
   const done = await takeOver(now, cookie, false);

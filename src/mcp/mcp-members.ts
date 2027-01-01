@@ -79,7 +79,7 @@ import { LINKS_LATER, PASSES_LATER, teamLinksOff, teamShrank } from "../platform
 import { requireResend } from "../platform/dpa-waits";
 import { attestations, customerDataSince } from "../platform/customer-data";
 import { GATE_GRACE_DAYS, autoChargeOf } from "../platform/pricing";
-import { meterPhoneUsage } from "../capabilities/phone/phone";
+import { meterPhoneUsage, phoneHandedOver } from "../capabilities/phone/phone";
 import { shownAction, workingTools } from "./tool-surface";
 import { ACTIVITY_MAX, readActivity, recordAudit, type SignIn, signInOf } from "../platform/audit";
 import { endOthers } from "../platform/connect-back";
@@ -267,10 +267,11 @@ async function withoutCard(env: Env, companyId: string, c: HandoverCarries): Pro
     : await Promise.resolve()
         .then(() => stubOf(env, companyId).appsNeedCard())
         .catch((e) => (console.error("handover: apps not read", String(e).slice(0, 120)), null));
-  const whole = (apps ?? []).filter((a) => !a.pages).map((a) => a.app);
+  const whole = (apps ?? []).filter((a) => !a.pages && a.app !== "site").map((a) => a.app);
   const what = [
     ...(apps === null ? ["apps that need a card"] : []),
     ...(apps?.some((a) => a.pages) ? ["the website's forms and sign-in (its pages stay up)"] : []),
+    ...(apps?.some((a) => a.app === "site" && !a.pages) ? ["the website"] : []),
     ...(whole.length ? [`the app${whole.length === 1 ? "" : "s"} ${list(whole)}`] : []),
     ...(c.calls && !old ? ["what its apps fetch from other sites"] : []),
     ...(c.phone ? ["its phone"] : []),
@@ -296,11 +297,12 @@ function paymentsLine(c: HandoverCarries, to: "owner" | "new"): string {
       : "Live payments: you set them up in your own name (setupPayments).";
 }
 
-/** What moves, for the old owner (the tool's answer). */
-function movesForOwner(c: HandoverCarries, pauses: string | null) {
+/** What moves, for the old owner (the tool's answer). cardless: withoutCard,
+ *  the same whether the other has a card: that is not theirs to know. */
+function movesForOwner(c: HandoverCarries, cardless: string | null) {
   return {
     plan: planLine("owner"),
-    ...(pauses ? { withoutCard: `The new owner reads: "${pauses}"` } : {}),
+    ...(cardless ? { withoutCard: `If the new owner has no card, they read: "${cardless}"` } : {}),
     wallet: "Usage so far is booked to the founder's wallet. The rest of this month: the included amount only. From next month: the new owner's wallet pays its phone and app usage.",
     payments: paymentsLine(c, "owner"),
     ...(c.domains.length
@@ -659,7 +661,8 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     const blockers = await transferBlockers(db, c.id, p.user_id);
     if (blockers.length) return fail(`Not yet: the company can't go to ${p.email} until this is settled.`, { blockers });
     const carries = await transferCarries(db, c.id, p.user_id);
-    const pauses = (await autoChargeOf(db, p.user_id)).ready ? null : await withoutCard(env, c.id, carries);
+    const cardless = await withoutCard(env, c.id, carries);
+    const pauses = (await autoChargeOf(db, p.user_id)).ready ? null : cardless;
     if (!(await reserveDailyLimit(db, `team_transfer:${c.id}`, TRANSFERS_PER_DAY))) return fail(`Limit: ${TRANSFERS_PER_DAY} transfer proposals a day. Try again tomorrow (UTC).`);
     const token = randomToken("opxf_");
     const now = Date.now();
@@ -675,7 +678,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       url,
       expiresAt: new Date(now + TRANSFER_TTL_MS).toISOString(),
       emailed,
-      moves: movesForOwner(carries, pauses),
+      moves: movesForOwner(carries, cardless),
       note: `${emailed ? "We emailed them the link." : "The email didn't go out: give them the link yourself."} Nothing changes until they accept, signed in. cancelTransfer withdraws it.`
     });
   };
@@ -689,7 +692,8 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
     const blockers = await transferBlockers(db, c.id, known?.id ?? null, email);
     if (blockers.length) return fail(`Not yet: the company can't go to ${email} until this is settled.`, { blockers });
     const carries = await transferCarries(db, c.id, known?.id ?? null, email);
-    const pauses = known && (await autoChargeOf(db, known.id)).ready ? null : await withoutCard(env, c.id, carries);
+    const cardless = await withoutCard(env, c.id, carries);
+    const pauses = known && (await autoChargeOf(db, known.id)).ready ? null : cardless;
     const limit = await takeInvite(db, c.id, userId);
     if (limit) return fail(limit);
     if (!(await reserveDailyLimit(db, `team_transfer:${c.id}`, TRANSFERS_PER_DAY))) return fail(`Limit: ${TRANSFERS_PER_DAY} handovers a day. Try again tomorrow (UTC).`);
@@ -708,7 +712,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       url,
       expiresAt: new Date(now + INVITE_TTL_MS).toISOString(),
       emailed,
-      moves: movesForOwner(carries, pauses),
+      moves: movesForOwner(carries, cardless),
       note: `${emailed ? "We emailed them the link." : "The email didn't go out: give them the link yourself."} Only ${email} can accept it (signed in with Google or a sign-in link we email them); then they own "${c.name}" at once, and choose whether you stay as an admin. Nothing changes until then. revoke (their email) withdraws it.`
     });
   };
@@ -1620,6 +1624,8 @@ export async function afterTransfer(env: Env, companyId: string, name: string, f
   // Access first, and what of it failed told at once: the calls below can
   // take long, and this runs after the page's answer
   if (failed.length) await alertFailed("access");
+  // Nobody to pay for calls: the phone stops now (phone.ts; else at its next check)
+  await step("stopping the phone of an owner without a card", () => phoneHandedOver(env, companyId));
   await step("the company's owner address", () => stub.teamOwner(to.email, to.name || ""));
   await step("closing the old owner's live Stripe cards", () => stub.teamCloseCards([...STRIPE_OWNER_ACTIONS, ADS_CAMPAIGN_ACTION, POST_RULE_ACTION], "Closed: the company changed owner. The new owner asks again if they want it."));
   // The old owner's posting rule (post-rule.ts) goes, so it can't come back after a hand-back

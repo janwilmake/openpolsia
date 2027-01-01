@@ -286,7 +286,8 @@ import {
   MAIN_CLASS,
   MAIN_OBJECT,
   validObjectName,
-  validClassName
+  validClassName,
+  hasWebsite
 } from "./app-serve";
 import { hostOp, hostStub, type AppHostStub } from "./app-host";
 import { codeId, copyTag, nearOn, type BuiltCode } from "./app-copies";
@@ -3287,12 +3288,15 @@ export class CompanyApps {
   }
 
   /** The handover's page: the live apps that stop without a saved card
-   *  (freeWorkerNeeds). pages: its website pages stay up (codePaused) */
+   *  (freeWorkerNeeds). pages: it is the website and its pages stay up, served
+   *  from its files (app-serve.ts hasWebsite; one its code renders stops whole) */
   needCard(): { app: string; pages: boolean }[] {
     const out: { app: string; pages: boolean }[] = [];
     for (const a of [...this.sql.exec("SELECT name, production_version FROM app WHERE disabled_at IS NULL ORDER BY name")] as { name: string; production_version: string | null }[]) {
       const v = this.version(a.production_version);
-      if (v && this.freeNeedsOf(v)) out.push({ app: a.name, pages: a.name === MAIN_APP });
+      if (!v || !this.freeNeedsOf(v)) continue;
+      const assets = this.configOf(v)?.assets;
+      out.push({ app: a.name, pages: a.name === MAIN_APP && hasWebsite({ files: this.metaOf(v).files, ...(assets ? { assets } : {}) }) });
     }
     return out;
   }

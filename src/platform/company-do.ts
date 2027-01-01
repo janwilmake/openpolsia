@@ -788,6 +788,8 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** The live apps that stop when its owner has no saved card (mcp-members.ts, a handover) */
   async appsNeedCard(): Promise<{ app: string; pages: boolean }[]> {
+    await this.regionGate();
+    if (!this.hasApps()) return [];
     await this.ensureInit();
     return this.apps.needCard();
   }

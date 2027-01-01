@@ -973,6 +973,7 @@ await test("a worker app that needs the card (here: email), without one: paused,
   try {
     await t.deploy(MAIN_APP, { "index.js": WORKER_APP, "index.html": "<h1>files</h1>", "openpolsia.json": '{"email": true}' });
     await t.deploy("api", { "index.js": WORKER_APP, "openpolsia.json": '{"email": true}' });
+    assert.deepEqual((t.c.apps as any).needCard(), [{ app: "api", pages: false }, { app: MAIN_APP, pages: true }], "what a handover's page names");
     // The plan ends (the DO's tier is cached for 5 minutes: drop it)
     (t.c.apps as any).o.isPaid = async () => false;
     (t.c.apps as any).paidCache = null;
