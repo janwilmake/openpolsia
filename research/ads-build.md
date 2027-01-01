@@ -90,6 +90,7 @@ Migration `0090_ads_landing_notice.sql`.
    - It reserves the total cap from the wallet, as one ledger row (`ads`, `ads:hold:<id>`), only when the available balance covers it.
    - It makes the account and the campaign at the network, every object PAUSED.
    - With `ADS_LIVE` on, the campaign is switched on. Otherwise it stays paused (reason "waiting") until we enable ads and the founder resumes it.
+   - A campaign only an admin approved (admin `approve`, a test on our own company) is never switched on: `clickedApproval` asks for the owner's own approval of this version, at launch and at resume.
 4. The 15-minute tick (`adsTick`):
    - It reads lifetime cost, impressions, clicks and conversions.
    - It records what the campaign used of the reservation: network cost + 10%, never more than reserved. What the network spends past that is ours (`overage_micros`).

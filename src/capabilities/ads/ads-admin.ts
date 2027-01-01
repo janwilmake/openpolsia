@@ -54,6 +54,7 @@ import {
   type CampaignRow
 } from "./ads";
 import { acceptLanding } from "./ads-landing";
+import { ADMIN_TEST } from "./ads-approval";
 import { ADS_STRIPE_EVENTS } from "./ads-stripe-hook";
 import { banPerson, bannedReason, founderStanding, holdOf, linkedUsers } from "./ads-risk";
 import { snapAuthorizeUrl, snapExchangeCode } from "./ads-snap";
@@ -326,7 +327,7 @@ export async function handleAdsAdmin(request: Request, env: Env, url: URL, actor
         const moved = await env.DB.prepare(`UPDATE ad_campaign SET status = 'approved', approved_at = ?1, approved_by = (SELECT user_id FROM "company" WHERE id = ?3), updated_at = ?1 WHERE id = ?2 AND status IN ('draft', 'proposed')`).bind(new Date().toISOString(), row.id, row.company_id).run();
         if (!moved.meta?.changes) return json({ error: `It is ${row.status}` }, 400);
         await env.DB.prepare(`INSERT INTO ad_approval (campaign_id, spec_hash, company_id, user_id, declarations, consumer, created_at, emailed_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)`)
-          .bind(row.id, row.spec_hash, row.company_id, actor.userId, JSON.stringify(["admin test on our own company"]), new Date().toISOString(), new Date().toISOString())
+          .bind(row.id, row.spec_hash, row.company_id, actor.userId, ADMIN_TEST, new Date().toISOString(), new Date().toISOString())
           .run();
         const out = await launchCampaign(e, row.company_id, row.id);
         return json(out.ok ? { campaign: adminView(out.row) } : { error: out.error }, out.ok ? 200 : 400);

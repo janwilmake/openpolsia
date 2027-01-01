@@ -55,7 +55,7 @@ import { googleAds } from "./ads-google";
 import { metaAds } from "./ads-meta";
 import { snapAds } from "./ads-snap";
 import { cutOffTransfers, tiktokAds, TIKTOK_AGE_MINS, TIKTOK_MIN } from "./ads-tiktok";
-import { approvalFor, sendApprovalEmail, GOOGLE_THIRD_PARTY_GUIDE } from "./ads-approval";
+import { approvalFor, clickedApproval, sendApprovalEmail, GOOGLE_THIRD_PARTY_GUIDE } from "./ads-approval";
 import { campaignsForKeys, NOTICE, noticeHostOf, noticeHostsOf, noticeKeys, siteKeyOfUrl, tellNotice, type NoticeRow, type SiteKeyCache } from "./ads-notice";
 import { checkLanding, landingOf, landingsDue, ourSite } from "./ads-landing";
 import { kycOf, screenFounder } from "./ads-kyc";
@@ -784,7 +784,7 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
     await save(done);
     const notes = made.notes.join(" ");
     // 3. On, when ads are live
-    const mayRun = adsLive(env) && !adsKilled(env) && !net.pausedOnly?.(env) && (await cleared(db, (await getCampaign(db, companyId, id))!, now));
+    const mayRun = adsLive(env) && !adsKilled(env) && !net.pausedOnly?.(env) && (await clickedApproval(db, row)) && (await cleared(db, (await getCampaign(db, companyId, id))!, now));
     // A start date ahead: the cron switches it on that day
     const later = !!row.start_date && row.start_date > dayOf(now);
     // Only with its ad made (Meta without our Page, Snapchat without our Public Profile: not yet)
@@ -1110,6 +1110,7 @@ export async function resumeCampaign(env: AdsEnv, row: CampaignRow, now = Date.n
   if (adsKilled(env)) return { ok: false, error: "Ads are switched off platform-wide for now." };
   const pausedOnly = NETWORKS[row.network].pausedOnly?.(env);
   if (pausedOnly) return { ok: false, error: pausedOnly };
+  if (!(await clickedApproval(env.DB, row))) return { ok: false, error: "The founder didn't approve it on its confirm page (an admin's test): it stays paused. Propose a new campaign." };
   if (row.end_date && row.end_date < dayOf(now)) return { ok: false, error: "Its end date passed; stop it and draft a new one." };
   const ok = await eligible(env, row.company_id);
   if (!ok.ok) return ok;

@@ -1824,8 +1824,26 @@ await test("our own company (ADS_SHARED_ACCOUNT_COMPANY) also lands on firmkit.a
   assert.ok((await snapshotLanding(reads(), o)).ok);
 });
 
+await test("an admin's test approval never spends, also with ADS_LIVE on: made paused, and neither the founder's agent nor an admin resumes it; the owner's click on the confirm page does go live", async () => {
+  reset();
+  const d = fresh(500, 30);
+  const e = env(d, { ADS_LIVE: "1", ADMIN_EMAILS: String((d.db.prepare(`SELECT email FROM "user" WHERE id = 'u1'`).get() as any).email) });
+  const url = new URL("https://openpolsia.com/admin/api/ads/campaign");
+  const admin = async (body: unknown) => (await handleAdsAdmin(new Request(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), e, url, { userId: "u1", label: "token:t1" }))!;
+  const made = ((await draftCampaign(e, company, googleDraft)) as any).row;
+  assert.equal((await admin({ action: "approve", id: made.id })).status, 200);
+  const row = (await getCampaign(e.DB, "c1", made.id))!;
+  assert.deepEqual([row.status, row.pause_reason, row.live], ["paused", "waiting", 0]);
+  for (const by of ["founder", "admin"] as const) assert.match(((await resumeCampaign(e, row, Date.now(), by)) as any).error, /didn't approve it on its confirm page/);
+  await adsTick(e);
+  assert.equal((await getCampaign(e.DB, "c1", made.id))!.status, "paused");
+  const clicked = await approved(e);
+  assert.ok((await approveCampaign(e, "c1", clicked.id, clicked.spec_hash) as any).result);
+  assert.equal((await getCampaign(e.DB, "c1", clicked.id))!.status, "active");
+});
+
 await test("production: real ad spend (ADS_LIVE) is on for our own company only", () => {
-  const vars = JSON.parse(readFileSync(new URL("../wrangler.json", import.meta.url), "utf8")).env.prod.vars;
+  const vars = JSON.parse(readFileSync("wrangler.json", "utf8")).env.prod.vars;
   assert.deepEqual([vars.ADS_LIVE, vars.ADS, vars.ADS_SHARED_ACCOUNT_COMPANY], ["1", OUR_COMPANY_ID, OUR_COMPANY_ID]);
 });
 
