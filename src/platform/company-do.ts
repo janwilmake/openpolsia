@@ -2074,9 +2074,11 @@ export class CompanyDO extends DurableObject<Env> {
    *  goes ahead of its post (ms), or null. */
   private nextPostAt(): number | null {
     const at = nextScheduledPostAt(this.ctx.storage.sql);
-    const next = Math.min(Math.max(Math.min(at ?? Infinity, nextMailAt(this.ctx.storage.sql) ?? Infinity), this.postsWaitUntil), this.uploadAt() ?? Infinity);
+    const next = Math.min(at === null ? Infinity : Math.max(at, this.postsWaitUntil), this.uploadAt() ?? Infinity, this.mailAt());
     return next < Infinity ? next : null;
   }
+  private mailWaitUntil = 0;
+  private mailAt = () => Math.max(nextMailAt(this.ctx.storage.sql) ?? Infinity, this.mailWaitUntil);
   private uploadsWaitUntil = 0;
   private uploadAt(): number | null {
     const at = nextUploadAt(this.ctx.storage.sql);
@@ -2930,10 +2932,16 @@ export class CompanyDO extends DurableObject<Env> {
     // which the restart hands back to the founder); then the alarm for the next
     try {
       await this.postScheduled();
-      if ((nextMailAt(this.ctx.storage.sql) ?? Infinity) <= Date.now()) await (await late()).sendPlannedMail(await this.mcpDeps(), this.apps);
     } catch (e) {
       this.postsWaitUntil = Date.now() + POSTS_RETRY_MS;
       console.error("scheduled posts failed", String(e).slice(0, 200));
+    }
+    // The mail app's planned emails (mailbox-send.ts)
+    try {
+      if (this.mailAt() <= Date.now()) await (await late()).sendPlannedMail(await this.mcpDeps(), this.apps);
+    } catch (e) {
+      this.mailWaitUntil = Date.now() + POSTS_RETRY_MS;
+      console.error("planned emails failed", String(e).slice(0, 200));
     }
     const nextPost = this.nextPostAt();
     if (nextPost !== null) {

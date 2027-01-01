@@ -724,7 +724,7 @@ await test("mail: our own company's mail app reads the company's emails for the 
       return (await runAppCompany(f.deps, { app: t.app, env: o.env ?? "production", creds, op: o.op ?? "sendMail", args: [o.op ? "z" : { id: "new1", to: [] }] })) as any;
     };
     for (const who of [ADMIN, MEMBER]) assert.match((await press(who)).error, /sendMail needs the owner/);
-    assert.match((await press(OWNER, { ai: true })).error, /Only the owner can send/);
+    assert.match((await press(OWNER, { ai: true })).error, /only the owner's own press/);
     assert.equal((await press(OWNER, { method: "GET" })).status, 403);
     assert.equal((await press(OWNER, { site: "same-site" })).status, 401);
     assert.equal((await press(OWNER, { app: "admin" })).status, 404);
@@ -733,11 +733,11 @@ await test("mail: our own company's mail app reads the company's emails for the 
     // Taking a planned one back: the same; the formatted version: the owner, no AI
     for (const op of ["cancelMail", "mailHtml"]) {
       assert.match((await press(ADMIN, { op })).error, /needs the owner/);
-      assert.match((await press(OWNER, { op, ai: true })).error, /Only the owner|isn't for an AI/);
+      assert.match((await press(OWNER, { op, ai: true })).error, /only the owner|isn't for an AI/);
       assert.equal((await press(OWNER, { op, app: "admin" })).status, 404);
       assert.match((await press(OWNER, { op })).error, /isn't planned|no formatted version/);
     }
-    assert.match((await press(OWNER, { op: "cancelMail", method: "GET" })).error, /Only the owner/);
+    assert.match((await press(OWNER, { op: "cancelMail", method: "GET" })).error, /only the owner/);
     // Moving and read: the owner, in the live mail app
     const move = async (email: string, args: unknown[], op = "moveMail", app: string = APP_COMPANY_MAIL.app) =>
       (await runAppCompany(f.deps, { app, env: "production", creds: credsOf(new Headers({ cookie: `${COMPANY_PASS.cookie}=${await passFor(email, { co: f, app })}`, "sec-fetch-site": "same-origin" }), "POST"), op, args })) as any;

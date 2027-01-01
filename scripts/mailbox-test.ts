@@ -373,16 +373,15 @@ await test("the mail app's Send: to, cc and bcc in one email with its files, kep
     c.sql.exec("UPDATE email SET needs_reply = 1 WHERE id = ?", a2);
     const plan = { id: "p1", sendAt, answers: a2, cc: ["bob@y.example"], files: [{ name: "x.txt", data }] };
     for (let i = 0; i < 2; i++) assert.deepEqual((await send(plan)).data, { sent: false, planned: sendAt, id: "p1" });
-    assert.equal((await send({ id: "p1" })).status, 409, "not beside its plan");
     assert.deepEqual([calls.length, left(), nextMailAt(c.sql), c.get("SELECT COUNT(*) AS n FROM email WHERE id = 'p1'").n, c.get("SELECT needs_reply AS n FROM email WHERE id = ?", a2).n], [asked, quota, Date.parse(sendAt), 0, 1]);
     const has = () => [...stored.keys()].some((k) => k.endsWith("mail/p1/1.txt"));
-    assert.deepEqual(plannedMail(c.sql).map((p: any) => [p.id, p.sendAt, p.files.length, p.failed, p.unsure]), [["p1", sendAt, 1, null, false]]);
+    assert.deepEqual(plannedMail(c.sql, 200).map((p: any) => [p.id, p.sendAt, p.files.length, p.failed, p.unsure]), [["p1", sendAt, 1, null, false]]);
     assert.equal(has(), true);
     await sendPlanned(sender, at);
     assert.equal(calls.length, asked, "not before its time");
     assert.deepEqual([((await cancelMail(at, "f1")) as any).status, ((await cancelMail(at, "nope")) as any).status], [409, 404]);
     assert.ok(((await cancelMail(at, "p1")) as any).ok);
-    assert.deepEqual([has(), filesOf(c.sql, ["p1"]).size, plannedMail(c.sql).length, nextMailAt(c.sql)], [false, 0, 0, null]);
+    assert.deepEqual([has(), filesOf(c.sql, ["p1"]).size, plannedMail(c.sql, 200).length, nextMailAt(c.sql)], [false, 0, 0, null]);
 
     // At its time, without an answer from Resend: unsure, not to be taken back, and the same key again
     assert.equal((await send(plan)).data.sent, false);
@@ -390,22 +389,42 @@ await test("the mail app's Send: to, cc and bcc in one email with its files, kep
     due();
     answer = () => Promise.reject(new Error("lost"));
     await sendPlanned(sender, at);
-    assert.deepEqual(plannedMail(c.sql).map((p: any) => [!!p.failed, p.unsure]), [[true, true]]);
+    assert.deepEqual(plannedMail(c.sql, 200).map((p: any) => [!!p.failed, p.unsure]), [[true, true]]);
     assert.ok(nextMailAt(c.sql)! > Date.now() && ((await cancelMail(at, "p1")) as any).status === 409);
     answer = () => Response.json({ id: `re${calls.length}` });
     due();
     await sendPlanned(sender, at);
     assert.equal(calls.at(-1)!.key, calls.at(-2)!.key);
-    assert.deepEqual([calls.at(-1)!.body.cc, calls.at(-1)!.body.attachments.length, plannedMail(c.sql).length, nextMailAt(c.sql), c.get("SELECT needs_reply AS n FROM email WHERE id = ?", a2).n, filesOf(c.sql, ["p1"]).get("p1")?.length], [["bob@y.example"], 1, 0, null, 0, 1]);
+    assert.deepEqual([calls.at(-1)!.body.cc, calls.at(-1)!.body.attachments.length, plannedMail(c.sql, 200).length, nextMailAt(c.sql), c.get("SELECT needs_reply AS n FROM email WHERE id = ?", a2).n, filesOf(c.sql, ["p1"]).get("p1")?.length], [["bob@y.example"], 1, 0, null, 0, 1]);
 
-    // Refused at its time: it stays and says why, isn't tried again, and can be taken back
+    {
+    // Changed: the new one in its place, with a file it has. Sent now: no plan any more, and its own files
+    assert.equal((await send({ id: "p3", sendAt, files: [{ name: "x.txt", data }, { name: "y.txt", data }] })).data.sent, false);
+    const after = new Date(Date.parse(sendAt) + HOUR).toISOString();
+    assert.equal((await send({ id: "p3", sendAt: after, files: [{ email: "p3", n: 2 }] })).data.planned, after);
+    assert.deepEqual(plannedMail(c.sql, 1).map((p: any) => [p.sendAt, p.files.map((f: any) => f.name), p.body, p.cut]), [[after, ["y.txt"], "1", true]]);
+    assert.equal((await send({ id: "p3", files: [{ email: "p3", n: 1 }] })).data.sent, true);
+    assert.deepEqual([plannedMail(c.sql, 9).length, filesOf(c.sql, ["p3"]).get("p3")?.map((f) => f.name), [...stored.keys()].filter((k) => k.includes("mail/p3/")).length], [0, ["y.txt"], 1]);
+
+    // Refused at its time: tried again for a few hours, then given up and told; it stays and says why
+    const state = () => plannedMail(c.sql, 9).map((p: any) => [p.failed, !!p.retry, p.unsure]);
+    const since = (ms: number) => c.sql.exec("UPDATE email_plan SET at = 1, due = ?", Date.now() - ms);
     assert.equal((await send({ id: "p2", sendAt })).data.sent, false);
-    due();
     answer = () => Response.json({ message: "bad" }, { status: 422 });
-    await sendPlanned(sender, at);
+    since(0);
+    assert.deepEqual(await sendPlanned(sender, at), []);
+    assert.deepEqual([/bad/.test(String(state()[0][0])), ...state()[0].slice(1)], [true, true, false]);
+    since(2 * HOUR);
+    assert.match((await sendPlanned(sender, at))[0].error, /bad/);
+    assert.deepEqual([state()[0].slice(1), nextMailAt(c.sql)], [[false, false], null]);
     answer = () => Response.json({ id: `re${calls.length}` });
-    assert.deepEqual([plannedMail(c.sql).map((p: any) => [/bad/.test(p.failed), p.unsure]), nextMailAt(c.sql)], [[[true, false]], null]);
+    // Much too late: not sent at all
+    const before = calls.length;
+    since(7 * HOUR);
+    assert.match((await sendPlanned(sender, at))[0].error, /long after its time/);
+    assert.equal(calls.length, before);
     assert.ok(((await cancelMail(at, "p2")) as any).ok);
+    }
 
     // A table from before we sent to several gets its column
     c.sql.exec("ALTER TABLE email_more DROP COLUMN bcc");

@@ -32,7 +32,8 @@ import type { Env } from "../../platform/types";
 import type { AppEnv } from "./app-serve";
 import type { CompanyApps } from "./apps";
 import type { ToolContext } from "../../mcp/tools/context";
-import { MAILBOX_COMPANY } from "../email/mail";
+import { MAILBOX_COMPANY, sendPlatformEmail } from "../email/mail";
+import { companyBrand } from "../../platform/brand";
 import { readyThreads } from "../email/mailbox";
 import { filesOf, mailFile } from "../email/mail-files";
 import { mailHtml, withHtml } from "../email/mail-html";
@@ -204,8 +205,6 @@ export const APP_COMPANY_TOOL: Record<AppCompanyOp, string> = {
  *  its own page): never for an AI that uses the app (useApp). */
 export const APP_COMPANY_MAIL = { company: MAILBOX_COMPANY, app: "mail", page: 50, bodyChars: 200_000, pageChars: 2_000_000 } as const;
 
-const MAIL_OPS = new Set<AppCompanyOp>(["mail", "mailFile", "mailHtml", "sendMail", "cancelMail", "moveMail", "markSeen"]);
-
 /** The request comes from the app's own origin: Sec-Fetch-Site, else its
  *  Origin against its Host (the helper's fromThisSite). */
 export function sameOrigin(c: AppCompanyCreds): boolean {
@@ -341,14 +340,10 @@ export async function runAppCompany(
   }
   // (its words may be hidden from a reader: an AI reads the text)
   if (op === "mailHtml" && who.agent) return fail("The formatted version of an email isn't for an AI: read its text.", 403);
-  if ((op === "sendMail" || op === "cancelMail") && (who.agent || creds.method !== "POST")) {
+  // Sending, moving, answering and deleting here are the owner's own press: no AI's (callApp's pass), no link's
+  if (write && inbox && (who.agent || creds.method !== "POST")) {
     await audit(false);
-    return fail("Only the owner can send or take back an email, with the button in the app.", 403);
-  }
-  // Answering and deleting here are the owner's own press: no AI's (callApp's pass), which has replySocial and its approval
-  if (write && inbox && who.agent) {
-    await audit(false);
-    return fail(`${op} is only the owner's own press in the app. To answer a social message as their AI: replySocial, which the owner approves.`, 403);
+    return fail(`${op} is only the owner's own press in the app (a POST).${op === "answerSocial" ? " To answer a social message as their AI: replySocial, which the owner approves." : ""}`, 403);
   }
   if (op === "me") return { ok: true, data: { email: who.email, name: person.name, role: person.role } };
 
@@ -438,7 +433,7 @@ export async function runAppCompany(
       const first = args[0] === undefined || args[0] === null;
       const cursor = first ? null : /^([0-9TZ:.-]{10,30})\|([\w-]{1,64})$/.exec(str(args[0], 100) ?? "");
       if (!first && !cursor) return fail("mail(cursor): the cursor of the page before, or nothing for the newest.", 400);
-      out = { ok: true, data: cursor ? readMail(sql, { at: cursor[1], id: cursor[2] }) : { ...readMail(sql, null), waiting: waitingReplies(sql), planned: plannedMail(sql), changed: Number(args[1]) > 0 ? mailChanges(sql, Number(args[1])) : [] } };
+      out = { ok: true, data: cursor ? readMail(sql, { at: cursor[1], id: cursor[2] }) : { ...readMail(sql, null), waiting: waitingReplies(sql), planned: plannedMail(sql, 20_000), changed: Number(args[1]) > 0 ? mailChanges(sql, Number(args[1])) : [] } };
       break;
     }
     case "mailFile": {
@@ -528,8 +523,12 @@ export async function runAppCompany(
 /** The mail app's planned emails whose time has come (the object's alarm) */
 export async function sendPlannedMail(deps: McpDeps, apps: CompanyApps): Promise<void> {
   if (!deps.env?.FILES) throw new Error("no files");
-  await sendPlanned({ ...deps, resendApiKey: deps.resendApiKey ?? "" }, { env: deps.env, companyId: deps.companyId, sql: deps.sql, onSize: (d) => apps.noteFilesDelta(d) });
+  const over = await sendPlanned({ ...deps, resendApiKey: deps.resendApiKey ?? "" }, { env: deps.env, companyId: deps.companyId, sql: deps.sql, onSize: (d) => apps.noteFilesDelta(d) });
   deps.onDataChange?.("email");
+  // (given up: the owner hears it, as of a scheduled post; nobody else planned it)
+  if (!over.length || !deps.userEmail || !deps.resendApiKey || deps.mailDryRun) return;
+  const text = ["Hi,", "", `${over.length === 1 ? "An email" : `${over.length} emails`} you planned didn't go out:`, "", ...over.flatMap((o) => [`- ${o.subject}`, `  ${o.error}`, ""]), "You find it in the mail app, with what you wrote."].join("\n");
+  await sendPlatformEmail(deps.resendApiKey, { to: deps.userEmail, subject: over.length === 1 ? `Your planned email didn't go out: ${over[0].subject}`.slice(0, 150) : `${over.length} planned emails didn't go out`, text, brand: await companyBrand(deps.db, deps.companyId) }, `planned-mail-${deps.companyId}-${over.map((o) => o.id).join(",").slice(0, 100)}-${new Date().toISOString().slice(0, 13)}`).catch((e) => console.error("planned mail: owner not told", String(e).slice(0, 200)));
 }
 
 /** The drafted replies that wait for the founder in Approvals (draftReply),
@@ -742,7 +741,7 @@ export class AppCompanySession extends RpcTarget {
   usage() {
     return sessionCall(this, "usage", []);
   }
-  /** The company's emails, newest first: { emails: [{ id, thread, sent, from, to, toAll, cc, bcc, folder, seen, spam, html, replyTo, subject, body, cut, at, files: [{ n, name, path, size, type, inline }] }], cursor }; cursor: the next page, or null; the first page also has waiting: [{ id, to, subject, body, inReplyTo, at }], the drafted replies that wait in Approvals (sent, one keeps its id), planned: [{ id, to, cc, bcc, from, subject, body, formatted, answers, files, sendAt, failed, unsure }], what sendMail keeps until its time (failed: why it didn't go out then), and, with since (ms), changed: [{ id, folder, seen, at }], what was moved or read since, oldest first, at most 500. Only our own company's mail app (APP_COMPANY_MAIL) */
+  /** The company's emails, newest first: { emails: [{ id, thread, sent, from, to, toAll, cc, bcc, folder, seen, spam, html, replyTo, subject, body, cut, at, files: [{ n, name, path, size, type, inline }] }], cursor }; cursor: the next page, or null; the first page also has waiting: [{ id, to, subject, body, inReplyTo, at }], the drafted replies that wait in Approvals (sent, one keeps its id), planned: [{ id, to, cc, bcc, from, subject, body, formatted, answers, files, sendAt, failed, retry, unsure }], what sendMail keeps until its time (failed: why it didn't go out then; retry: when it is tried again, or null), and, with since (ms), changed: [{ id, folder, seen, at }], what was moved or read since, oldest first, at most 500. Only our own company's mail app (APP_COMPANY_MAIL) */
   mail(cursor?: string, since?: number) {
     return sessionCall(this, "mail", [cursor, since]);
   }
@@ -750,14 +749,14 @@ export class AppCompanySession extends RpcTarget {
   mailFile(id: string, n: number) {
     return sessionCall(this, "mailFile", [id, n]);
   }
-  /** Send an email as the company, when the owner presses Send in the app (a POST from its own page; never for an AI): { id, to: [], cc: [], bcc: [], subject, body, from, answers, files: [{ name, data } | { email, n }], formatted, sendAt }. formatted: body is Markdown and goes out formatted, and as text. sendAt: an ISO time up to a year ahead; the answer is then { sent: false, planned, id }, and it goes out by itself at that time, if it still may. id is the app's own and the sent email's, and goes out once. { sent: true, id, note }, or { sent: false, error, unsure }; unsure: it may have gone out (again only with the same id and mail) */
+  /** Send an email as the company, when the owner presses Send in the app (a POST from its own page; never for an AI): { id, to: [], cc: [], bcc: [], subject, body, from, answers, files: [{ name, data } | { email, n }], formatted, sendAt }. formatted: body is Markdown and goes out formatted, and as text. sendAt: an ISO time up to a year ahead; the answer is then { sent: false, planned, id }, and it goes out by itself at that time, if it still may; the same id again changes it, or without sendAt sends it now (its files: { email: id, n }). id is the app's own and the sent email's, and goes out once. { sent: true, id, note }, or { sent: false, error, unsure }; unsure: it may have gone out (again only with the same id and mail) */
   async sendMail(mail: Record<string, unknown>) {
     const h = held.get(this);
     if (!h) throw new Error("env.COMPANY: this session isn't valid.");
     const out = await appCompanyCall(h.env, h.p, h.creds, "sendMail", [mail], h.waitUntil);
     return "error" in out ? { sent: false, error: out.error, unsure: out.unsure === true } : out.data;
   }
-  /** Take back a planned email before it goes out, or one that didn't: { cancelled: true }; the same id can be sent again */
+  /** Take back a planned email before it goes out, or one that didn't, with its files: { cancelled: true }; the same id can be sent again */
   cancelMail(id: string) {
     return sessionCall(this, "cancelMail", [id]);
   }
