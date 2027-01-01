@@ -39,7 +39,7 @@ export { computerDoor } from "./mcp/tools/computer";
 // A company's own skills (skill-index.ts): their index to D1, one file for skill:// over MCP
 export { skillFileText, syncSkillIndex, writeSkillIndex } from "./platform/skill-index";
 // env.COMPANY of apps with "auth" (app-company.ts): one call, in the company's object
-export { runAppCompany, appCompanyAs, mintCompanyPass, signCompanyPass } from "./capabilities/hosting/app-company-run";
+export { runAppCompany, sendPlannedMail, appCompanyAs, mintCompanyPass, signCompanyPass } from "./capabilities/hosting/app-company-run";
 export { beginDropZone, receiveUpload } from "./mcp/mcp-upload";
 export { asRefusal, confirmAppUpload, finishLargeUpload, signAppUpload, signLargeUpload } from "./mcp/mcp-upload-large";
 export { companyTrash } from "./mcp/tools/context";

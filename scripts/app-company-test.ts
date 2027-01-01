@@ -721,20 +721,28 @@ await test("mail: our own company's mail app reads the company's emails for the 
     // Not by the calls every member's app has
     for (const [op, a] of [["listFiles", "mail/"], ["listFiles", "/mail/z/"], ["readFile", "mail/z/1.pdf"], ["fileLink", "mail/z/1.pdf"], ["deleteFile", "mail/z/1.pdf"]]) assert.match((await ask(op, [a], { co: f, app: APP_COMPANY_MAIL.app, pass: await passFor(MEMBER, { co: f, app: APP_COMPANY_MAIL.app }) })).error, /aren't open to apps/, `${op} ${a}`);
     // Send: the signed-in owner, by a POST from the app's own page; no member, other app, preview, other site, or AI
-    const press = async (email: string, o: { app?: string; env?: "preview" | "production"; method?: string; site?: string; ai?: boolean } = {}) => {
+    const press = async (email: string, o: { app?: string; env?: "preview" | "production"; method?: string; site?: string; ai?: boolean; op?: string } = {}) => {
       const t = { co: f, app: o.app ?? APP_COMPANY_MAIL.app, env: o.env };
       const creds = o.ai
         ? credsOf(new Headers({ "x-openpolsia-pass": await passFor(email, { ...t, kind: "a", method: "POST" }) }), "POST")
         : credsOf(new Headers({ cookie: `${COMPANY_PASS.cookie}=${await passFor(email, t)}`, "sec-fetch-site": o.site ?? "same-origin" }), o.method ?? "POST");
-      return (await runAppCompany(f.deps, { app: t.app, env: o.env ?? "production", creds, op: "sendMail", args: [{ id: "new1", to: [] }] })) as any;
+      return (await runAppCompany(f.deps, { app: t.app, env: o.env ?? "production", creds, op: o.op ?? "sendMail", args: [o.op ? "z" : { id: "new1", to: [] }] })) as any;
     };
     for (const who of [ADMIN, MEMBER]) assert.match((await press(who)).error, /sendMail needs the owner/);
-    assert.match((await press(OWNER, { ai: true })).error, /Only the owner can send/);
+    assert.match((await press(OWNER, { ai: true })).error, /only the owner's own press/);
     assert.equal((await press(OWNER, { method: "GET" })).status, 403);
     assert.equal((await press(OWNER, { site: "same-site" })).status, 401);
     assert.equal((await press(OWNER, { app: "admin" })).status, 404);
     assert.equal((await press(OWNER, { env: "preview" })).status, 404);
     assert.match((await press(OWNER)).error, /subject/, "the owner: as far as the email itself");
+    // Taking a planned one back: the same; the formatted version: the owner, no AI
+    for (const op of ["cancelMail", "mailHtml"]) {
+      assert.match((await press(ADMIN, { op })).error, /needs the owner/);
+      assert.match((await press(OWNER, { op, ai: true })).error, /only the owner|isn't for an AI/);
+      assert.equal((await press(OWNER, { op, app: "admin" })).status, 404);
+      assert.match((await press(OWNER, { op })).error, /isn't planned|no formatted version/);
+    }
+    assert.match((await press(OWNER, { op: "cancelMail", method: "GET" })).error, /only the owner/);
     // (stored the way mail is: with its thread)
     threadMail(f.sql, "z", {});
     // Moving and read: the owner, in the live mail app

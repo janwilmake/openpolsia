@@ -514,8 +514,12 @@ export interface CompanyMail {
   files?: { name: string; data: Uint8Array }[];
   /** A card's files, read when it goes (mail-attach.ts) */
   attached?: Attached[];
+  /** Its formatted version, made by us (mailbox-send.ts) */
+  html?: string;
 }
 export interface CompanyMailOptions {
+  /** Only whether it may go to these people, from this address; nothing goes out */
+  check?: true;
   headers?: Record<string, string>;
   idempotencyKey?: string;
   fromFallback?: boolean;

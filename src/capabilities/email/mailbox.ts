@@ -14,6 +14,7 @@
 // email shows its own sender, and who may be mailed doesn't look at threads.
 import { addressIn } from "./mail";
 import { outreachInbound, recordContact, type OutreachSuppressReason } from "./outreach";
+import { keepHtml } from "./mail-html";
 import { noteFiles, type ReceivedFile } from "./mail-files";
 import { topicOf } from "./quoted-mail";
 import { arrived, spamWhy } from "./mail-folders";
@@ -46,6 +47,8 @@ export interface MailMore {
   answers?: string;
   /** The files it came with (mail-files.ts) */
   files?: ReceivedFile[];
+  /** Its formatted version (mail-html.ts) */
+  html?: string;
 }
 
 /** Message-IDs kept of one email: a thread's first and its last ones */
@@ -263,6 +266,13 @@ export function storeInbound(
       try {
         sql.exec("INSERT INTO email_more (id, thread, folder, spam) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING", id, id, spam ? "spam" : null, spam || null);
       } catch {}
+    }
+  }
+  if (body.more?.html) {
+    try {
+      keepHtml(sql, id, body.more.html, body.more.files);
+    } catch (e) {
+      console.error("an email's formatted version not kept", String(e).slice(0, 200));
     }
   }
   if (body.more?.files?.length && body.received_id) {

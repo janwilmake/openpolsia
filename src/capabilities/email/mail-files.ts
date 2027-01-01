@@ -37,6 +37,8 @@ export interface ReceivedFile {
   size: number;
   /** A picture in the text */
   inline?: boolean;
+  /** What its formatted version calls it (mail-html.ts) */
+  cid?: string;
 }
 
 const FILES_SQL = `CREATE TABLE IF NOT EXISTS email_file (
@@ -71,12 +73,15 @@ export function fileName(v: unknown): string {
 /** Where a file of an email is in the company's files */
 export const mailFilePath = (emailId: string, n: number, name: string): string => `mail/${emailId}/${n}.${(/\.([A-Za-z0-9]{1,8})$/.exec(name)?.[1] ?? "bin").toLowerCase()}`;
 
+/** A content id as a page names it (cid:...), without its <> */
+const cidOf = (v: unknown): string => (typeof v === "string" ? /^<?([!-;=?-~]{1,200})>?$/.exec(v)?.[1] ?? "" : "");
+
 /** The files an inbound email says it has (inbound-mail.ts) */
 export function receivedFiles(list: unknown): ReceivedFile[] {
   return (Array.isArray(list) ? list : [])
     .filter((a) => a && typeof a.id === "string" && /^[\w-]{1,100}$/.test(a.id))
     .slice(0, MAIL_FILES.perEmail)
-    .map((a) => ({ id: a.id, name: fileName(a.filename), size: Number(a.size) > 0 ? Math.floor(Number(a.size)) : 0, ...(a.content_id && a.content_disposition !== "attachment" ? { inline: true } : {}) }));
+    .map((a) => ({ id: a.id, name: fileName(a.filename), size: Number(a.size) > 0 ? Math.floor(Number(a.size)) : 0, ...(a.content_id && a.content_disposition !== "attachment" ? { inline: true } : {}), ...(cidOf(a.content_id) ? { cid: cidOf(a.content_id) } : {}) }));
 }
 
 /** Write down which files an email just stored has */
@@ -129,6 +134,14 @@ export interface FilesAt {
   companyId: string;
   sql: any;
   onSize?: (delta: number) => void;
+}
+
+/** Forget the files of an email of ours that never went out (a plan taken back) */
+export async function dropSent(at: FilesAt, emailId: string): Promise<void> {
+  const files = docFiles(at.env, at.companyId, { onSize: at.onSize });
+  const had = filesOf(at.sql, [emailId]).get(emailId) ?? [];
+  at.sql.exec("DELETE FROM email_file WHERE email_id = ?", emailId);
+  for (const f of had) await files.delete(f.path).catch((e) => console.error("a file of a cancelled email not removed:", why(e)));
 }
 
 /** Why a file wasn't copied, in words of ours: what else is thrown (a fetch's
