@@ -26,7 +26,7 @@ import { getStripe } from "../src/capabilities/payments/stripe";
 import { WALLET_REFUND_DELAY_MS } from "../src/capabilities/payments/credit-lots";
 import { creditDisputeWon, debitRefund } from "../src/capabilities/payments/wallet";
 import { moneyByWeek } from "../src/platform/pages/admin-metrics";
-import { recordKey, founderStanding, normEmail, linkedUsers } from "../src/capabilities/ads/ads-risk";
+import { balanceLimit, recordKey, founderStanding, normEmail, linkedUsers } from "../src/capabilities/ads/ads-risk";
 import { landingText, similarity, snapshotLanding, checkLanding, landingOf, acceptLanding } from "../src/capabilities/ads/ads-landing";
 import { handleNotice, ipBucket, siteKeyOf } from "../src/capabilities/ads/ads-notice";
 import { startKyc, loadSanctionList, loadSanctionText, listsReady, ofacState, ofacStaleAlert, screenName, screenFounder, ageOn, blockedRegion } from "../src/capabilities/ads/ads-kyc";
@@ -4456,7 +4456,8 @@ await test("what may pay for ads: never a bonus, nor credit paid in the last day
 
 await test("the limit: a new founder's ads use €50 of the balance per 120 days; the answer says how far the total cap must come down; what came back counts no more; two at once can't pass it", async () => {
   const d = fresh(0);
-  const e = bvEnv(d);
+  // (not our own company, which has a fixed ceiling: the next test)
+  const e = bvEnv(d, { ADS_SHARED_ACCOUNT_COMPANY: "" });
   credit(d, [["topup", 100, 10]]);
   d.db.exec(`UPDATE ad_kyc SET verified_at = '${new Date().toISOString()}'; DELETE FROM ad_campaign WHERE id = 'adc_history'`);
   assert.match(((await pay(e, 60)) as any).error, /limit for ads: €50 \(about \$55\.00\) per 120 days, \$0\.00 of it used\. The limit rises with history\. Lower the total cap to at most \$55\.00\./);
@@ -4473,8 +4474,33 @@ await test("the limit: a new founder's ads use €50 of the balance per 120 days
   const d2 = fresh(0);
   credit(d2, [["topup", 70, 10]]);
   d2.db.exec(`INSERT INTO wallet_month (company_id, month, user_id, held_micros, booked_micros, closed, updated_at) VALUES ('c1', '2026-12', 'u1', 60000000, 0, 0, '2026-12-01T00:00:00Z')`);
-  assert.ok(!(await pay(bvEnv(d2), 20)).ok);
+  assert.ok(!(await pay(bvEnv(d2, { ADS_SHARED_ACCOUNT_COMPANY: "" }), 20)).ok);
   assert.equal(walletUsd(d2), 70);
+});
+
+await test("the limit of our own company's ads: $200 per 30 days, fee included, whatever the founder's history; only for that company; older campaigns count no more; two at once can't pass it; a banned founder has none", async () => {
+  const d = fresh(0);
+  const own = bvEnv(d);
+  const other = bvEnv(d, { ADS_SHARED_ACCOUNT_COMPANY: "c2" });
+  credit(d, [["topup", 600, 40]]);
+  d.db.exec(`UPDATE ad_kyc SET verified_at = '${new Date().toISOString()}'; DELETE FROM ad_campaign WHERE id = 'adc_history'`);
+  assert.match(((await pay(own, 201)) as any).error, /limit for ads: \$200 per 30 days, \$0\.00 of it used\. Lower the total cap to at most \$200\.00\.$/);
+  assert.match(((await pay(other, 60)) as any).error, /€50 \(about \$55\.00\) per 120 days/, "every other company keeps the founders' limit");
+  // Two at once, $240 together: one
+  const two = await Promise.all([pay(own, 120, undefined, "adc_o1"), pay(own, 120, undefined, "adc_o2")]);
+  assert.equal(two.filter((r) => r.ok).length, 1, JSON.stringify(two));
+  assert.match(((await pay(own, 81)) as any).error, /\$120\.00 of it used/);
+  assert.ok((await pay(own, 80, undefined, "adc_o3")).ok);
+  assert.equal(((await balanceView(own, "c1", "u1")) as any).canPayForAdsUsd, 0);
+  assert.match(((await balanceView(own, "c1", "u1")) as any).limit, /^\$200 per 30 days for this account, \$200\.00 of it used$/);
+  assert.match(String(((await adsStatus(own, company)) as any).limits.fromTheBalance), /^\$200 per 30 days/);
+  assert.match(String(((await adsStatus(other, company)) as any).limits.fromTheBalance), /^€50 \(about \$55\.00\) per 120 days/);
+  // 31 days later the first ones count no more
+  d.db.prepare(`UPDATE ad_topup SET paid_at = ?`).run(new Date(Date.now() - 31 * DAY).toISOString());
+  assert.ok((await pay(own, 200)).ok);
+  // A ban is a ban
+  const b = await founderStanding(own, "u1");
+  assert.equal(balanceLimit(own, "c1", { ...b, cardCapUsd: 0 }).usd, 0);
 });
 
 await test("the same campaign asked twice at the same moment is paid once", async () => {
