@@ -42,6 +42,7 @@ const FACTS: { tools: string[]; say: Say }[] = [
   { tools: ["deleteApp"], say: (_, app) => `deleted ${app || "an app"}` },
   { tools: ["readMail"], say: (n) => times(n, "read 1 email", "read # emails") },
   { tools: ["draftReply"], say: (n) => times(n, "drafted 1 reply", "drafted # replies") },
+  { tools: ["draftMail"], say: (n) => times(n, "drafted 1 email", "drafted # emails") },
   { tools: ["sendMail"], say: (n) => times(n, "sent 1 email", "sent # emails") },
   { tools: ["draftNewsletter", "sendToList"], say: () => "worked on a newsletter" },
   { tools: ["proposeCard"], say: (n) => times(n, "proposed 1 post or other card", "proposed # posts or other cards") },
@@ -88,6 +89,7 @@ export async function doneIn(db: D1Database, ids: string[], from: string, to: st
                           CASE WHEN json_valid(args) THEN COALESCE(json_extract(args, '$.path'), json_extract(args, '$.title'), json_extract(args, '$.folder')) END AS path,
                           CASE WHEN tool = 'promoteApp' OR (tool = 'deployApp' AND json_valid(args) AND json_extract(args, '$.goLive') = 1) THEN 1 ELSE 0 END AS live,
                           CASE WHEN tool IN ('upload', 'upload-files') AND json_valid(args) THEN COALESCE(json_extract(args, '$.saved'), 1)
+                               WHEN tool = 'draftMail' AND json_valid(args) AND json_extract(args, '$.id') IS NOT NULL THEN 0
                                WHEN tool = 'bashWrite' AND json_valid(args) THEN COALESCE(json_extract(args, '$.files'), 1) ELSE 1 END AS n
                      FROM mcp_call
                     WHERE company_id IN ${IDS} AND at >= ?2 AND at < ?3 AND tool IN (${TOOLS.map((t) => `'${t}'`).join(", ")}))
