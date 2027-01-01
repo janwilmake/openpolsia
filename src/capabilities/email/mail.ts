@@ -88,7 +88,7 @@ export interface MailSender {
   /** outreach.ts: the opt-out link's secret, the lists' hash key */
   env?: Partial<Pick<Env, "BETTER_AUTH_SECRET" | "OUTREACH_HASH_KEY" | "FILES">>;
   /** Where a card's files are kept beside the email that took them (keepSent) */
-  files?: FilesAt;
+  files?: FilesAt & { later: (work: Promise<void>) => void };
 }
 
 /** The company's own email domain as mail_domain stores it (mail-domain.ts). */

@@ -1451,7 +1451,7 @@ export class CompanyDO extends DurableObject<Env> {
         companyId: id,
         userEmail: ((await this.ctx.storage.get("userEmail")) as string) || undefined,
         env: this.env,
-        ...(id ? { files: { env: this.env, sql, companyId: id, onSize: (d: number) => this.apps.noteFilesDelta(d) } } : {})
+        ...(id ? { files: { env: this.env, sql, companyId: id, onSize: (d: number) => this.apps.noteFilesDelta(d), later: (work: Promise<void>) => this.ctx.waitUntil(work) } } : {})
       },
       site: () => this.site(request),
       // Approving a post card posts it from the company's connected accounts (social.ts)

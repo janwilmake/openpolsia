@@ -392,13 +392,21 @@ await test("a card's files go out as they were when it was shown: a file by its 
   globalThis.fetch = (async (_u: any, init: any) => (bodies.push(JSON.parse(init.body)), Response.json({ id: "re1" }))) as any;
   FILES.put = async (key: string, value: any) => { const text = await new Response(value).text(); stored.set(key, { text, etag: "k" }); return { key, size: text.length, uploaded: new Date() }; };
   const DB = filesDb();
-  const go = (companySlug = "acme") => sendCompanyEmail({ sql: c.sql, resendApiKey: "re_test", companySlug, companyName: "Firm", companyId: "c1", env: { FILES }, files: { env: { DB, FILES, COMPANY_DO: fileObjects(DB).ns }, sql: c.sql, companyId: "c1" } } as any, { to: "ann@x.example", subject: "S", body: "B", attached: list }) as Promise<any>;
+  let kept: Promise<void> | undefined;
+  const go = (companySlug = "acme") => sendCompanyEmail({ sql: c.sql, resendApiKey: "re_test", companySlug, companyName: "Firm", companyId: "c1", env: { FILES }, files: { env: { DB, FILES, COMPANY_DO: fileObjects(DB).ns }, sql: c.sql, companyId: "c1", later: (w: Promise<void>) => void (kept = w) } } as any, { to: "ann@x.example", subject: "S", body: "B", attached: list }) as Promise<any>;
   try {
     const before = stored.size;
     assert.equal((await go()).sent, true);
     assert.equal(stored.size, before, "a company without the mail app: no copies");
     // Ours: beside the email, as it went out
+    const put = FILES.put;
+    let open = () => {};
+    FILES.put = async (...a: any[]) => (await new Promise<void>((r) => (open = r)), put(...a));
     const out = (await go(MAILBOX_COMPANY)).email_id;
+    assert.equal(filesOf(c.sql, [out]).size, 0, "sent, while a copy is still being made");
+    FILES.put = put;
+    while (!filesOf(c.sql, [out]).size) (open(), await new Promise((r) => setTimeout(r, 1)));
+    await kept;
     assert.deepEqual(filesOf(c.sql, [out]).get(out)!.map((f) => [f.name, f.size, stored.get(`c1/files/${f.path}`)?.text]), [["q3.pdf", 6, "%PDF-1"], ["offer.md", 10, "# Offer é"]]);
     bodies.pop();
     assert.deepEqual(bodies[0].attachments, [{ filename: "q3.pdf", content: btoa("%PDF-1") }, { filename: "offer.md", content: Buffer.from("# Offer é").toString("base64") }]);
@@ -475,7 +483,7 @@ await test("folders and read: the list a page at a time, by folder, words and ad
   const list = (o: Parameters<typeof mailThreads>[1] = {}) => mailThreads(c.sql, o).threads.map((t) => t.id);
   assert.deepEqual(list(), [ids[2], ids[1], ids[0]]);
   const first = mailThreads(c.sql, { limit: 2 });
-  assert.deepEqual([first.threads.length, mailThreads(c.sql, { limit: 2, before: first.cursor! })], [2, { threads: [{ id: ids[0], subject: "Question of ann", people: ["ann@x.example"], at: "2027-01-01T10:00:00.000Z", count: 1, unread: 1, folder: "inbox", files: 0 }], cursor: null }]);
+  assert.deepEqual([first.threads.length, mailThreads(c.sql, { limit: 2, before: first.cursor! })], [2, { threads: [{ id: ids[0], subject: "Question of ann", people: ["ann@x.example"], at: "2027-01-01T10:00:00.000Z", count: 1, unread: 1, folder: "inbox", files: 0, match: { id: ids[0], from: "ann@x.example" } }], cursor: null }]);
   assert.equal(first.threads[0].files, 1);
   assert.deepEqual([list({ query: "question BOB" }), list({ query: "nobody" }), list({ address: "sales@firm.example" }), list({ folder: "sent" })], [[ids[1]], [], [ids[2]], []]);
   assert.throws(() => mailThreads(c.sql, { folder: "x" }), /folder is one of/);
@@ -564,6 +572,12 @@ await test("the AI's listMail and sortMail: a search, the folders and a whole co
   assert.match((await sort(["s1"], "spam")).error, /the company sent/);
   assert.match(ask({ query: "order", address: "junk" }).error, /one email address/);
   assert.match(ask({ query: "order", needsReply: true }).error, /list of its own/);
+
+  // The id is that of the email asked for: its folder, its words; not a newer one beside it
+  await sort([bad], "archive");
+  c.sql.exec("UPDATE email_more SET folder = NULL WHERE id = ?", good);
+  const at = (q: Record<string, unknown>) => ask(q).conversations.find((t: any) => [good, bad].includes(t.id))?.id;
+  assert.deepEqual([at({ folder: "inbox" }), at({ folder: "archive" }), at({ query: "order carl@w" }), at({ query: "order" })], [good, bad, good, bad]);
 
   // A long one with many files: under the cut, the newest whole
   for (let i = 0; i < 120; i++) {

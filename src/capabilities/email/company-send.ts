@@ -196,8 +196,9 @@ export async function postCompanyEmail(from: MailSender, mail: CompanyMail, opts
     } catch (e) {
       console.error("email not put in a thread", String(e).slice(0, 200));
     }
-    // (a card's; the mail app keeps its own: mailbox-send.ts)
-    if (mailbox && from.files && attached.length) await keepSent(from.files, emailId, attached);
+    // (a card's; the mail app keeps its own: mailbox-send.ts. It is out: its
+    // card doesn't wait for the copies)
+    if (mailbox && from.files && attached.length) from.files.later(keepSent(from.files, emailId, attached));
     if (from.db && !from.mailDryRun) await countCompanyMailSent(from.db, from.companyId, people.all.length);
     return emailId;
   };

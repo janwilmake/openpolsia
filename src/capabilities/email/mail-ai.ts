@@ -43,36 +43,22 @@ export function searchMail(ctx: ToolContext, a: MailSearch & { needsReply?: bool
     return { error: String((e as Error)?.message || "That didn't work.").slice(0, 200) };
   }
   return {
-    conversations: found.threads.map((t) => {
-      const last = newest(ctx.sql, t.id, a.folder);
-      return {
-        // (never the conversation's own id, its first email's: that one may be
-        // in another folder and from someone else, and sortMail goes by it)
-        id: last.id,
-        from: addressIn(String(last.from_addr)),
-        subject: wrapUntrusted("subject of a conversation", t.subject.slice(0, 200)),
-        people: who(t.people),
-        newest: t.at,
-        emails: t.count,
-        ...(t.unread ? { unread: t.unread } : {}),
-        ...(t.files ? { files: t.files } : {}),
-        folder: t.folder
-      };
-    }),
+    conversations: found.threads.map((t) => ({
+      // (never the conversation's own id, its first email's: that one may be
+      // in another folder and from someone else, and sortMail goes by it)
+      id: t.match.id,
+      from: addressIn(t.match.from),
+      subject: wrapUntrusted("subject of a conversation", t.subject.slice(0, 200)),
+      people: who(t.people),
+      newest: t.at,
+      emails: t.count,
+      ...(t.unread ? { unread: t.unread } : {}),
+      ...(t.files ? { files: t.files } : {}),
+      folder: t.folder
+    })),
     ...(found.cursor ? { cursor: found.cursor } : {})
   };
 }
-
-/** The email a line of the list stands for: the newest one from outside in
- *  what was listed, else the newest of ours */
-const newest = (sql: any, thread: string, folder?: string) =>
-  rows(
-    sql,
-    `SELECT e.id, e.from_addr FROM email e JOIN email_more m ON m.id = e.id
-     WHERE m.thread = ? AND e.copy_of IS NULL AND ${folder === "spam" || folder === "trash" ? `m.folder = '${folder}'` : "m.folder IS NOT 'spam' AND m.folder IS NOT 'trash'"}
-     ORDER BY e.origin IS 'sent', e.created_at DESC, e.rowid DESC LIMIT 1`,
-    thread
-  )[0];
 
 /** Emails with all these words, the newest first */
 function plainSearch(ctx: ToolContext, query: string, limit: number, skip: number) {

@@ -228,6 +228,9 @@ export interface ThreadLine {
   unread: number;
   folder: MailFolder;
   files: number;
+  /** The newest email that is asked for itself (its folder, the words, the
+   *  address), one from outside before one of ours */
+  match: { id: string; from: string };
 }
 
 /** The words of a search, each as it may be written (SQLite's lower() knows a
@@ -253,14 +256,17 @@ export function mailThreads(
   const [, at, last] = /^([0-9TZ:.-]{10,30})\|([\w-]{1,64})$/.exec(o.before ?? "") ?? [];
   if (o.before && !at) throw new Error("before is the cursor of the page before.");
   const address = o.address ? addressIn(o.address) : "";
+  // What is asked for, of one email
+  const asked = `e.copy_of IS NULL AND ${open}
+     ${words.map((w) => `AND (${w.map(() => "instr(lower(e.subject || ' ' || e.from_addr || ' ' || e.to_addr || ' ' || coalesce(m.cc, '') || ' ' || e.body), ?) > 0").join(" OR ")})`).join(" ")}
+     ${address ? "AND (lower(CASE WHEN e.origin = 'sent' THEN e.from_addr ELSE e.to_addr END) = ? OR instr(lower(coalesce(m.to_all, '') || coalesce(m.cc, '')), ?) > 0)" : ""}`;
+  const askedFor = [...words.flat(), ...(address ? [address, `"${address}"`] : [])];
   const found = rows(
     sql,
     `SELECT m.thread AS id, MAX(e.created_at) AS at FROM email e JOIN email_more m ON m.id = e.id
-     WHERE e.copy_of IS NULL AND ${open}
-     ${words.map((w) => `AND (${w.map(() => "instr(lower(e.subject || ' ' || e.from_addr || ' ' || e.to_addr || ' ' || coalesce(m.cc, '') || ' ' || e.body), ?) > 0").join(" OR ")})`).join(" ")}
-     ${address ? "AND (lower(CASE WHEN e.origin = 'sent' THEN e.from_addr ELSE e.to_addr END) = ? OR instr(lower(coalesce(m.to_all, '') || coalesce(m.cc, '')), ?) > 0)" : ""}
+     WHERE ${asked}
      GROUP BY m.thread ${at ? "HAVING (MAX(e.created_at), m.thread) < (?, ?)" : ""} ORDER BY at DESC, id DESC LIMIT ?`,
-    ...words.flat(), ...(address ? [address, `"${address}"`] : []), ...(at ? [at, last] : []), limit + 1
+    ...askedFor, ...(at ? [at, last] : []), limit + 1
   );
   const page = found.slice(0, limit);
   // (what of a conversation counts here: not the spam someone put in it)
@@ -269,8 +275,14 @@ export function mailThreads(
     const mails = rows(sql, `SELECT e.id, e.subject, e.from_addr, e.to_addr, e.origin, m.folder, m.seen_at FROM email e JOIN email_more m ON m.id = e.id WHERE m.thread = ? AND e.copy_of IS NULL AND ${here} ORDER BY e.created_at, e.rowid`, t.id);
     const files = mails.length ? [...filesOf(sql, mails.slice(-100).map((e) => String(e.id))).values()].reduce((n, f) => n + f.length, 0) : 0;
     const lastIn = [...mails].reverse().find((e) => e.origin !== "sent") ?? mails[mails.length - 1];
+    const match = rows(
+      sql,
+      `SELECT e.id, e.from_addr FROM email e JOIN email_more m ON m.id = e.id WHERE m.thread = ? AND ${asked} ORDER BY e.origin IS 'sent', e.created_at DESC, e.rowid DESC LIMIT 1`,
+      t.id, ...askedFor
+    )[0];
     return {
       id: String(t.id),
+      match: { id: String(match.id), from: String(match.from_addr) },
       subject: String(mails[0].subject),
       people: [...new Set(mails.map((e) => String(e.origin === "sent" ? e.to_addr : e.from_addr)))].slice(0, 20),
       at: String(t.at),

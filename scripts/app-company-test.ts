@@ -649,7 +649,7 @@ await test("mail: our own company's mail app reads the company's emails for the 
   card("w3", "email_reply", "rejected", reply);
   card("w4", "decision", "pending", reply);
   card("w5", "email_reply", "pending", "not json");
-  card("w6", "email_reply", "pending", JSON.stringify({ to: "ann@x.example", subject: "S", body: "B", cc: ["bob@y.example"], bcc: ["eve@z.example"], attachments: [{ path: "reports/q3.pdf", name: "q3.pdf", size: 6, v: "r2:1:e" }] }));
+  card("w6", "email_reply", "pending", JSON.stringify({ to: "ann@x.example", subject: "S", body: "B", cc: ["bob@y.example"], bcc: ["eve@z.example"], attachments: [{ path: "reports/q3.pdf", name: "q3.pdf", size: 6, v: "r2:1:e" }, null] }));
   // Sent, but a restart put its card back
   card("s1", "email_reply", "pending", reply);
   const waiting = (await call(OWNER)).data.waiting;

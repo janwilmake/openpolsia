@@ -520,7 +520,7 @@ function waitingReplies(sql: any): Record<string, unknown>[] {
     // (who else gets it and its files: normalizePayload checked them)
     cc: addresses(cc),
     bcc: addresses(bcc),
-    files: ((v) => (Array.isArray(v) ? v : []))(JSON.parse(files ?? "[]")).map((f: { name: string; size: number }) => ({ name: f.name, size: f.size }))
+    files: ((v) => (Array.isArray(v) ? v : []))(JSON.parse(files ?? "[]")).filter((f: any) => typeof f?.name === "string").map((f: { name: string; size: number }) => ({ name: f.name, size: f.size }))
   }));
 }
 

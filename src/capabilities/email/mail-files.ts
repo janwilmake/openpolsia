@@ -91,10 +91,10 @@ export function noteFiles(sql: any, emailId: string, receivedId: string, files: 
  *  what went out, whatever happens to the files it was made from. Never
  *  throws: the email is out. */
 export async function keepSent(at: FilesAt, emailId: string, files: { name: string; data: Uint8Array }[]): Promise<void> {
-  at.sql.exec(FILES_SQL);
   for (const [i, f] of files.entries()) {
     const name = fileName(f.name);
     try {
+      at.sql.exec(FILES_SQL);
       await docFiles(at.env, at.companyId, { onSize: at.onSize }).put(mailFilePath(emailId, i + 1, name), f.data, { size: f.data.byteLength });
       at.sql.exec("INSERT INTO email_file (email_id, n, name, size, kept) VALUES (?, ?, ?, ?, 1) ON CONFLICT DO NOTHING", emailId, i + 1, name, f.data.byteLength);
     } catch (e) {
