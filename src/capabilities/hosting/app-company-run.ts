@@ -420,13 +420,14 @@ export async function runAppCompany(
 }
 
 /** The drafted replies that wait for the founder in Approvals (draftReply),
- *  newest first. Approved, one is sent under the same id (cards.ts). To show
- *  only: it is changed, sent or rejected in Approvals. */
+ *  newest first. Approved, one is sent under the same id (cards.ts); one
+ *  that was sent though its card waits again (a restart) is left out. To
+ *  show only: it is changed, sent or rejected in Approvals. */
 function waitingReplies(sql: any): Record<string, unknown>[] {
   sql.exec(CARD_TABLE_SQL);
   return [...sql.exec(
     `SELECT id, payload ->> '$.to' AS "to", coalesce(payload ->> '$.subject', '') AS subject, substr(coalesce(payload ->> '$.body', ''), 1, ?) AS body, payload ->> '$.inReplyToEmailId' AS inReplyTo, created_at AS at
-     FROM card WHERE kind = 'email_reply' AND status = 'pending' AND CASE WHEN json_valid(payload) THEN payload ->> '$.to' END IS NOT NULL ORDER BY created_at DESC LIMIT 100`,
+     FROM card WHERE kind = 'email_reply' AND status = 'pending' AND CASE WHEN json_valid(payload) THEN payload ->> '$.to' END IS NOT NULL AND id NOT IN (SELECT id FROM email) ORDER BY created_at DESC LIMIT 100`,
     APP_COMPANY_MAIL.bodyChars
   )];
 }

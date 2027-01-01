@@ -641,6 +641,8 @@ await test("mail: our own company's mail app reads the company's emails for the 
   card("w3", "email_reply", "rejected", reply);
   card("w4", "decision", "pending", reply);
   card("w5", "email_reply", "pending", "not json");
+  // Sent, but a restart put its card back
+  card("s1", "email_reply", "pending", reply);
   assert.deepEqual((await call(OWNER)).data.waiting, [{ id: "w1", to: "ann@x.example", subject: "Re: Hello", body: "Hi Ann", inReplyTo: "long", at: "2026-12-05T10:00:00.000Z" }]);
   const ids = [...one.emails, ...two.emails].map((e: any) => e.id);
   assert.equal(ids.length, APP_COMPANY_MAIL.page + 12);
