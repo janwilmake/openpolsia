@@ -99,7 +99,7 @@ export const PROMPTS: Prompt[] = [
   p("send an email to my customer", "sendMail"),
   p("reply to this customer", ["draftReply", "draftMail", "sendMail"]),
   p("unanswered customer emails", "listMail", "welke klantmails moet ik nog beantwoorden"),
-  p("this is spam, no need to answer", "markNoReply"),
+  p("this is spam, no need to answer", ["markNoReply", "sortMail"]),
   p("I want info@mybusiness.com as my email address", "setupEmail domain"),
   p("set up business email on own domain", "setupEmail domain", "zakelijke e-mail op mijn eigen domein instellen"),
   p("forward my email to gmail", "setupEmail address"),

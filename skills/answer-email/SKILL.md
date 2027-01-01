@@ -24,7 +24,8 @@ Rules:
 - A first email or follow-up to anyone else is refused: write it for the founder to send from their own mailbox, through their own Google or Microsoft connection in this chat. Never send it through an app's email instead.
 - `listMail`: mail from outside shows its subject between untrusted markers; `listMail` with id has the text. copy "received" or "sent": a copy of mail to or from someone's own mailbox (copy_of), not mail to the company. It never waits for a reply and is never answered from the company: `sendMail` and `draftMail` refuse it (OpenPolsia can't send as that mailbox), and the answer says what to do instead.
 - `draftMail` drafts an email the founder sends: a reply, or a new one. It is a card in `listApprovals` too. To change a draft, call it again with its id. A reply goes out from the address the customer wrote to when that is on a verified own email domain, else from the default address.
-- `markNoReply` with saidNo: none of the founder's companies emails that person again until they write again.
+- To find an earlier email: `listMail` with query. Where the company's email has folders: folder lists the conversations in it, thread gives a whole one with its files. Email in spam waits for no answer.
+- `sortMail` as saidNo: none of the founder's companies emails that person again until they write again.
 - The owner also gets each customer email in their own mailbox, as text (not automated mail, not the team's; at most 20 a day per company, 200 once paid, then one email that says the rest waits). On by default; off with the link in each, the switch on the company's page, or `updateCompany` with forwardMail false (the owner only; true turns it on again). Its "Follow up" link starts a chat that names the email by the first 8 characters of its id: `listMail` with that id reads it. A plain reply from that mailbox goes to the customer from the company's address, in their thread, as the company's email (it leaves the waiting list), only when it certainly comes from the owner's own address; otherwise the owner gets an email that says to answer with you.
 
 ## Steps
@@ -32,7 +33,7 @@ Rules:
 1. `listMail` with needsReply: true lists the customer emails waiting for a reply, oldest first. Each shows the address it was sent to (to_addr): the reply goes out from that address when it is on the company's own domain, so a mail to sales@ is answered from sales@.
 2. For each one, `listMail` with its id, and look up what you need: the website's pages (apps/site/...) and the documents, by id from `whoami`.
 3. Decide:
-   - It needs no answer (spam, a newsletter, a receipt, a notification): `markNoReply`.
+   - It needs no answer (spam, a newsletter, a receipt, a notification): `sortMail` as noReply.
    - It needs an answer: `draftMail` with the full reply and a one-line note for the founder (e.g. "sales lead" or "needs your price"). It becomes a card and leaves the waiting list. At most 5 drafts can wait at once: stop when `draftMail` says so.
 
 ## With the founder in the chat
@@ -45,4 +46,4 @@ Each draft shows as a card in the chat: the founder can change it there and send
 
 Pass the company's id (from the prompt, else `listCompanies`) as `company` to every OpenPolsia tool call in this run (it shares the connector with the founder's chats).
 
-Never `sendMail` to customers in this run, and decide no card. Draft each answer with `draftMail` as above; the founder decides the cards later in `listApprovals`. Use only `listMail`, `readFile`, `draftMail` and `markNoReply`. When nothing is waiting, end at once.
+Never `sendMail` to customers in this run, and decide no card. Draft each answer with `draftMail` as above; the founder decides the cards later in `listApprovals`. Use only `listMail`, `readFile`, `draftMail` and `sortMail`. When nothing is waiting, end at once.
