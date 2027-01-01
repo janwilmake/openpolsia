@@ -150,7 +150,9 @@ export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
     ['its email setup and "*" go along. app', "not while the company's email or \"*\" runs on it. app"],
     ["its own domains (also a catch-all *.example.com) move with it", "its own domains move with it"],
     // The Stripe account with every app that uses it
-    [' Several apps use it: kind "payments" (name: the company) moves it with all of them at once. ', " "]
+    [' Several apps use it: kind "payments" (name: the company) moves it with all of them at once. ', " "],
+    // ... and the ending their names get there (the way back)
+    ['("site": the website); payments: an ending for every app\'s name there ("-back")', '("site": the website)']
   ],
   // The skill for the computer
   readSkill: [[", edit-video. Without skill", ". Without skill"]],
