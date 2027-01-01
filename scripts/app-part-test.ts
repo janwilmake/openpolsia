@@ -210,8 +210,8 @@ function check(what: string, meta: Metafile, root: string, used: Used[], strange
   assert.equal(strangers.length, 0, `${what} loads more than it needs:\n` + strangers.slice(0, 3).map((u) => chain(meta, root, u.path)).join("\n"));
   const own = used.filter((u) => !frozen(u.path));
   const kb = Math.round(own.reduce((n, u) => n + u.kb, 0));
-  assert.ok(kb <= max, `${what} is ${kb} KB, over ${max}: ${own.sort((a, b) => b.kb - a.kb).slice(0, 8).map((u) => `${u.path} ${Math.round(u.kb)}`).join(", ")}`);
-  console.log(`ok   ${what}: ${kb} KB (at most ${max}), and ${Math.round(used.filter((u) => frozen(u.path)).reduce((n, u) => n + u.kb, 0))} KB of frozen runtimes; nothing it doesn't need`);
+  assert.ok(kb <= max, `${what} is ${own.reduce((n, u) => n + u.kb, 0).toFixed(2)} KB, over ${max}: ${own.sort((a, b) => b.kb - a.kb).slice(0, 8).map((u) => `${u.path} ${Math.round(u.kb)}`).join(", ")}`);
+  console.log(`ok   ${what}: ${own.reduce((n, u) => n + u.kb, 0).toFixed(2)} KB (at most ${max}), and ${Math.round(used.filter((u) => frozen(u.path)).reduce((n, u) => n + u.kb, 0))} KB of frozen runtimes; nothing it doesn't need`);
 }
 
 // ---------- The first part ----------
