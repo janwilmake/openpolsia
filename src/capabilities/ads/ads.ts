@@ -47,7 +47,7 @@ import { mp4Details } from "../social/social-youtube";
 import { chargeWallet, MICROS, money } from "../payments/wallet";
 import { balanceCleared, balanceOf, adProfile, payCampaign, releaseToBalance, returnUnused, sweepUnused, markEnded, type BalanceEnv } from "./ads-balance";
 import { ADS, ADS_FEE_BPS, ADS_PAYOR, ADS_SELLER, AD_NETWORKS, AD_NETWORK_LABEL, AD_OVERSPEND_X, AD_STRIKES, AD_STRIKE_DAYS, type AdNetworkId } from "./ads-const";
-import { banPerson, bannedReason, founderStanding, holdOf, linkedUsers, placeHold, recordKey, recordStrike, standingView, strikesSince } from "./ads-risk";
+import { balanceLimit, banPerson, bannedReason, founderStanding, holdOf, linkedUsers, placeHold, recordKey, recordStrike, standingView, strikesSince } from "./ads-risk";
 import { alertOwner } from "../../platform/owner-alert";
 import type { AdAccountRow, AdCampaignInput, AdExt, AdImage, AdImageRef, AdNetwork, AdSpec, AdStats, AdsEnv, AdVideo, AdVideoRef } from "./ad-network";
 import { AdNotReady, AdRefused, adsKilled, adsLive, imageShape, imageSize, metaVariations, sharedAccountFor } from "./ad-network";
@@ -268,8 +268,9 @@ export function networksView(env: AdsEnv, companyId?: string) {
 /** The ads status of a company: networks, the switches, the fee, its campaigns. */
 export async function adsStatus(env: AdsEnv, company: { id: string; slug: string }) {
   const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(company.id).first<{ user_id: string }>();
+  const standing = owner ? await founderStanding(env, owner.user_id) : null;
   return {
-    ...(owner ? { limits: standingView(await founderStanding(env, owner.user_id)) } : {}),
+    ...(standing ? { limits: standingView(standing, balanceLimit(env, company.id, standing)) } : {}),
     open: adsOpenFor(env, company),
     live: adsLive(env),
     ...(adsKilled(env) ? { killSwitch: "on: no campaign runs for now" } : {}),

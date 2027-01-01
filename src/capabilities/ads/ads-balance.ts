@@ -9,7 +9,8 @@
 //   leaves the founder's balance and is reserved, in one D1
 //   transaction. Only credit they paid for, at least ADS.holdDays old,
 //   within the limit that rises with history (a card payment can be charged
-//   back for 120 days); only for accounts with the BV (it sells the ads).
+//   back for 120 days; our own company has a fixed limit, AD_OWN_CAP);
+//   only for accounts with the BV (it sells the ads).
 // - returnUnused: what a closed campaign didn't use goes back to the
 //   founder's balance, at once and by itself; what that missed, the cron
 //   brings back (sweepUnused). None while frozen (sanctions).
@@ -19,14 +20,14 @@
 //   month what ran is fixed per campaign, network cost and our fee
 //   (closeMonth), and the founder gets it by email (ads.ts reportMonth).
 // No cash-out, no interest, no transfers between companies or owners.
-import type { AdsEnv } from "./ad-network";
-import { AD_BALANCE, ADS, ADS_SELLER, AD_CARD_WINDOW_DAYS } from "./ads-const";
+import { sharedAccountFor, type AdsEnv } from "./ad-network";
+import { AD_BALANCE, ADS, ADS_SELLER } from "./ads-const";
 import { AVAILABLE_SQL } from "../payments/wallet";
 import { CREDIT_TO_ADS, REFUNDABLE_KINDS, WALLET_REFUND_DELAY_MS, expiryRule, lotsOf } from "../payments/credit-lots";
 import { getIdentity } from "../../platform/company-identity";
 import { notifyCompanies } from "../payments/wallet-stripe";
 import { BV, BV_ALL_FROM, day, partyOf } from "../../platform/entity";
-import { bannedReason, cardUsedCents, CARD_USED_SQL, founderStanding, holdOf, recordKey } from "./ads-risk";
+import { balanceLimit, bannedReason, cardUsedCents, CARD_USED_SQL, founderStanding, holdOf, olderOpenCents, recordKey } from "./ads-risk";
 
 export type BalanceEnv = AdsEnv & {
   ADS_STRIPE_SECRET_KEY?: string;
@@ -224,23 +225,27 @@ async function mayPay(env: BalanceEnv, o: { companyId: string; userId: string },
 interface AdMoney {
   /** Paid credit at least ADS.holdDays old, not expired (micros) */
   paidMicros: number;
-  /** The limit for ads per AD_CARD_WINDOW_DAYS, and what is used of it (cents) */
+  /** The limit for ads per limitDays (ads-risk.ts balanceLimit), and what is used of it (cents) */
   capCents: number;
   usedCents: number;
-  capEur: number;
+  /** The part of usedCents set aside before those days and not spent yet (our own company only) */
+  olderCents: number;
+  limitDays: number;
+  limitText: string;
   /** The wallet's last ledger row when this was read: anything booked since refuses the payment */
   last: number;
 }
 
-async function adMoney(env: BalanceEnv, userId: string, now: number): Promise<AdMoney> {
+async function adMoney(env: BalanceEnv, companyId: string, userId: string, now: number): Promise<AdMoney> {
   const db = env.DB;
   // Read before the lots: whatever is booked after it refuses payCampaign's debit
   const last = Number((await db.prepare(`SELECT COALESCE(MAX(id), 0) AS n FROM wallet_ledger WHERE user_id = ?`).bind(userId).first<{ n: number }>())?.n) || 0;
   const paidMicros = (await lotsOf(db, userId, expiryRule(env, now)))
     .filter((l) => (REFUNDABLE_KINDS as readonly string[]).includes(l.kind) && Date.parse(l.expiresAt) > now && Date.parse(l.addedAt) <= now - ADS.holdDays * DAY_MS)
     .reduce((n, l) => n + l.left, 0);
-  const st = await founderStanding(env, userId, now);
-  return { paidMicros, capCents: Math.floor(st.cardCapUsd * 100), capEur: st.cardCapEur, usedCents: await cardUsedCents(db, userId, now), last };
+  const limit = balanceLimit(env, companyId, await founderStanding(env, userId, now));
+  const olderCents = sharedAccountFor(env, companyId) ? await olderOpenCents(db, userId, now, limit.days) : 0;
+  return { paidMicros, capCents: Math.floor(limit.usd * 100), limitDays: limit.days, limitText: limit.text, usedCents: (await cardUsedCents(db, userId, now, limit.days)) + olderCents, olderCents, last };
 }
 
 const usdText = (cents: number) => `$${(Math.max(0, Math.floor(cents)) / 100).toFixed(2)}`;
@@ -261,11 +266,11 @@ export async function campaignMoney(env: BalanceEnv, o: { companyId: string; use
   if (needCents <= 0) return { ok: true, needCents: 0, money: null };
   if (partyOf({ BV_FROM: env.BV_FROM || "" }, may.company.made, now) !== BV) return { ok: false, error: `Ads can be paid once this account is with ${BV.name}, from ${day(Date.parse(BV_ALL_FROM))}.` };
   if (await env.DB.prepare(`SELECT 1 AS x WHERE ${DISPUTED_SQL("?1")}`).bind(o.userId).first()) return { ok: false, error: "A payment for the balance is disputed at the bank, or that dispute was lost, so it can't pay for ads." };
-  const m = await adMoney(env, o.userId, now);
+  const m = await adMoney(env, o.companyId, o.userId, now);
   // The limit first: more credit wouldn't help
   const room = m.capCents - m.usedCents + o.micros / CENT - needCents;
   if (m.usedCents + needCents > m.capCents)
-    return { ok: false, error: `A campaign with this total cap is over the account's limit for ads: €${m.capEur} (about ${usdText(m.capCents)}) per ${AD_CARD_WINDOW_DAYS} days, ${usdText(m.usedCents)} of it used. The limit rises with history.${room >= ADS.minTotalUsd * 100 ? ` Lower the total cap to at most ${usdText(room)}.` : ""}` };
+    return { ok: false, error: `A campaign with this total cap is over the account's limit for ads: ${m.limitText}, ${usdText(m.usedCents)} of it used.${sharedAccountFor(env, o.companyId) ? "" : " The limit rises with history."}${room >= ADS.minTotalUsd * 100 ? ` Lower the total cap to at most ${usdText(room)}.` : ""}` };
   if (m.paidMicros < needCents * CENT)
     return { ok: false, error: `The balance has ${usdText(m.paidMicros / CENT)} that can pay for ads, and this campaign needs ${usdText(needCents)}. Ads are paid from the founder's normal balance: credit they paid for, ${ADS.holdDays} days after the payment (credit we gave them doesn't count). Add money to the balance (wallet topup), or lower the total cap.` };
   return { ok: true, needCents, money: m };
@@ -314,7 +319,7 @@ export async function payCampaign(env: BalanceEnv, o: { companyId: string; userI
             AND NOT EXISTS (SELECT 1 FROM ad_balance_ledger WHERE ref = ?13)
             AND (SELECT COALESCE(SUM(amount_micros), 0) FROM ad_balance_ledger WHERE company_id = ?3 AND user_id = ?1) + ?2 >= ?11`
       )
-      .bind(o.userId, take, o.companyId, ref, at, can.money.last, AD_BALANCE.capPerFounderUsd * MICROS, nowIso(now - AD_CARD_WINDOW_DAYS * DAY_MS), cents, can.money.capCents, micros, `ads: ${o.note}`.slice(0, 300), `reserve:${o.campaignId}`),
+      .bind(o.userId, take, o.companyId, ref, at, can.money.last, AD_BALANCE.capPerFounderUsd * MICROS, nowIso(now - can.money.limitDays * DAY_MS), cents, can.money.capCents - can.money.olderCents, micros, `ads: ${o.note}`.slice(0, 300), `reserve:${o.campaignId}`),
     db
       .prepare(
         `INSERT OR IGNORE INTO ad_topup (id, company_id, user_id, amount_cents, currency, status, created_at, paid_at, method, charge_currency, charge_cents)
@@ -523,14 +528,14 @@ export async function balanceView(env: BalanceEnv, companyId: string, userId: st
     db.prepare(`SELECT COALESCE(SUM(MAX(reserved_micros - charged_micros, 0)), 0) AS n FROM ad_campaign WHERE company_id = ? AND user_id = ? AND funding = 'balance' AND status IN ('launching', 'active', 'paused', 'stopped', 'approved')`).bind(companyId, userId).first<{ n: number }>(),
     adProfile(db, companyId),
     db.prepare(`SELECT kind, amount_micros, note, created_at FROM ad_balance_ledger WHERE company_id = ? AND user_id = ? ORDER BY id DESC LIMIT 15`).bind(companyId, userId).all<{ kind: string; amount_micros: number; note: string | null; created_at: string }>(),
-    adMoney(env, userId, now)
+    adMoney(env, companyId, userId, now)
   ]);
   return {
     set_up: balanceConfigured(env),
     seller: ADS_SELLER.name,
     paying: PAYING,
     canPayForAdsUsd: Math.max(0, Math.floor(Math.min(m.paidMicros / CENT, m.capCents - m.usedCents))) / 100,
-    limit: `€${m.capEur} (about ${usdText(m.capCents)}) per ${AD_CARD_WINDOW_DAYS} days for this account, ${usdText(m.usedCents)} of it used; it rises with history`,
+    limit: `${m.limitText} for this account, ${usdText(m.usedCents)} of it used${sharedAccountFor(env, companyId) ? "" : "; it rises with history"}`,
     setAsideForCampaignsUsd: Math.round(((Number(open?.n) || 0) / MICROS) * 100) / 100,
     ...(bal >= CENT ? { onItsWayBackUsd: Math.floor(bal / CENT) / 100 } : {}),
     ...(p?.ended_at ? { ended: `${p.ended_at.slice(0, 10)}: what isn't used goes back to the founder's balance as the campaigns close` } : {}),

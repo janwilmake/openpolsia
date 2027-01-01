@@ -97,6 +97,10 @@ export const AD_CARD_CAP = [
   { eur: 1000, days: 120, settledEur: 500 }
 ] as const;
 export const AD_CARD_WINDOW_DAYS = 120;
+/** The same for our own company's ads (ADS_SHARED_ACCOUNT_COMPANY), instead
+ *  of AD_CARD_CAP: a fixed ceiling, the 10% fee included (USD). Here the
+ *  card that could be charged back is our own. */
+export const AD_OWN_CAP = { usd: 200, days: 30 } as const;
 
 /** Automatic stops: a running campaign that spent more than this times its
  *  daily budget since the UTC day began is paused; this many rejected ads
