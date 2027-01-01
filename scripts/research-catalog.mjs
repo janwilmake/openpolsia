@@ -17,6 +17,8 @@ const { apis } = await import(pathToFileURL(join(from, "api-config/apis.js")).hr
 
 /** Our own account there: never offered */
 const OURS = /^\/v\d\/account\//;
+/** Instagram stories and highlights (saved stories): their data agreement leaves them out, so they are never offered */
+const STORIES = /^\/v\d\/instagram\/.*(highlight|stor(y|ies))/;
 /** About people rather than businesses: a group that can be off (research-rules.ts) */
 const PEOPLE = /find-creator-emails|find-social-profiles|detect-age-gender|\/(followers|following)$|comments?(\/|$)|replies$|^\/v\d\/linkedin\/profile$/;
 const META = /^\/v\d\/(facebook|instagram|threads)\//;
@@ -38,7 +40,7 @@ const cost = (c) => (c === undefined ? 1 : typeof c === "object" ? c.cost : Numb
 const rows = apis
   .flatMap((p) => p.endpoints)
   // (the same read by POST, for long cursors, is left out: one way each)
-  .filter((e) => e.method === "GET" && !OURS.test(e.path))
+  .filter((e) => e.method === "GET" && !OURS.test(e.path) && !STORIES.test(e.path))
   .map((e) => {
     const args = (e.params ?? []).map((a) => {
       const extra = a.credits === undefined ? null : a.name === "allow_long_transcription" ? { perMinute: cost(a.credits) } : { credits: cost(a.credits) };

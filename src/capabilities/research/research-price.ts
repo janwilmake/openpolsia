@@ -29,8 +29,13 @@ export const RESEARCH_LABEL = "Research";
  *    them this way, and our own Meta app asks for Meta's trust);
  *  - people: email addresses, followers, comments, someone's age: about
  *    persons rather than businesses.
- *  Before founders is true: the sub-processor's row announced
- *  (subprocessor-list.ts), the privacy page, and the price on /pricing. */
+ *  Before founders is true, in this order, each with Jan's yes:
+ *  1. an agreement with ScrapeCreators that covers reads done for customers
+ *     (the standard one is for a company's own reads);
+ *  2. it as a sub-processor, announced with the notice our DPA promises
+ *     (subprocessor-list.ts), and on the privacy page;
+ *  3. the price on /pricing;
+ *  4. what meta and people should be. */
 export interface ResearchOpen {
   founders: boolean;
   meta: boolean;

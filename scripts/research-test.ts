@@ -97,12 +97,13 @@ const reset = (usd = 5) => {
 };
 const PROFILE = "/v1/tiktok/profile";
 
-await test("the catalogue: many reads, each once, all GET paths of theirs, none of our account there; the groups hold what they say", () => {
+await test("the catalogue: many reads, each once, all GET paths of theirs, none of our account there, no Instagram stories; the groups hold what they say", () => {
   assert.ok(RESEARCH_READS.length > 200);
   assert.equal(new Set(RESEARCH_READS.map((r) => r.path)).size, RESEARCH_READS.length);
   for (const r of RESEARCH_READS) {
     assert.match(r.path, /^\/v\d\/[A-Za-z0-9/-]+$/);
     assert.doesNotMatch(r.path, /account\//);
+    assert.doesNotMatch(r.path, /highlight|stor(y|ies)/i, "Instagram stories are never offered");
     assert.ok(Number.isInteger(r.credits) && r.credits >= 1 && r.credits <= 30, r.path);
     assert.equal(!!r.groups?.includes("meta"), /^\/v\d\/(facebook|instagram|threads)\//.test(r.path), r.path);
   }
