@@ -2,7 +2,7 @@
 // their pain (every team doing AI its own way, knowledge in personal
 // accounts, no view of which AI touches which data, compliance pressure),
 // then the answer: one company brain. The one CTA is a call with Jan (/call,
-// the booking app: worker.ts CALL_URL), at the top and the bottom.
+// the booking app: wrangler.json CALL_URL), at the top and the bottom.
 //
 // Every product claim is something it does today:
 // - skills: skills/<name>/SKILL.md reach every connected AI (company-skills.ts)

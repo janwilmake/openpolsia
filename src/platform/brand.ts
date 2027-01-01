@@ -157,8 +157,21 @@ export function brandOfHost(hostname: string): Brand {
 }
 
 /** Our own company here: no other one takes chat orders under a name like
- *  our brands' (confirm-in-chat.ts orderOf); told by its id, never its name */
+ *  our brands' (confirm-in-chat.ts orderOf); told by its id, never its name.
+ *  The only place with its id: a setting that means it says OURS */
 export const OUR_COMPANY_ID = "d80881c8-ef25-4d74-8513-aed68df725d4";
+/** Its slug, a reserved one: it goes only from our deleted company to
+ *  another company of the same owner (tools/company.ts updateCompany) */
+export const OUR_COMPANY_SLUG = "firmkit";
+/** Our own company in a setting that lists companies (wrangler.json ADS,
+ *  ADS_SHARED_ACCOUNT_COMPANY, WHATSAPP_TEST_COMPANIES). Never a company's
+ *  slug or id: those have no "@" */
+export const OURS = "@ours";
+/** A setting's one entry names this company: by its id, or as OURS */
+export const namesCompany = (entry: string, companyId: string): boolean => {
+  const e = entry.trim();
+  return !!companyId && (e === OURS ? OUR_COMPANY_ID : e) === companyId;
+};
 
 /** The brand whose apps domain a host is on (acme.firmkit.cloud: Firmkit),
  *  else null. */

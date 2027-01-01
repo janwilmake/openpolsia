@@ -39,7 +39,7 @@ Meta sends its code to the number by text. The page offers, and the start takes,
    - `META_WA_APP_ID`: `2085864485460916`
    - `META_WA_CONFIG_ID`: `3069592336708345`
    - `TWILIO_WA_PARTNER_SOLUTION_ID`: `1902358377859524`
-   - `WHATSAPP_TEST_COMPANIES`: Firmkit's own company (above)
+   - `WHATSAPP_TEST_COMPANIES`: Firmkit's own company (above), written as `@ours` (its id is only in `src/platform/brand.ts`, `OUR_COMPANY_ID`)
    - And one prod secret: `META_WA_APP_SECRET`, the Meta app's secret (Settings → Basic), set with `wrangler secret put META_WA_APP_SECRET --env prod` from the clipboard, never typed into a chat. Our server exchanges the popup's code and asks Meta's `debug_token` whether the WhatsApp Business Account the page reports is really the one the founder granted. WhatsApp stays off without it.
 7. **Migration** `0143_whatsapp.sql` on prod.
 

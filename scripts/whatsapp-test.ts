@@ -1078,6 +1078,8 @@ await test("WHATSAPP_TEST_COMPANIES: only the companies it names may sign up; un
   assert.equal(await whatsappSender(d1, "c1"), null, "nothing stored");
   // Empty: none
   assert.deepEqual(await whatsappView({ ...envOf(d1), WHATSAPP_TEST_COMPANIES: "" }, "c1"), { whatsapp: WA_UNAVAILABLE });
+  // Our own company only (@ours): not c1
+  assert.deepEqual(await whatsappView({ ...envOf(d1), WHATSAPP_TEST_COMPANIES: "@ours" }, "c1"), { whatsapp: WA_UNAVAILABLE });
   // Named (with spaces): open as without the variable
   const open = { ...envOf(d1), WHATSAPP_TEST_COMPANIES: "c9, c1" };
   assert.equal(((await whatsappView(open, "c1")) as any).whatsapp, "not connected");

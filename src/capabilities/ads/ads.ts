@@ -36,7 +36,7 @@ import type { Env } from "../../platform/types";
 import { getPlan, passesGate } from "../../platform/plan";
 import { CARD_GATE } from "../../platform/pricing";
 import { reserveDailyLimit, reserveDailyCap } from "../../platform/caps";
-import { brandOf } from "../../platform/brand";
+import { brandOf, namesCompany } from "../../platform/brand";
 import { sha256Hex } from "../../platform/encode";
 import { getIdentity } from "../../platform/company-identity";
 import { SITES_DOMAINS } from "../../platform/hosts";
@@ -74,13 +74,13 @@ const nowIso = (now = Date.now()) => new Date(now).toISOString();
 const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const CENT_MICROS = MICROS / 100;
 
-/** May this company use ads (the ADS flag: "1", or a list of company ids or slugs)? */
+/** May this company use ads (the ADS flag: "1", or a list of company ids or slugs, OURS our own)? */
 export function adsOpenFor(env: AdsEnv, company: { id: string; slug?: string | null }): boolean {
   const v = String(env.ADS || "").trim();
   if (v === "1" || v === "true") return true;
   if (!v) return false;
   const list = new Set(v.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
-  return list.has(company.id.toLowerCase()) || (!!company.slug && list.has(company.slug.toLowerCase()));
+  return [...list].some((x) => namesCompany(x, company.id.toLowerCase())) || (!!company.slug && list.has(company.slug.toLowerCase()));
 }
 
 export type CampaignStatus = "draft" | "proposed" | "approved" | "launching" | "active" | "paused" | "stopped" | "closed";

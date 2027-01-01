@@ -9,7 +9,8 @@
 // apps domain like openpolsia.app; brandText's rewrite and what it leaves.
 import { CHATGPT_LISTING } from "../src/platform/pages/site-kit";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import {
@@ -28,7 +29,7 @@ import {
   slugOfCompanyAddress
 } from "../src/platform/hosts";
 import { platformAppUrl, websiteAddress } from "../src/capabilities/hosting/app-address";
-import { BRANDS, DEFAULT_BRAND, appsBrandOf, brandJson, brandOf, brandOfHost, brandText, brandMail, brandSiteHost, formerSiteBrandOf, siteBrandOf } from "../src/platform/brand";
+import { BRANDS, DEFAULT_BRAND, OURS, OUR_COMPANY_ID, OUR_COMPANY_SLUG, namesCompany, appsBrandOf, brandJson, brandOf, brandOfHost, brandText, brandMail, brandSiteHost, formerSiteBrandOf, siteBrandOf } from "../src/platform/brand";
 import { parseAppHost, outboundBlockReason } from "../src/capabilities/hosting/apps";
 import { CLIENT_GUIDES, GUIDE_PAGES, SITE_PATHS, sitemapXml } from "../src/platform/pages/guides";
 import { SITE_INDEXNOW_KEY, SITE_INDEXNOW_PATH } from "../src/platform/site-seo";
@@ -858,6 +859,22 @@ await test("migration 0037 rewrites old slugs to hyphens, keeps them unique, and
   assert.equal(repaired.c03, "plain");
   for (const s of Object.values(repaired)) assert.ok(isValidSlug(s) && !isReservedSlug(s), s);
   assert.equal(new Set(Object.values(repaired)).size, Object.keys(repaired).length);
+});
+
+await test("our own company's id is in one place (brand.ts): the settings that mean it say @ours, which no company can have as its slug or id", () => {
+  const vars = JSON.parse(readFileSync("wrangler.json", "utf8")).env.prod.vars;
+  // (APP_NEAR lists companies as they are, ours like any other)
+  for (const k of ["ADS", "ADS_SHARED_ACCOUNT_COMPANY", "WHATSAPP_TEST_COMPANIES"]) assert.equal(vars[k], OURS, k);
+  for (const [k, v] of Object.entries(vars)) if (k !== "APP_NEAR") assert.ok(!String(v).includes(OUR_COMPANY_ID), k);
+  for (const f of readdirSync("src", { recursive: true, encoding: "utf8" })) {
+    if (/\.tsx?$/.test(f) && f !== join("platform", "brand.ts")) assert.ok(!readFileSync(join("src", f), "utf8").includes(OUR_COMPANY_ID), f);
+  }
+  assert.ok(!isValidSlug(OURS) && toSlug(OURS) !== OURS);
+  assert.ok(RESERVED_SLUGS.has(OUR_COMPANY_SLUG));
+  assert.deepEqual([namesCompany(" @ours ", OUR_COMPANY_ID), namesCompany(OUR_COMPANY_ID, OUR_COMPANY_ID), namesCompany("c1", "c1")], [true, true, true]);
+  assert.deepEqual([namesCompany(OURS, "c1"), namesCompany(OURS, OURS), namesCompany("", ""), namesCompany("", "c1"), namesCompany("c1", OUR_COMPANY_ID)], [false, false, false, false, false]);
+  // /call goes to a page over https
+  assert.equal(new URL(vars.CALL_URL).protocol, "https:");
 });
 
 await test("the migration's reserved slugs are all in RESERVED_SLUGS (more came later), and every new slug fits a preview host", () => {

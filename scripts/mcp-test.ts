@@ -4209,6 +4209,116 @@ await test("updateCompany slug: the 16-character slug we made for a deleted comp
   }
 });
 
+await test("updateCompany slug firmkit (reserved): only from the owner's own deleted company that had it to another company of theirs, over their own connection; for everyone else, while that company lives, without a hold, and for every other reserved word: refused as reserved, nothing said about a hold (security review)", async () => {
+  const later = new Date(Date.now() + 3 * 86_400_000).toISOString();
+  const year = new Date(Date.now() + 300 * 86_400_000).toISOString();
+  const text = (r: any) => r.result.content[0].text as string;
+  const hold = (slug: string, id: string, owner: string, until = year) => main.prepare(`INSERT OR REPLACE INTO slug_hold (slug, company_id, reason, held_until, created_at, owner_id) VALUES (?, ?, 'deleted', ?, ?, ?)`).run(slug, id, until, now, owner);
+  const refused = async (what: string, token: string, args: Record<string, unknown>) => {
+    const r = await callTool(token, "updateCompany", args);
+    assert.match(text(r), /reserved for OpenPolsia's own addresses/, what);
+    assert.doesNotMatch(text(r), /deleted|taken|Old Kit/, what);
+    assert.deepEqual(q(`SELECT id FROM "company" WHERE slug = ?`, String(args.slug)).filter((c: any) => c.id !== "d5"), [], what);
+  };
+  const u2 = await rawConnect(await sessionCookie("u2"));
+  try {
+    await refused("nothing held", build.access_token, { company: "c1", slug: "firmkit" });
+    // The old company still lives (its slug of its own, and one held after a rename)
+    main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('d5', 'u1', 'Old Kit', 'firmkit', 'describe', ?)`).run(now);
+    await refused("the old company lives", build.access_token, { company: "c1", slug: "firmkit" });
+    main.prepare(`UPDATE "company" SET slug = 'old-kit' WHERE id = 'd5'`).run();
+    hold("firmkit", "d5", "u1");
+    await refused("the old company lives, renamed", build.access_token, { company: "c1", slug: "firmkit" });
+    main.prepare(`DELETE FROM "company" WHERE id = 'd5'`).run();
+    main.prepare(`INSERT INTO company_trash (company_id, user_id, name, company, again, deleted_at, purge_at) VALUES ('d5', 'u1', 'Old Kit', ?, '[]', ?, ?)`).run(JSON.stringify({ id: "d5", user_id: "u1", name: "Old Kit", slug: "firmkit" }), now, later);
+    // Deleted now: not another user into their own company, nor a team admin into the owner's
+    await refused("another user", u2.access_token, { company: "c2", slug: "firmkit" });
+    main.prepare(`INSERT OR REPLACE INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'admin', ?)`).run(now);
+    await refused("a team admin", u2.access_token, { company: "c1", slug: "firmkit" });
+    main.prepare(`DELETE FROM company_member WHERE company_id = 'c1' AND user_id = 'u2'`).run();
+    // Past the hold's year: nobody
+    hold("firmkit", "d5", "u1", "2000-01-01T00:00:00.000Z");
+    await refused("the hold is over", build.access_token, { company: "c1", slug: "firmkit" });
+    // Another reserved word, held the same way for the owner's deleted company: still nobody
+    hold("firmkit", "d5", "u1");
+    for (const slug of ["openpolsia", "admin", "stripe"]) {
+      hold(slug, "d5", "u1");
+      await refused(slug, build.access_token, { company: "c1", slug });
+    }
+    // The owner, over their own connection: c1 has it, the hold goes, c1's old slug is held for it
+    const took = await callTool(build.access_token, "updateCompany", { company: "c1", slug: "firmkit" });
+    assert.equal(took.result.isError, false, text(took));
+    assert.equal(JSON.parse(text(took)).slug, "firmkit");
+    assert.equal(q(`SELECT slug FROM "company" WHERE id = 'c1'`)[0].slug, "firmkit");
+    assert.deepEqual(q(`SELECT company_id FROM slug_hold WHERE slug = 'firmkit'`), []);
+    assert.equal(q(`SELECT company_id FROM slug_hold WHERE slug = 'acme'`)[0].company_id, "c1");
+    assert.equal((await hostFacts(DB, "slug", "firmkit")).company?.id, "c1");
+    // Renamed away: held for c1 itself, so c1 takes it back; another company of the same owner, another user, a team admin: reserved
+    const back = async (what: string) => {
+      const r = await callTool(build.access_token, "updateCompany", { company: "c1", slug: "firmkit" });
+      assert.equal(r.result.isError, false, `${what}: ${text(r)}`);
+      assert.equal(q(`SELECT slug FROM "company" WHERE id = 'c1'`)[0].slug, "firmkit", what);
+      assert.deepEqual(q(`SELECT company_id FROM slug_hold WHERE slug = 'firmkit'`), [], what);
+    };
+    main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('d6', 'u1', 'Side Kit', 'side-kit', 'describe', ?)`).run(now);
+    const others = async (what: string) => {
+      await refused(`${what}: the owner's other company`, build.access_token, { company: "d6", slug: "firmkit" });
+      await refused(`${what}: another user`, u2.access_token, { company: "c2", slug: "firmkit" });
+      main.prepare(`INSERT OR REPLACE INTO company_member (company_id, user_id, role, created_at) VALUES ('c1', 'u2', 'admin', ?)`).run(now);
+      await refused(`${what}: a team admin`, u2.access_token, { company: "c1", slug: "firmkit" });
+      main.prepare(`DELETE FROM company_member WHERE company_id = 'c1' AND user_id = 'u2'`).run();
+    };
+    assert.equal((await callTool(build.access_token, "updateCompany", { company: "c1", slug: "kit-away" })).result.isError, false);
+    assert.equal(q(`SELECT company_id FROM slug_hold WHERE slug = 'firmkit'`)[0].company_id, "c1");
+    await others("renamed away");
+    await back("renamed away and back");
+    // The rename throws after the takeover (D1 gone for a moment): the hold is c1's by then, and the same call again works
+    main.exec(`UPDATE "company" SET slug = 'acme' WHERE id = 'c1'`);
+    main.exec(`DELETE FROM slug_hold`);
+    main.exec(`DELETE FROM daily_cap WHERE kind = 'slug_rename:c1'`);
+    hold("firmkit", "d5", "u1");
+    const prepare = DB.prepare;
+    let threw = 0;
+    (DB as any).prepare = function (sql: string) {
+      if (!threw && /^UPDATE "company" SET slug = \?/.test(sql)) {
+        threw++;
+        throw new Error("D1_ERROR: network connection lost");
+      }
+      return prepare.call(DB, sql);
+    };
+    try {
+      await callTool(build.access_token, "updateCompany", { company: "c1", slug: "firmkit" }).catch(() => null);
+    } finally {
+      (DB as any).prepare = prepare;
+    }
+    assert.equal(threw, 1);
+    assert.equal(q(`SELECT slug FROM "company" WHERE id = 'c1'`)[0].slug, "acme");
+    assert.equal(q(`SELECT company_id FROM slug_hold WHERE slug = 'firmkit'`)[0].company_id, "c1", "taken over already");
+    await others("a rename that failed");
+    await back("a rename that failed, again");
+    // Taken: reserved for everyone else, the owner's other companies too
+    await callTool(u2.access_token, "updateCompany", { company: "c2", slug: "firmkit" }).then((r: any) => assert.match(text(r), /reserved/));
+  } finally {
+    main.prepare(`DELETE FROM company_member WHERE company_id = 'c1' AND user_id = 'u2'`).run();
+    main.exec(`DELETE FROM "company" WHERE id IN ('d5', 'd6')`);
+    main.exec(`DELETE FROM company_trash WHERE company_id = 'd5'`);
+    main.exec(`DELETE FROM daily_cap WHERE kind = 'slug_rename:c1'`);
+    main.exec(`DELETE FROM slug_hold`);
+    main.exec(`UPDATE "company" SET slug = 'acme' WHERE id = 'c1'`);
+  }
+});
+
+await test("/call on both brand sites goes where CALL_URL says; without it, to the home page", async () => {
+  for (const site of ["https://openpolsia.com", "https://firmkit.ai"]) {
+    env.CALL_URL = "https://book.example.com/";
+    const r = await call(site + "/call", { redirect: "manual" });
+    assert.deepEqual([r.status, r.headers.get("location")], [302, "https://book.example.com/"], site);
+    delete env.CALL_URL;
+    const none = await call(site + "/call", { redirect: "manual" });
+    assert.deepEqual([none.status, none.headers.get("location")], [302, site + "/"], site);
+  }
+});
+
 await test("connecting without a company: Allow at once, as for everyone, in English; nothing asked or stored about a first company; a question's step on Allow's form only cancels", async () => {
   const first = await consentPageOf(five);
   assert.match(first.html, /<h1>Connect /);

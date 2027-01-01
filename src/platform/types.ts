@@ -300,7 +300,8 @@ export interface Env {
    *  already on another owner's company is refused. */
   META_WA_APP_SECRET?: string;
   /** First-party ads (src/capabilities/ads/, research/ads-build.md). ADS:
-   *  "1", or a comma-separated list of company ids or slugs: who may use
+   *  "1", or a comma-separated list of company ids or slugs ("@ours": our
+   *  own company, brand.ts OURS; so in the other lists here): who may use
    *  the ads tools to launch (draft and propose too); unset: nobody.
    *  ADS_LIVE "1": launched campaigns are switched on at the networks
    *  (real spend); otherwise they are made there PAUSED and wait. ADS_KILL
@@ -420,6 +421,9 @@ export interface Env {
    *  2026: an unpromoted test address). Empty: none.
    *  Delete it to open it to every company everywhere. */
   WHATSAPP_TEST_COMPANIES?: string;
+  /** Where /call on the brand sites goes: the booking page for a call with
+   *  Jan (its own domain when it has one). Unset: the home page. */
+  CALL_URL?: string;
   META_APP_SECRET?: string;
   META_LOGIN_CONFIG_ID?: string;
   META_API_VERSION?: string;

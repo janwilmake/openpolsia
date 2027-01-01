@@ -45,6 +45,7 @@
 import { requireDpa } from "../../platform/subprocessors";
 import { outsideEuRefusal } from "../../platform/outside-eu";
 import type { Env } from "../../platform/types";
+import { namesCompany } from "../../platform/brand";
 import { capDay, releaseDailyAmount, reserveDailyLimit } from "../../platform/caps";
 import { dropWhatsAppSender, phoneAccount, subCreds, PHONE_MARKUP_BPS, type PhoneAccountRow, type PhoneEnv } from "./phone";
 import { META_API_VERSION } from "../social/social-meta";
@@ -114,7 +115,7 @@ export function whatsappOpenFor(env: Partial<WaEnv> | undefined, companyId: stri
   if (open && companyId) return true;
   const only = env?.WHATSAPP_TEST_COMPANIES;
   if (only === undefined) return true;
-  return !!companyId && only.split(",").some((id) => id.trim() === companyId);
+  return only.split(",").some((id) => namesCompany(id, companyId));
 }
 
 export interface WhatsAppSenderRow {

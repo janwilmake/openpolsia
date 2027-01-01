@@ -56,7 +56,7 @@ import { fileIndex } from "../capabilities/files/file-index";
 import { b64url, sha256Hex } from "./encode";
 import { issueToken, oneTimeHash, peekToken, releaseToken, takeToken } from "./one-time";
 import { alertOwner } from "./owner-alert";
-import { brandOf, type Brand } from "./brand";
+import { brandOf, namesCompany, type Brand } from "./brand";
 import { deleteCompanyEverything } from "./companies";
 import { detachCard } from "../capabilities/payments/company-stripe";
 import { forgetPerson, removeFromTeam } from "./claude-org";
@@ -247,7 +247,7 @@ export async function deletionPlan(env: Env, userId: string, closed?: ReadonlySe
   const nameOf = (id: string) => closed?.has(id) ? CLOSED_NAME : companies.find((c) => c.id === id)?.name || "a company";
 
   if (adminEmails(env).includes(u.email.toLowerCase())) blockers.push("This is an admin account: take it off ADMIN_EMAILS first.");
-  if (env.ADS_SHARED_ACCOUNT_COMPANY && companies.some((c) => c.id === env.ADS_SHARED_ACCOUNT_COMPANY)) blockers.push("You own the company whose ads run on the shared ad accounts: hand it over first.");
+  if (env.ADS_SHARED_ACCOUNT_COMPANY && companies.some((c) => namesCompany(env.ADS_SHARED_ACCOUNT_COMPANY!, c.id))) blockers.push("You own the company whose ads run on the shared ad accounts: hand it over first.");
 
   for (const c of await paysFor(env, userId).catch(() => [])) notices.push(`You pay for ${c.name}: that stops. It runs on its owner's wallet for ${PAYER_GRACE_DAYS} days.`);
 

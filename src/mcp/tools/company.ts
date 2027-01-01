@@ -26,12 +26,12 @@ import { agentBuyDomain, checkNameForAi } from "../../capabilities/domains/domai
 import { FORWARDS_PAUSED, forwardRules } from "../../capabilities/email/mail-routes";
 import { setOwnerMail } from "../../capabilities/email/owner-mail";
 import { SIGNUP_MAIL_ENDED } from "../../platform/signup-mail";
-import { companyBrand } from "../../platform/brand";
+import { OUR_COMPANY_SLUG, companyBrand } from "../../platform/brand";
 import { accountView } from "../../capabilities/payments/billing-cycle";
 import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "../../platform/slugs";
 import { reserveDailyLimit } from "../../platform/caps";
 import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
-import { NOT_HELD_BY_OTHER_SQL, SLUG_RENAMES_PER_DAY, dropOwnHold, giveBackHold, holdCurrentSlug, ownDeletedHold, slugHeldByOther, slugSuggestions, takeOverHold, type DeletedHold } from "../../platform/slug-hold";
+import { NOT_HELD_BY_OTHER_SQL, SLUG_RENAMES_PER_DAY, dropOwnHold, giveBackHold, holdCurrentSlug, ownDeletedHold, slugHeldByOther, slugHeldFor, slugSuggestions, takeOverHold, type DeletedHold } from "../../platform/slug-hold";
 import { validAnalyticsApp } from "../../capabilities/analytics/analytics";
 import { analyticsSummary, recentTotals } from "../../capabilities/analytics/analytics-summary";
 import { wrapUntrusted } from "../../platform/cards";
@@ -623,7 +623,16 @@ export function companyInfoTools(ctx: ToolContext) {
           if (slug === has?.slug) slug = undefined;
         }
         if (slug) {
-          if (isReservedSlug(slug)) {
+          // Our own company's (OUR_COMPANY_SLUG) goes from our deleted one to
+          // its owner's new one, as below, and back to the company it is held
+          // for itself (renamed away; a rename that failed after
+          // takeOverHold); every other reserved word to nobody
+          let ownHold = false;
+          if (slug === OUR_COMPANY_SLUG && owner) {
+            handover = await ownDeletedHold(ctx.db, slug, ctx.companyId, owner);
+            ownHold = !handover && (await slugHeldFor(ctx.db, slug)) === ctx.companyId;
+          }
+          if (isReservedSlug(slug) && !handover && !ownHold) {
             return { error: `The slug "${slug}" is reserved for OpenPolsia's own addresses. Pick another one.` };
           }
           // Another company's, or one another company stopped using within
@@ -631,7 +640,7 @@ export function companyInfoTools(ctx: ToolContext) {
           // suggestions made from the requested one only
           const existing = await ctx.db.prepare(`SELECT 1 FROM "company" WHERE slug = ? AND id != ?`).bind(slug, ctx.companyId).first();
           if (existing) return slugTaken(slug);
-          if (await slugHeldByOther(ctx.db, slug, ctx.companyId)) {
+          if (!handover && (await slugHeldByOther(ctx.db, slug, ctx.companyId))) {
             // ... except a deleted company's, to its owner, for a company they
             // own too (everything moved into a new one): their own connection,
             // not an app's, not a team admin's (owner above)
