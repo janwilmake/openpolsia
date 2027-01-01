@@ -212,6 +212,10 @@
         },
         {
           "custom_domain": true,
+          "pattern": "mail.firmkit.ai"
+        },
+        {
+          "custom_domain": true,
           "pattern": "firmkit.cc"
         },
         {

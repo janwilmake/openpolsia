@@ -18,7 +18,7 @@
 //   active content, the old clone address and redirects to /repo/),
 //   fallback.openpolsia.com (the Cloudflare for SaaS fallback origin that
 //   founders' own domains point to) and OpenPolsia's own email (noreply@,
-//   monitor@).
+//   monitor@). mail.firmkit.ai only redirects to our own company's mail app.
 // - SITES_DOMAIN, openpolsia.app: what companies publish. The website at
 //   <slug>.openpolsia.app, the other apps at <app>--<slug>.openpolsia.app and
 //   previews at <app>--preview-<token>--<slug>.openpolsia.app (apps.ts,

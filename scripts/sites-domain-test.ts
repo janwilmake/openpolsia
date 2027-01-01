@@ -458,8 +458,14 @@ await test("the worker on Firmkit's hosts: firmkit.cloud serves the companies li
     assert.equal(r.status, 301, url);
     assert.equal(r.headers.get("location"), to, url);
   }
+  // Our own company's mail app: only a redirect to its address, nothing of the request goes along
+  r = await get(env, "https://mail.firmkit.ai/api/threads?next=//evil.example");
+  assert.equal(r.status, 302);
+  assert.equal(r.headers.get("location"), "https://mail--firmkit.firmkit.cloud/");
+  // None of the platform's own routes answers there
+  for (const p of ["/mcp", "/api/companies", "/oauth/authorize", "/dashboard"]) assert.equal((await get(env, "https://mail.firmkit.ai" + p)).headers.get("location"), "https://mail--firmkit.firmkit.cloud/", p);
   const before = companyLookups(d.queries).length;
-  for (const url of ["https://acme.firmkit.ai/", "https://acme.firmkit.cc/", "https://shop--acme.firmkit.cc/", "https://a.b.firmkit.cloud/"]) {
+  for (const url of ["https://x.mail.firmkit.ai/", "https://mail.firmkit.cc/", "https://mail.openpolsia.com/", "https://acme.firmkit.ai/", "https://acme.firmkit.cc/", "https://shop--acme.firmkit.cc/", "https://a.b.firmkit.cloud/"]) {
     r = await get(env, url);
     assert.equal(r.status, 404, url);
   }
