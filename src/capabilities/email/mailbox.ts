@@ -23,7 +23,8 @@ const MORE_SQL = `CREATE TABLE IF NOT EXISTS email_more (
   refs TEXT, -- the Message-IDs it answers, oldest first
   resend_id TEXT, -- of one we sent
   to_all TEXT, -- JSON: every address it went to
-  cc TEXT -- JSON
+  cc TEXT, -- JSON
+  bcc TEXT -- JSON: of one we sent
 );
 CREATE INDEX IF NOT EXISTS email_more_thread ON email_more (thread);
 CREATE INDEX IF NOT EXISTS email_more_resend ON email_more (resend_id) WHERE resend_id IS NOT NULL;`;
@@ -34,6 +35,7 @@ export interface MailMore {
   refs?: string;
   toAll?: string[];
   cc?: string[];
+  bcc?: string[];
   resendId?: string;
   /** Ours: the id of the email it answers */
   answers?: string;
@@ -105,19 +107,25 @@ const list = (v?: string[]) => (v?.length ? JSON.stringify(v.slice(0, LIST_MAX))
 function put(sql: any, e: MailRow, m: MailMore): void {
   const refs = m.answers ? answering(sql, m.answers) : refsOf(m.refs);
   sql.exec(
-    "INSERT INTO email_more (id, thread, refs, resend_id, to_all, cc) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+    "INSERT INTO email_more (id, thread, refs, resend_id, to_all, cc, bcc) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
     e.id,
     threadOf(sql, e, refs, m.answers),
     refs.join(" ") || null,
     m.resendId || null,
     list(m.toAll),
-    list(m.cc)
+    list(m.cc),
+    list(m.bcc)
   );
 }
 
 const MAIL_ROWS = "SELECT id, subject, from_addr, to_addr, reply_to, origin, created_at FROM email WHERE copy_of IS NULL";
 
-const hasThreads = (sql: any) => rows(sql, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'email_more'").length > 0;
+const hasThreads = (sql: any) => {
+  const made = rows(sql, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'email_more'")[0];
+  // (a table from before we sent to several)
+  if (made && !/\bbcc\b/.test(String(made.sql))) sql.exec("ALTER TABLE email_more ADD COLUMN bcc TEXT");
+  return !!made;
+};
 
 /** The table, and the first time every email there is in its thread, oldest
  *  first (`but`: one that is put in after). Copies of a colleague's own

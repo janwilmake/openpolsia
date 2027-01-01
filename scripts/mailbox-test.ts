@@ -8,6 +8,8 @@ import { MAILBOX_COMPANY, MAIL_QUOTA_TABLE_SQL, sendCompanyEmail } from "../src/
 import { MAIL_RECORD_SQL } from "../src/capabilities/email/mail-record";
 import { answerHeaders, readyThreads, refsOf, sentMessageId, storeInbound, threadMail, type MailMore } from "../src/capabilities/email/mailbox";
 import { MAIL_FILES, fileName, filesOf, keepFiles, mailFile, mailFilePath, receivedFiles } from "../src/capabilities/email/mail-files";
+import { sendFromMailApp } from "../src/capabilities/email/mailbox-send";
+import { MAIL_OUT } from "../src/capabilities/email/company-send";
 import { fileObjects } from "./file-index-fakes";
 import { topicOf } from "../src/capabilities/email/quoted-mail";
 
@@ -255,6 +257,76 @@ await test("files of an email are copied from Resend into the company's files; w
     // The company is deleted meanwhile: no error
     c.db.exec("DROP TABLE email_file");
     await keepFiles(at, id);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+await test("the mail app's Send: to, cc and bcc in one email with its files, kept beside it; once per id; nobody who never wrote, and then nothing goes; no answer: unsure, and the same key again", async () => {
+  const c = company();
+  const main = new DatabaseSync(":memory:");
+  main.exec("CREATE TABLE company_usage (company_id TEXT, month TEXT, app TEXT, metric TEXT, amount REAL); CREATE TABLE file_total (company_id TEXT PRIMARY KEY, files INTEGER, bytes INTEGER, updated_at TEXT, counted_at TEXT)");
+  const DB: any = { prepare: (q: string) => ({ bind: (...a: any[]) => ({ all: async () => ({ results: main.prepare(q).all(...a) }), first: async () => main.prepare(q).get(...a) ?? null, run: async () => ({ meta: main.prepare(q).run(...a) }) }) }) };
+  const stored = new Map<string, Uint8Array>();
+  const FILES: any = {
+    put: async (key: string, value: any, o: any) => { const b = new Uint8Array(await new Response(value).arrayBuffer()); stored.set(key, b); return { key, size: b.length, uploaded: new Date(), httpMetadata: o?.httpMetadata }; },
+    get: async (key: string) => (stored.has(key) ? { body: new Response(stored.get(key) as any).body } : null)
+  };
+  const at: any = { env: { DB, FILES, COMPANY_DO: fileObjects(DB).ns, RESEND_API_KEY: "re_test" }, companyId: "c1", sql: c.sql };
+  const sender: any = { sql: c.sql, resendApiKey: "re_test", companySlug: MAILBOX_COMPANY, companyName: "Firm" };
+  const wrote = (who: string, id?: string) => storeInbound(c.sql, { subject: "Price?", body: "text", from_addr: who, to_addr: OURS, origin: "external", needs_reply: true, contact: who, message_id: id, more: {} }).answer.id;
+  const a = wrote("ann@x.example", "<a@x>");
+  for (const w of ["bob@y.example", "cy@z.example"]) wrote(w);
+  const calls: { key: string; body: any }[] = [];
+  let answer: () => Response | Promise<Response> = () => Response.json({ id: `re${calls.length}` });
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (_u: any, init: any) => {
+    calls.push({ key: init.headers["Idempotency-Key"], body: JSON.parse(init.body) });
+    return answer();
+  }) as any;
+  const mail = (o: Record<string, unknown> = {}) => ({ id: "d1", to: ["ann@x.example"], subject: "Re: Price?", body: "10", ...o });
+  const send = (o: Record<string, unknown> = {}) => sendFromMailApp(sender, at, mail(o)) as Promise<any>;
+  const left = () => Number(c.get("SELECT COALESCE(SUM(n), 0) AS n FROM mail_quota WHERE kind = 'mail'").n);
+  try {
+    for (const [bad, status] of [[{ id: "../x" }, 400], [{ to: "ann@x.example" }, 400], [{ to: [] }, 422], [{ to: ["ann@x.example, bob@y.example"] }, 422], [{ subject: " " }, 400], [{ body: "" }, 400], [{ files: [{ name: "x", data: "text" }] }, 400], [{ answers: "gone" }, 404], [{ files: [{ email: a, n: 1 }] }, 404], [{ files: [{ name: "x", data: new ArrayBuffer(MAIL_OUT.bytes + 1) }] }, 413], [{ to: Array.from({ length: 21 }, (_, i) => `p${i}@x.example`) }, 400]] as [Record<string, unknown>, number][])
+      assert.equal((await send(bad)).status, status, JSON.stringify(bad).slice(0, 80));
+    const cold = await send({ cc: ["bob@y.example", "stranger@q.example"] });
+    assert.equal(cold.status, 422);
+    assert.deepEqual([calls.length, left()], [0, 0], "one who may not be mailed: nothing goes, no place is used");
+
+    const data = new TextEncoder().encode("%PDF-").buffer;
+    const both = await Promise.all([send({ cc: ["bob@y.example", "Ann@x.example"], bcc: ["cy@z.example"], answers: a, files: [{ name: "../Offer.pdf", data }] }), send()]);
+    assert.deepEqual(both.map((r) => r.status ?? r.data), [{ sent: true, id: "d1" }, 409]);
+    const b = calls[0].body;
+    assert.deepEqual([b.to, b.cc, b.bcc, b.attachments, b.headers["In-Reply-To"]], [["ann@x.example"], ["bob@y.example"], ["cy@z.example"], [{ filename: ".._Offer.pdf", content: btoa("%PDF-") }], "<a@x>"]);
+    assert.equal(left(), 3, "each person is one of the day's");
+    assert.deepEqual({ ...c.get("SELECT to_all, cc, bcc, thread FROM email_more WHERE id = 'd1'") }, { to_all: '["ann@x.example"]', cc: '["bob@y.example"]', bcc: '["cy@z.example"]', thread: a });
+    assert.deepEqual(filesOf(c.sql, ["d1"]).get("d1"), [{ n: 1, name: ".._Offer.pdf", path: "mail/d1/1.pdf", size: 5, type: "application/pdf" }]);
+    assert.equal(c.get("SELECT needs_reply FROM email WHERE id = ?", a).needs_reply, 0);
+    assert.deepEqual((await send()).data, { sent: true, id: "d1", already: true });
+    assert.equal((await send({ id: a })).status, 409, "the id of an email that came in");
+    assert.equal(calls.length, 1);
+
+    // A file of an email we have, sent on
+    assert.ok((await send({ id: "d2", files: [{ email: "d1", n: 1 }] })).ok);
+    assert.deepEqual(calls[1].body.attachments, [{ filename: ".._Offer.pdf", content: btoa("%PDF-") }]);
+    assert.equal(calls[1].body.cc, undefined);
+
+    answer = () => Promise.reject(new Error("network"));
+    const lost = await send({ id: "d3" });
+    assert.deepEqual([lost.status, lost.unsure], [502, true]);
+    answer = () => Response.json({ message: "no" }, { status: 422 });
+    const refused = await send({ id: "d4" });
+    assert.deepEqual([refused.status, refused.unsure], [422, undefined]);
+    answer = () => Response.json({ id: "re9" });
+    assert.ok((await send({ id: "d3" })).ok);
+    assert.equal(calls.at(-1)!.key, calls[2].key);
+    assert.equal(left(), 5);
+
+    // A table from before we sent to several gets its column
+    c.sql.exec("ALTER TABLE email_more DROP COLUMN bcc");
+    assert.ok((await send({ id: "d5", bcc: ["bob@y.example"] })).ok);
+    assert.equal(c.get("SELECT bcc FROM email_more WHERE id = 'd5'").bcc, '["bob@y.example"]');
   } finally {
     globalThis.fetch = real;
   }

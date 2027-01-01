@@ -35,6 +35,7 @@ import type { ToolContext } from "../../mcp/tools/context";
 import { MAILBOX_COMPANY } from "../email/mail";
 import { readyThreads } from "../email/mailbox";
 import { filesOf, mailFile } from "../email/mail-files";
+import { sendFromMailApp } from "../email/mailbox-send";
 import { FILE_LINK_TTL_MS, makeFileLink } from "../../mcp/mcp-files";
 import { CARD_TABLE_SQL } from "../../platform/cards";
 import { companyDo } from "../../platform/company-region";
@@ -52,6 +53,7 @@ export const APP_COMPANY_OPS = {
   usage: false,
   mail: false,
   mailFile: false,
+  sendMail: true,
   writeFile: true,
   editFile: true,
   uploadFile: true,
@@ -101,7 +103,8 @@ export async function appCompanyCall(env: Env, p: AppCompanyProps, creds: AppCom
     return await door.appCompanyCall(p.app, p.env, creds, op, args);
   } catch (e) {
     console.error("app company call failed", op, String((e as Error)?.message || e).slice(0, 200));
-    return { error: "env.COMPANY: something went wrong. Try again.", status: 503 };
+    // (no answer: an email may have gone out)
+    return { error: "env.COMPANY: something went wrong. Try again.", status: 503, ...(op === "sendMail" ? { unsure: true as const } : {}) };
   }
 }
 
@@ -167,6 +170,7 @@ export const APP_COMPANY_TOOL: Record<AppCompanyOp, string> = {
   usage: "appUsage",
   mail: "listMail",
   mailFile: "listMail",
+  sendMail: "sendMail",
   writeFile: "writeFile",
   editFile: "editFile",
   uploadFile: "uploadFiles",
@@ -176,8 +180,9 @@ export const APP_COMPANY_TOOL: Record<AppCompanyOp, string> = {
 /** co.mail(): the company's own emails, for a mail app. Only the owner (the
  *  MCP's listMail: every member), and for now only in this one app of our
  *  own company, and only its live version: any member can deploy a preview,
- *  and its code would read what the owner who opens it may see. Reading only:
- *  an app sends through its own email. */
+ *  and its code would read what the owner who opens it may see. sendMail
+ *  sends as the company, only for the owner signed in to the app (a POST from
+ *  its own page): never for an AI that uses the app (useApp). */
 export const APP_COMPANY_MAIL = { company: MAILBOX_COMPANY, app: "mail", page: 50, bodyChars: 200_000, pageChars: 2_000_000 } as const;
 
 /** The request comes from the app's own origin: Sec-Fetch-Site, else its
@@ -293,10 +298,10 @@ export async function runAppCompany(
   const mailsOwn = deps.companySlug === MAILBOX_COMPANY && /^mail(\/|$)/.test(path ?? (op === "listFiles" ? cleanPath(args[0]) : null) ?? "");
   const audit = (ok: boolean) =>
     write
-      ? recordAudit(deps.db, { companyId: deps.companyId, kind: "user", actorId: person.userId, label: who.email, via: `app ${app}`.slice(0, 64), signedIn: "app sign-in", action: tool === "uploadFiles" ? "uploadFile" : tool, detail: path ? `path: ${path}` : null, ok })
+      ? recordAudit(deps.db, { companyId: deps.companyId, kind: "user", actorId: person.userId, label: who.email, via: `app ${app}`.slice(0, 64), signedIn: "app sign-in", action: tool === "uploadFiles" ? "uploadFile" : tool, detail: path ? `path: ${path}` : op === "sendMail" ? `email: ${str((args[0] as { id?: unknown } | null)?.id, 64) ?? ""}` : null, ok })
       : Promise.resolve();
   if (mailsOwn) return (await audit(false), fail("The files of the company's emails aren't open to apps.", 403));
-  const ofMail = op === "mail" || op === "mailFile";
+  const ofMail = op === "mail" || op === "mailFile" || op === "sendMail";
   if (ofMail && (deps.companySlug !== APP_COMPANY_MAIL.company || app !== APP_COMPANY_MAIL.app || env !== "production")) return fail("env.COMPANY has no mail for this app.", 404);
   const need = ofMail ? "owner" : toolRole(tool, {});
   const role: Role = need === "member" || need === "admin" || need === "owner" ? need : "owner";
@@ -308,6 +313,10 @@ export async function runAppCompany(
   if (write && !who.sameOrigin) {
     await audit(false);
     return fail("Writes to the company's files only from this app's own pages (a form or fetch on this site).", 403);
+  }
+  if (op === "sendMail" && (who.agent || creds.method !== "POST")) {
+    await audit(false);
+    return fail("Only the owner can send, with the Send button in the app.", 403);
   }
   if (op === "me") return { ok: true, data: { email: who.email, name: person.name, role: person.role } };
 
@@ -414,6 +423,12 @@ export async function runAppCompany(
       out = { ok: true, data: { ...f, url: await makeFileLink(secret, String(caller.origin), { c: deps.companyId, u: person.userId, p: f.path, e, n: f.name }), expiresAt: new Date(e).toISOString() } };
       break;
     }
+    case "sendMail": {
+      if (!deps.env?.FILES) return fail("Files aren't available right now.", 503);
+      out = await sendFromMailApp({ ...ctx, resendApiKey: ctx.resendApiKey ?? "" }, { env: deps.env, companyId: deps.companyId, sql, onSize: (d) => deps.apps.noteFilesDelta(d) }, args[0]);
+      if ("ok" in out) deps.onDataChange?.("email");
+      break;
+    }
     case "writeFile": {
       const content = str(args[1], Number.MAX_SAFE_INTEGER);
       if (!path || content === null) return (await audit(false), fail("writeFile(path, text): a document's path and its whole text.", 400));
@@ -467,7 +482,7 @@ function readMail(sql: any, before: { at: string; id: string } | null): { emails
   let more = false;
   readyThreads(sql);
   for (const e of sql.exec(
-    `SELECT email.id, subject, body, from_addr, to_addr, reply_to, origin, created_at, thread FROM email LEFT JOIN email_more ON email_more.id = email.id
+    `SELECT email.id, subject, body, from_addr, to_addr, reply_to, origin, created_at, thread, to_all, cc, bcc FROM email LEFT JOIN email_more ON email_more.id = email.id
      WHERE copy_of IS NULL ${before ? "AND (created_at, email.id) < (?, ?)" : ""} ORDER BY created_at DESC, email.id DESC LIMIT ?`,
     ...(before ? [before.at, before.id] : []),
     APP_COMPANY_MAIL.page + 1
@@ -486,6 +501,10 @@ function readMail(sql: any, before: { at: string; id: string } | null): { emails
       sent: e.origin === "sent",
       from: String(e.from_addr),
       to: String(e.to_addr),
+      // Everyone it went to, as far as is known (a list, maybe empty)
+      toAll: addresses(e.to_all),
+      cc: addresses(e.cc),
+      bcc: addresses(e.bcc),
       replyTo: e.reply_to ?? null,
       subject: String(e.subject),
       body,
@@ -496,6 +515,16 @@ function readMail(sql: any, before: { at: string; id: string } | null): { emails
   const files = filesOf(sql, emails.map((e) => String(e.id)));
   for (const e of emails) e.files = files.get(String(e.id)) ?? [];
   return { emails, cursor: more && last ? `${last.created_at}|${last.id}` : null };
+}
+
+/** A list of addresses as mailbox.ts keeps it */
+function addresses(v: unknown): string[] {
+  try {
+    const l = JSON.parse(String(v ?? "[]"));
+    return Array.isArray(l) ? l.map(String) : [];
+  } catch {
+    return [];
+  }
 }
 
 /** writeFile's and editFile's answer for an app: what was written and what went to the trash. */
@@ -641,13 +670,20 @@ export class AppCompanySession extends RpcTarget {
   usage() {
     return sessionCall(this, "usage", []);
   }
-  /** The company's emails, newest first: { emails: [{ id, sent, from, to, replyTo, subject, body, cut, at, files: [{ n, name, path, size, type, inline }] }], cursor }; cursor: the next page, or null; the first page also has waiting: [{ id, to, subject, body, inReplyTo, at }], the drafted replies that wait in Approvals (sent, one keeps its id). Only our own company's mail app (APP_COMPANY_MAIL) */
+  /** The company's emails, newest first: { emails: [{ id, thread, sent, from, to, toAll, cc, bcc, replyTo, subject, body, cut, at, files: [{ n, name, path, size, type, inline }] }], cursor }; cursor: the next page, or null; the first page also has waiting: [{ id, to, subject, body, inReplyTo, at }], the drafted replies that wait in Approvals (sent, one keeps its id). Only our own company's mail app (APP_COMPANY_MAIL) */
   mail(cursor?: string) {
     return sessionCall(this, "mail", [cursor]);
   }
   /** A file of an email (its id, the file's n): { url, name, size, type, expiresAt }, url a download link as fileLink's. Someone else's file: never open it on the app's own page */
   mailFile(id: string, n: number) {
     return sessionCall(this, "mailFile", [id, n]);
+  }
+  /** Send an email as the company, when the owner presses Send in the app (a POST from its own page; never for an AI): { id, to: [], cc: [], bcc: [], subject, body, from, answers, files: [{ name, data } | { email, n }] }. id is the app's own and the sent email's, and goes out once. { sent: true, id, note }, or { sent: false, error, unsure }; unsure: it may have gone out (again only with the same id and mail) */
+  async sendMail(mail: Record<string, unknown>) {
+    const h = held.get(this);
+    if (!h) throw new Error("env.COMPANY: this session isn't valid.");
+    const out = await appCompanyCall(h.env, h.p, h.creds, "sendMail", [mail], h.waitUntil);
+    return "error" in out ? { sent: false, error: out.error, unsure: out.unsure === true } : out.data;
   }
   /** Write a whole document (its earlier version goes to the trash) */
   writeFile(path: string, content: string) {
