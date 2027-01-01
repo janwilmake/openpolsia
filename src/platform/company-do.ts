@@ -1439,6 +1439,7 @@ export class CompanyDO extends DurableObject<Env> {
     const { adsCardActions, docImage, postRuleCardActions, repoCardActions, socialPublisher, socialReplyCardActions, stripeCardActions } = await late();
     const sql = this.ctx.storage.sql;
     const companyId = async () => request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || null;
+    const id = (await companyId()) || undefined;
     return {
       sender: {
         sql,
@@ -1447,9 +1448,10 @@ export class CompanyDO extends DurableObject<Env> {
         companyName: request.headers.get("x-company-name") || ((await this.ctx.storage.get("companyName")) as string) || "Open Polsia",
         mailDryRun: await this.isEvalCompany(),
         db: this.env.DB,
-        companyId: (await companyId()) || undefined,
+        companyId: id,
         userEmail: ((await this.ctx.storage.get("userEmail")) as string) || undefined,
-        env: this.env
+        env: this.env,
+        ...(id ? { files: { env: this.env, sql, companyId: id, onSize: (d: number) => this.apps.noteFilesDelta(d) } } : {})
       },
       site: () => this.site(request),
       // Approving a post card posts it from the company's connected accounts (social.ts)

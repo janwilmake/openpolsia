@@ -511,10 +511,17 @@ export async function runAppCompany(
 function waitingReplies(sql: any): Record<string, unknown>[] {
   sql.exec(CARD_TABLE_SQL);
   return [...sql.exec(
-    `SELECT id, payload ->> '$.to' AS "to", coalesce(payload ->> '$.subject', '') AS subject, substr(coalesce(payload ->> '$.body', ''), 1, ?) AS body, payload ->> '$.inReplyToEmailId' AS inReplyTo, created_at AS at
+    `SELECT id, payload ->> '$.to' AS "to", coalesce(payload ->> '$.subject', '') AS subject, substr(coalesce(payload ->> '$.body', ''), 1, ?) AS body, payload ->> '$.inReplyToEmailId' AS inReplyTo, created_at AS at,
+            payload -> '$.cc' AS cc, payload -> '$.bcc' AS bcc, payload -> '$.attachments' AS files
      FROM card WHERE kind = 'email_reply' AND status = 'pending' AND CASE WHEN json_valid(payload) THEN payload ->> '$.to' END IS NOT NULL AND id NOT IN (SELECT id FROM email) ORDER BY created_at DESC LIMIT 100`,
     APP_COMPANY_MAIL.bodyChars
-  )];
+  )].map(({ cc, bcc, files, ...r }: Record<string, any>) => ({
+    ...r,
+    // (who else gets it and its files: normalizePayload checked them)
+    cc: addresses(cc),
+    bcc: addresses(bcc),
+    files: ((v) => (Array.isArray(v) ? v : []))(JSON.parse(files ?? "[]")).map((f: { name: string; size: number }) => ({ name: f.name, size: f.size }))
+  }));
 }
 
 /** The company's emails, newest first, a page at a time. As they are

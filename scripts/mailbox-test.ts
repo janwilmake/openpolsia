@@ -57,6 +57,13 @@ function company() {
   return { db, sql, get, thread, arrives, sent };
 }
 
+/** D1: this month's budget rows only */
+function filesDb(): any {
+  const main = new DatabaseSync(":memory:");
+  main.exec("CREATE TABLE company_usage (company_id TEXT, month TEXT, app TEXT, metric TEXT, amount REAL); CREATE TABLE file_total (company_id TEXT PRIMARY KEY, files INTEGER, bytes INTEGER, updated_at TEXT, counted_at TEXT)");
+  return { prepare: (q: string) => ({ bind: (...a: any[]) => ({ all: async () => ({ results: main.prepare(q).all(...a) }), first: async () => main.prepare(q).get(...a) ?? null, run: async () => ({ meta: main.prepare(q).run(...a) }) }) }) };
+}
+
 await test("subjects: without the Re: and Fwd: in front, in other languages too; only an answer is one", () => {
   for (const [s, topic, answer] of [
     ["Price?", "price?", false],
@@ -188,10 +195,7 @@ await test("files: a name on one line that can't read as another or as a path; t
 
 await test("files of an email are copied from Resend into the company's files; what fails is copied when it is opened; a deleted one doesn't come back", async () => {
   const c = company();
-  // D1: this month's budget rows only
-  const main = new DatabaseSync(":memory:");
-  main.exec("CREATE TABLE company_usage (company_id TEXT, month TEXT, app TEXT, metric TEXT, amount REAL); CREATE TABLE file_total (company_id TEXT PRIMARY KEY, files INTEGER, bytes INTEGER, updated_at TEXT, counted_at TEXT)");
-  const DB: any = { prepare: (q: string) => ({ bind: (...a: any[]) => ({ all: async () => ({ results: main.prepare(q).all(...a) }), first: async () => main.prepare(q).get(...a) ?? null, run: async () => ({ meta: main.prepare(q).run(...a) }) }) }) };
+  const DB = filesDb();
   const stored = new Map<string, string>();
   const FILES: any = { put: async (key: string, value: any, o: any) => { const text = await new Response(value).text(); stored.set(key, text); return { key, size: text.length, uploaded: new Date(), httpMetadata: o?.httpMetadata }; } };
   let grown = 0;
@@ -386,9 +390,17 @@ await test("a card's files go out as they were when it was shown: a file by its 
   const bodies: any[] = [];
   const real = globalThis.fetch;
   globalThis.fetch = (async (_u: any, init: any) => (bodies.push(JSON.parse(init.body)), Response.json({ id: "re1" }))) as any;
-  const go = () => sendCompanyEmail({ sql: c.sql, resendApiKey: "re_test", companySlug: "acme", companyName: "Firm", companyId: "c1", env: { FILES } } as any, { to: "ann@x.example", subject: "S", body: "B", attached: list }) as Promise<any>;
+  FILES.put = async (key: string, value: any) => { const text = await new Response(value).text(); stored.set(key, { text, etag: "k" }); return { key, size: text.length, uploaded: new Date() }; };
+  const DB = filesDb();
+  const go = (companySlug = "acme") => sendCompanyEmail({ sql: c.sql, resendApiKey: "re_test", companySlug, companyName: "Firm", companyId: "c1", env: { FILES }, files: { env: { DB, FILES, COMPANY_DO: fileObjects(DB).ns }, sql: c.sql, companyId: "c1" } } as any, { to: "ann@x.example", subject: "S", body: "B", attached: list }) as Promise<any>;
   try {
+    const before = stored.size;
     assert.equal((await go()).sent, true);
+    assert.equal(stored.size, before, "a company without the mail app: no copies");
+    // Ours: beside the email, as it went out
+    const out = (await go(MAILBOX_COMPANY)).email_id;
+    assert.deepEqual(filesOf(c.sql, [out]).get(out)!.map((f) => [f.name, f.size, stored.get(`c1/files/${f.path}`)?.text]), [["q3.pdf", 6, "%PDF-1"], ["offer.md", 10, "# Offer é"]]);
+    bodies.pop();
     assert.deepEqual(bodies[0].attachments, [{ filename: "q3.pdf", content: btoa("%PDF-1") }, { filename: "offer.md", content: Buffer.from("# Offer é").toString("base64") }]);
     write("plans/offer.md", "# Other");
     c.db.prepare("DELETE FROM document WHERE content = '# Offer é'").run();

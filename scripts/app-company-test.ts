@@ -649,9 +649,13 @@ await test("mail: our own company's mail app reads the company's emails for the 
   card("w3", "email_reply", "rejected", reply);
   card("w4", "decision", "pending", reply);
   card("w5", "email_reply", "pending", "not json");
+  card("w6", "email_reply", "pending", JSON.stringify({ to: "ann@x.example", subject: "S", body: "B", cc: ["bob@y.example"], bcc: ["eve@z.example"], attachments: [{ path: "reports/q3.pdf", name: "q3.pdf", size: 6, v: "r2:1:e" }] }));
   // Sent, but a restart put its card back
   card("s1", "email_reply", "pending", reply);
-  assert.deepEqual((await call(OWNER)).data.waiting, [{ id: "w1", to: "ann@x.example", subject: "Re: Hello", body: "Hi Ann", inReplyTo: "long", at: "2026-12-05T10:00:00.000Z" }]);
+  const waiting = (await call(OWNER)).data.waiting;
+  assert.deepEqual(waiting.find((w: any) => w.id === "w1"), { id: "w1", to: "ann@x.example", subject: "Re: Hello", body: "Hi Ann", inReplyTo: "long", at: "2026-12-05T10:00:00.000Z", cc: [], bcc: [], files: [] });
+  assert.deepEqual(waiting.find((w: any) => w.id === "w6"), { id: "w6", to: "ann@x.example", subject: "S", body: "B", inReplyTo: null, at: "2026-12-05T10:00:00.000Z", cc: ["bob@y.example"], bcc: ["eve@z.example"], files: [{ name: "q3.pdf", size: 6 }] });
+  assert.equal(waiting.length, 2);
   const ids = [...one.emails, ...two.emails].map((e: any) => e.id);
   assert.equal(ids.length, APP_COMPANY_MAIL.page + 12);
   assert.equal(new Set(ids).size, ids.length, "each once");

@@ -46,6 +46,7 @@
 // its recipient and subject answer a received copy, or its card's
 // inReplyToEmailId is a copy.
 import type { Attached } from "./mail-attach";
+import type { FilesAt } from "./mail-files";
 import { late } from "../../late";
 import { sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
@@ -86,6 +87,8 @@ export interface MailSender {
   userEmail?: string;
   /** outreach.ts: the opt-out link's secret, the lists' hash key */
   env?: Partial<Pick<Env, "BETTER_AUTH_SECRET" | "OUTREACH_HASH_KEY" | "FILES">>;
+  /** Where a card's files are kept beside the email that took them (keepSent) */
+  files?: FilesAt;
 }
 
 /** The company's own email domain as mail_domain stores it (mail-domain.ts). */
