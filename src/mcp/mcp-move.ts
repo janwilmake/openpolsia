@@ -1127,8 +1127,14 @@ async function groupCall(c: Ctx, statusOnly = false): Promise<McpCallAnswer | nu
   if (other !== undefined) return other;
   if (!holds && !c.job) {
     if (c.cancel) return fail(`${none} The last one ${g.status === "done" ? "is done" : g.status === "half" ? "is half done" : "was cancelled"}.`);
-    // Ended: a new one, unless it moved the account away
-    if (g.status === "cancelled" || (await getAccount(c.env.DB, c.from.id, "live")) || (await getAccount(c.env.DB, c.from.id, "test")) || (await isSharing(c.env.DB, c.from.id))) return null;
+    // Ended: a new one, unless it moved the account away, or it is half
+    // moved with an old app still here (the new ones are live there)
+    const names = (g.apps as Record<string, any>[]).map((x) => String(x.app));
+    const old = g.status === "half" ? await src("appsState", { names }) : null;
+    if (isErr(old)) return fail(old.error);
+    const stuck = !!old && names.some((n) => old[n]);
+    if (g.status === "cancelled") return null;
+    if (!stuck && ((await getAccount(c.env.DB, c.from.id, "live")) || (await getAccount(c.env.DB, c.from.id, "test")) || (await isSharing(c.env.DB, c.from.id)))) return null;
   }
   const apps = g.apps as Record<string, any>[];
   const base = !byUs(c, g) ? { kind: "payments", from: c.from.slug } : { group: g.group, kind: "payments", from: c.from.slug, to: g.to === c.to.id ? c.to.slug : g.to, payments: g.payments };

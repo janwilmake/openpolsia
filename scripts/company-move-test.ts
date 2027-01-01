@@ -6545,11 +6545,13 @@ await groupTest("payments with several apps, sold on the founder's own account, 
   await soldEvent(w, "evt_back");
   await dueNow(w);
   for (const app of BACKS) assert.deepEqual(statusOf(w, "evt_back").filter((x) => x.app === app), [{ company_id: "c1", app, status: "delivered" }]);
+  assert.deepEqual(salesAt(w).filter((x) => !x.ended).map((x) => x.company_id), ["c1"]);
   const dry = await groupMove(w, { as: "-2", dryRun: true });
   assert.equal(dry.body.dryRun, true, dry.text);
   assert.equal((await groupMove(w, { as: "-2" })).body.started, true);
   assert.equal((await runGroup(w)).status, "done");
   for (const app of BACKS) assert.ok(w.companies.c2.apps.list("beta").some((x: any) => x.name === `${app}-2`), app);
+  assert.deepEqual(salesAt(w).filter((x) => !x.ended).map((x) => x.company_id), ["c2"]);
   NO_WRITES();
 }, { start: false });
 
@@ -6896,6 +6898,35 @@ await groupTest("payments with several apps, half moved, the account couldn't fo
   await dueNow(w);
   for (const app of SHOPS) assert.deepEqual(await seenBy(w, "c2", app), ["evt_first", "evt_meanwhile"], app);
 });
+
+for (const shared of [false, true])
+  await groupTest(`payments with several apps, half moved with the ${shared ? "sales on the founder's account" : "account"} left behind: the same call, also with an ending, says half and starts nothing (the new apps are live there)`, async (w) => {
+    if (shared) await foundersWorld(w);
+    assert.equal((await groupMove(w)).body.started, true);
+    w.stubs.set("outFinishAll", async () => {
+      noWayBack(w, "custom_domain");
+      w.db.exec(
+        shared
+          ? "CREATE TRIGGER no_go BEFORE UPDATE OF moved_to ON stripe_shared_company WHEN NEW.moved_to = 'c2' BEGIN SELECT RAISE(ABORT, 'locked'); END"
+          : "CREATE TRIGGER no_go BEFORE UPDATE OF company_id ON stripe_account WHEN OLD.company_id = 'c1' BEGIN SELECT RAISE(ABORT, 'locked'); END"
+      );
+      return { error: "busy" };
+    });
+    await runGroup(w, { stop: isHalf });
+    w.stubs.delete("outFinishAll");
+    w.db.exec("DROP TRIGGER IF EXISTS no_go");
+    for (const n of SHOPS) w.companies.c1.apps.moveOut.release(n);
+    if (shared) assert.equal(salesAt(w)[0].ended, 0, "still acme's");
+    else assert.equal(accountsOf(w)[0].company_id, "c1");
+    const jobs = jobsIn(w.companies.c1);
+    for (const a of [{ dryRun: true }, {}, { as: "-x", dryRun: true }, { as: "-x" }]) {
+      const r = await groupMove(w, a);
+      assert.equal(r.body.status, "half", `${JSON.stringify(a)}: ${r.text}`);
+      assert.match(r.body.next, /^Half moved/);
+    }
+    assert.equal(jobsIn(w.companies.c1), jobs);
+    assert.deepEqual(w.companies.c2.apps.list("beta").map((x: any) => x.name).sort(), SHOPS);
+  }, { start: false });
 
 await groupTest("payments with several apps, half moved and the account can't follow at all: tried a few times, then the answer says it is still the old company's", async (w) => {
   w.stubs.set("outFinishAll", async () => {
