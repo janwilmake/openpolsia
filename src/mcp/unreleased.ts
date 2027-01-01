@@ -238,7 +238,9 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["Each draft shows as a card in the chat: the founder can change it there and sends it with its Send button. You can't send it for them, so don't try `decideApproval` approve where the card shows. In a client without cards, give who it goes to, the subject and the text: on the founder's clear word for that draft, `decideApproval` (approve, with their edits as text, or reject).", "Then `listApprovals`: the founder approves (sends), edits or rejects each draft there. Without apps it lists them as text: on the founder's clear word for a card, `decideApproval` (approve, with their edits as text, or reject)."],
     ["`draftMail`", "`draftReply`"],
     // ... and sortMail in place of markNoReply; the search and the folders
-    ["- To find an earlier email: `listMail` with query. Where the company's email has folders: folder lists the conversations in it, thread gives a whole one with its files. Email in spam waits for no answer.\n", ""],
+    ["- To find an earlier email: `listMail` with query. Where the company's email has folders: folder lists the conversations in it, thread (the id of an email in it) gives a whole one with its files. Email in spam waits for no answer.\n", ""],
+    ["Then `sortMail` as noReply. A plain", "Then `markNoReply` without saidNo. A plain"],
+    ["`sortMail` as saidNo (", "`markNoReply` with saidNo true ("],
     ["`sortMail` as saidNo:", "`markNoReply` with saidNo:"],
     ["`sortMail` as noReply.", "`markNoReply`."],
     ["`sortMail`", "`markNoReply`"]

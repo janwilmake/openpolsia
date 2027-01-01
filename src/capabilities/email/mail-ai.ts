@@ -6,7 +6,7 @@
 import type { ToolContext } from "../../mcp/tools/context";
 import { markNoReply, wrapUntrusted } from "../../platform/cards";
 import { MAILBOX_COMPANY, addressIn } from "./mail";
-import { FOLDER_IDS, mailThread, mailThreads, markSeen, moveMail, type MailFolder } from "./mail-folders";
+import { FOLDER_IDS, mailThread, mailThreads, markSeen, moveMail, searchWords, type MailFolder } from "./mail-folders";
 import { blockForFounder, markSaidNo } from "./outreach";
 import { emailRead } from "./quoted-mail";
 
@@ -28,11 +28,14 @@ const rows = (sql: any, query: string, ...args: unknown[]) => [...sql.exec(query
 const who = (list: string[]) => [...new Set(list.map((a) => addressIn(a)).filter(Boolean))];
 
 /** What listMail answers for these; null: none of them is asked */
-export function searchMail(ctx: ToolContext, a: MailSearch, limit: number, skip: number): Record<string, unknown> | null {
+export function searchMail(ctx: ToolContext, a: MailSearch & { needsReply?: boolean }, limit: number, skip: number): Record<string, unknown> | null {
   if (![a.query?.trim(), a.folder, a.address, a.thread, a.cursor].some(Boolean)) return null;
+  if (a.needsReply) return { error: "needsReply is a list of its own: ask it without query, folder, address, thread and cursor." };
   const mailbox = ctx.companySlug === MAILBOX_COMPANY;
   if (!mailbox) return a.folder || a.address || a.thread || a.cursor ? { error: NO_FOLDERS } : plainSearch(ctx, a.query!, limit, skip);
   if (a.thread) return conversation(ctx, a.thread.trim());
+  if (skip) return { error: "The next page here: cursor, from the last answer, not skip." };
+  if (a.address && !addressIn(a.address)) return { error: "address: one email address of the company." };
   let found;
   try {
     found = mailThreads(ctx.sql, { folder: a.folder ?? "all", query: a.query, address: a.address, before: a.cursor, limit });
@@ -40,45 +43,59 @@ export function searchMail(ctx: ToolContext, a: MailSearch, limit: number, skip:
     return { error: String((e as Error)?.message || "That didn't work.").slice(0, 200) };
   }
   return {
-    conversations: found.threads.map((t) => ({
-      thread: t.id,
-      subject: wrapUntrusted("subject of a conversation", t.subject.slice(0, 200)),
-      people: who(t.people),
-      newest: t.at,
-      emails: t.count,
-      ...(t.unread ? { unread: t.unread } : {}),
-      ...(t.files ? { files: t.files } : {}),
-      folder: t.folder
-    })),
+    conversations: found.threads.map((t) => {
+      const last = newest(ctx.sql, t.id, a.folder);
+      return {
+        // (never the conversation's own id, its first email's: that one may be
+        // in another folder and from someone else, and sortMail goes by it)
+        id: last.id,
+        from: addressIn(String(last.from_addr)),
+        subject: wrapUntrusted("subject of a conversation", t.subject.slice(0, 200)),
+        people: who(t.people),
+        newest: t.at,
+        emails: t.count,
+        ...(t.unread ? { unread: t.unread } : {}),
+        ...(t.files ? { files: t.files } : {}),
+        folder: t.folder
+      };
+    }),
     ...(found.cursor ? { cursor: found.cursor } : {})
   };
 }
 
+/** The email a line of the list stands for: the newest one from outside in
+ *  what was listed, else the newest of ours */
+const newest = (sql: any, thread: string, folder?: string) =>
+  rows(
+    sql,
+    `SELECT e.id, e.from_addr FROM email e JOIN email_more m ON m.id = e.id
+     WHERE m.thread = ? AND e.copy_of IS NULL AND ${folder === "spam" || folder === "trash" ? `m.folder = '${folder}'` : "m.folder IS NOT 'spam' AND m.folder IS NOT 'trash'"}
+     ORDER BY e.origin IS 'sent', e.created_at DESC, e.rowid DESC LIMIT 1`,
+    thread
+  )[0];
+
 /** Emails with all these words, the newest first */
 function plainSearch(ctx: ToolContext, query: string, limit: number, skip: number) {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
+  const words = searchWords(query);
   const found = rows(
     ctx.sql,
-    `SELECT * FROM email WHERE ${words.map(() => "instr(lower(subject || ' ' || from_addr || ' ' || to_addr || ' ' || body), ?) > 0").join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
-    ...words, Math.min(Math.max(Math.floor(limit) || 20, 1), 100), skip
+    `SELECT * FROM email WHERE ${words.map((w) => `(${w.map(() => "instr(lower(subject || ' ' || from_addr || ' ' || to_addr || ' ' || body), ?) > 0").join(" OR ")})`).join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
+    ...words.flat(), Math.min(Math.max(Math.floor(limit) || 20, 1), 100), skip
   );
   return { emails: found.map((e) => emailRead(e, ctx.userEmail, false)) };
 }
 
-/** A conversation, oldest first; of a very long one the newest emails with their text */
+/** A conversation, oldest first; of a very long one the newest emails whole,
+ *  of the others who and when */
 function conversation(ctx: ToolContext, id: string): Record<string, unknown> {
   const t = mailThread(ctx.sql, id);
   if (!t) return { error: "No conversation with this id." };
+  const all = Number(rows(ctx.sql, "SELECT COUNT(*) AS n FROM email e JOIN email_more m ON m.id = e.id WHERE m.thread = ? AND e.copy_of IS NULL", t.id)[0].n);
   let room = ROOM;
   const emails = [...t.mails].reverse().map((m) => {
-    const row = rows(ctx.sql, "SELECT * FROM email WHERE id = ?", m.id)[0];
-    const read = emailRead(row, ctx.userEmail, true) as Record<string, unknown>;
-    room -= JSON.stringify(read).length;
     const files = m.files.map((f) => ({ path: f.path, size: f.size, name: m.out ? f.name : wrapUntrusted("the name of a file someone sent", f.name) }));
-    return {
-      // (no room for its text: what the list shows of it)
-      ...(room >= 0 ? read : { ...emailRead(row, ctx.userEmail, false), body: undefined, textLeftOut: "read it with listMail id" }),
-      // (the newest row has needs_reply; its to_addr is one of these)
+    const whole = {
+      ...emailRead(rows(ctx.sql, "SELECT * FROM email WHERE id = ?", m.id)[0], ctx.userEmail, true),
       to: who(m.to),
       ...(m.cc.length ? { cc: who(m.cc) } : {}),
       ...(m.bcc.length ? { bcc: who(m.bcc) } : {}),
@@ -87,13 +104,20 @@ function conversation(ctx: ToolContext, id: string): Record<string, unknown> {
       ...(m.unread ? { unread: true } : {}),
       ...(m.spam ? { spam: m.spam } : {})
     };
+    // (as the answer writes it out, a little deeper: mcp-tools.ts)
+    const size = JSON.stringify(whole, null, 4).length;
+    if (size <= room) {
+      room -= size;
+      return whole;
+    }
+    return { id: m.id, from: addressIn(m.from), at: m.at, folder: m.folder, leftOut: "too long for this answer: listMail id has its text" };
   });
-  return { thread: t.id, emails: emails.reverse() };
+  return { emails: emails.reverse(), ...(all > t.mails.length ? { earlier: `${all - t.mails.length} older emails are not in this answer` } : {}) };
 }
 
-/** The emails a sort is about: each one's whole conversation, as far as it is
- *  in the same folder. Into spam only the named ones (the rest of a
- *  conversation may be someone else's). */
+/** The emails a move or a mark is about: each one's conversation, as far as
+ *  it is in the same folder. Into spam only the named ones (the rest may be
+ *  someone else's). */
 function meant(sql: any, ids: string[], alone: boolean): string[] {
   if (alone) return ids;
   return rows(
@@ -131,6 +155,9 @@ export async function sortMail(ctx: ToolContext, { ids, as }: { ids: string[]; a
   if (ctx.companySlug !== MAILBOX_COMPANY) return { error: "This company's email has no folders yet: only noReply and saidNo work here." };
   const seen = as === "read" || as === "unread";
   mailThread(sql, named[0]); // (its tables are there from here on)
+  if (as === "spam" && rows(sql, "SELECT 1 FROM email WHERE origin = 'sent' AND id IN (SELECT value FROM json_each(?)) LIMIT 1", JSON.stringify(named))[0]) {
+    return { error: "One of these is an email the company sent. Give the id of the email that is spam." };
+  }
   const all = meant(sql, named, as === "spam");
   if (all.length > FOLDER_IDS) return { error: `That is more than ${FOLDER_IDS} emails at once: give fewer ids.` };
   const n = seen ? markSeen(sql, all, as === "read") : moveMail(sql, all, as as MailFolder);

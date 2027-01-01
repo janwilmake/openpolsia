@@ -230,6 +230,14 @@ export interface ThreadLine {
   files: number;
 }
 
+/** The words of a search, each as it may be written (SQLite's lower() knows a
+ *  to z only: a word as typed, all small, and with a capital) */
+export const searchWords = (query?: string): string[][] =>
+  String(query ?? "").split(/\s+/).filter(Boolean).slice(0, 8).map((w) => {
+    const small = w.toLowerCase();
+    return [w, small, small.slice(0, 1).toUpperCase() + small.slice(1)].map((v) => v.replace(/[A-Z]/g, (c) => c.toLowerCase()));
+  });
+
 /** The conversations with an email in this folder ("all": not spam and
  *  trash), the newest first. query: words that are all in one of its emails;
  *  address: only to or from this one of ours; before: a page's cursor. */
@@ -238,11 +246,7 @@ export function mailThreads(
   o: { folder?: string; query?: string; address?: string; before?: string; limit?: number } = {}
 ): { threads: ThreadLine[]; cursor: string | null } {
   readyThreads(sql);
-  // (SQLite's lower() knows a to z only: a word as typed, all small, and with a capital)
-  const words = String(o.query ?? "").split(/\s+/).filter(Boolean).slice(0, 8).map((w) => {
-    const small = w.toLowerCase();
-    return [w, small, small.slice(0, 1).toUpperCase() + small.slice(1)].map((v) => v.replace(/[A-Z]/g, (c) => c.toLowerCase()));
-  });
+  const words = searchWords(o.query);
   const open = OPEN[o.folder ?? "inbox"];
   if (!open) throw new Error(`folder is one of ${Object.keys(OPEN).join(", ")}.`);
   const limit = Math.min(Math.max(Math.floor(Number(o.limit) || 25), 1), 100);

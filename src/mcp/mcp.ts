@@ -400,6 +400,8 @@ export function originAllowed(origin: string | null): boolean {
  *  is gone, but an old client may still send one; it is logged as unknown),
  *  and a Stripe request's body (card numbers, customer details). */
 const MASKED_ARGS: Record<string, string[]> = {
+  // A customer's name or address, searched for
+  listMail: ["query", "address"],
   setSecret: ["value"],
   stripeRead: ["body", "idempotencyKey"],
   stripeWrite: ["body", "idempotencyKey"],

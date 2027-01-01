@@ -510,7 +510,7 @@ await test("the AI's listMail and sortMail: a search, the folders and a whole co
   assert.equal(ask({ query: " " }), null);
 
   const found = ask({ query: "ignore RULES" });
-  assert.deepEqual(found.conversations.map((t: any) => [t.thread, t.people, t.emails, t.unread, t.files, t.folder]), [[a, ["ann@x.example"], 2, 1, 1, "inbox"]]);
+  assert.deepEqual(found.conversations.map((t: any) => [t.id, t.people, t.emails, t.unread, t.files, t.folder]), [[a, ["ann@x.example"], 2, 1, 1, "inbox"]]);
   marked(found.conversations[0].subject);
   assert.equal(ask({ folder: "inbox" }).conversations.length, 2);
   const all = ask({ thread: "s1" });
@@ -536,6 +536,35 @@ await test("the AI's listMail and sortMail: a search, the folders and a whole co
   c.sql.exec("UPDATE email SET needs_reply = 1 WHERE id = ?", b);
   assert.deepEqual(await sort([b, "gone"], "noReply"), { ok: true, emails: 1, notDone: ["gone: This email isn't waiting for a reply."] });
 
+  // A stranger's spam in a good conversation, and someone else's no: the line's id is that email's
+  const good = c.arrives("Order", { from: "carl@w.example", id: "<g@x>" });
+  const bad = c.arrives("Re: Order", { from: "eve@bad.example", id: "<e@x>" });
+  c.sql.exec("UPDATE email_more SET thread = ? WHERE id = ?", good, bad);
+  await sort([bad], "spam");
+  const line = ask({ folder: "spam" }).conversations.find((t: any) => t.from === "eve@bad.example");
+  assert.deepEqual([line.id, line.people], [bad, ["eve@bad.example"]]);
+  assert.equal((await sort([line.id], "trash")).emails, 1);
+  const folderOf = (id: string) => c.get("SELECT folder FROM email_more WHERE id = ?", id).folder;
+  assert.deepEqual([folderOf(good), folderOf(bad)], [null, "trash"]);
+  await sort([bad], "inbox");
+  const both = ask({ query: "order" }).conversations[0];
+  assert.deepEqual([both.id, both.from, both.emails], [bad, "eve@bad.example", 2]);
+  assert.match((await sort(["s1"], "spam")).error, /the company sent/);
+  assert.match(ask({ query: "order", address: "junk" }).error, /one email address/);
+  assert.match(ask({ query: "order", needsReply: true }).error, /list of its own/);
+
+  // A long one with many files: under the cut, the newest whole
+  for (let i = 0; i < 120; i++) {
+    const id = c.arrives("Re: Order", { from: "carl@w.example", id: `<l${i}@x>` });
+    c.sql.exec("UPDATE email_more SET thread = ?, cc = ? WHERE id = ?", good, JSON.stringify(Array.from({ length: 30 }, (_, n) => `someone${n}@example-of-a-long-domain.example`)), id);
+    noteFiles(c.sql, id, `k${i}`, Array.from({ length: 10 }, (_, n) => ({ id: `f${n}`, name: `file ${n}.pdf`, size: 3 })));
+  }
+  const long = ask({ thread: good });
+  assert.ok(JSON.stringify(long, null, 1).length < 190_000);
+  assert.equal(long.emails.length, 100);
+  assert.match(long.earlier, /^22 older/);
+  assert.ok(long.emails[99].files && !long.emails[0].files && long.emails[0].leftOut);
+
   // Another company: it can search; no folders, and no table of them is made
   const o = company();
   o.db.prepare("INSERT INTO email (id, subject, body, from_addr, to_addr, origin, created_at) VALUES ('e1', 'Price?', 'How much?', 'ann@x.example', ?, 'external', ?)").run(OURS, new Date().toISOString());
@@ -543,6 +572,8 @@ await test("the AI's listMail and sortMail: a search, the folders and a whole co
   const hit = searchMail(other, { query: "PRICE ann@x" }, 20, 0) as any;
   assert.deepEqual(hit.emails.map((e: any) => e.id), ["e1"]);
   marked(hit.emails[0].subject);
+  o.sql.exec("UPDATE email SET subject = 'Één prijs'");
+  assert.equal((searchMail(other, { query: "één" }, 20, 0) as any).emails.length, 1);
   assert.match((searchMail(other, { folder: "spam" }, 20, 0) as any).error, /no folders/);
   assert.match(((await sortMail(other, { ids: ["e1"], as: "trash" })) as any).error, /no folders/);
   assert.equal(o.get("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'email_more'").n, 0);
