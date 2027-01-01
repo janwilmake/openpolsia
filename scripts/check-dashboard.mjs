@@ -1243,7 +1243,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   const bare = Object.entries(m.GUIDE_PAGES).filter(([, h]) => /mcp add [^"<\n]*https:\/\/[^\s"<]*\?ref=/.test(h.replace(/&quot;/g, '"')));
   check("every page's mcp add command has its address in quotes", bare.length === 0, bare.map(([p]) => p).join(", "));
   // Google isn't the only way in (sign-in-choices.ts): a guide that tells how to sign in to us names the others too
-  const googleOnly = Object.entries(m.GUIDE_PAGES).filter(([, h]) => /[Ss]ign in with Google(?!,)|same Google account/.test(h.split("<main>")[1]?.split("</main>")[0] || ""));
+  const googleOnly = Object.entries(m.GUIDE_PAGES).filter(([, h]) => /[Ss]ign(s|ed)? in with Google(?!, Microsoft)|same Google account/.test(h));
   check("every guide that says how to sign in names Google, Microsoft and the emailed link", googleOnly.length === 0 && m.GUIDE_PAGES["/claude"].includes("Sign in with Google, Microsoft or a link we email you"), googleOnly.map(([p]) => p).join(", "));
   // Email on an own domain asks for more than a card (paywall.ts mail_domain): the guides say so
   for (const p of ["/email", "/can-claude-build-a-website", "/can-chatgpt-build-a-website", "/can-grok-build-a-website"])

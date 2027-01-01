@@ -313,7 +313,7 @@ function agentsPage(): string {
   const rest = CLIENTS.filter((c) => !top.some((t) => t.c === c));
   const names = top.map((t) => t.c.name).join(", ");
   const faq: [string, string][] = [
-    ["Do I need an account per AI?", "No. Sign in to your one account from each client, and it reaches the same companies."],
+    ["Do I need an account per AI?", "No. Sign in with the same email address in each client, and it reaches the same companies."],
     ["Which clients show the views?", `The overview and approvals views (MCP Apps) show in ${CLIENTS.filter((c) => c.apps === "yes").map((c) => c.name).join(", ")}; partly in ${CLIENTS.filter((c) => c.apps === "part").map((c) => c.name).join(", ")}. Elsewhere the same answers come as text.`],
     ["My AI isn't listed", "Any MCP client that adds a remote server (Streamable HTTP) and signs in with OAuth works: dynamic client registration or a Client ID Metadata Document. Use the URL above."],
     ["Can I use two clients at once?", "Yes. Claude in the browser and Cursor on your laptop work on the same company."]
