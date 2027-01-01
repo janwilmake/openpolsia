@@ -1286,7 +1286,7 @@ function whatCame(c: Card): { was: "approve" | "reject" | null; said: string; no
     return { was, said: `Already posted: ${result.replace(/^Posted on /gm, "")}\nNothing was posted again.` };
   }
   // (its result is the sent email's id; none: marked as done by hand)
-  if (c.kind === "email_reply") return { was, said: /^Planned for /.test(result) ? "Already planned. Nothing was done again." : result ? "Already sent: this email went out before. Nothing was sent again." : "Already marked as done. Nothing was sent." };
+  if (c.kind === "email_reply") return { was, said: /^Planned for /.test(result) ? "Planned before: draftMail with its id says what became of it. Nothing was done again." : result ? "Already sent: this email went out before. Nothing was sent again." : "Already marked as done. Nothing was sent." };
   return { was, said: `Already ${c.status === "done" ? "done" : "approved"}${answered}.${result && !plain ? ` ${result}\n` : " "}Nothing was done again.` };
 }
 

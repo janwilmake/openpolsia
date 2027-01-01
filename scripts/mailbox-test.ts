@@ -397,6 +397,10 @@ await test("the mail app's Send: to, cc and bcc in one email with its files, kep
     answer = () => Promise.reject(new Error("lost"));
     await sendPlanned(sender, at);
     assert.deepEqual(plannedMail(c.sql, 200).map((p: any) => [!!p.failed, p.unsure]), [[true, true]]);
+    assert.equal(plannedState(c.sql, "p1"), "planned");
+    c.sql.exec("UPDATE email_plan SET at = NULL");
+    assert.equal(plannedState(c.sql, "p1"), "unsure", "given up without an answer: it may be out");
+    c.sql.exec("UPDATE email_plan SET at = ?", Date.now() + HOUR);
     assert.ok(nextMailAt(c.sql)! > Date.now() && ((await cancelMail(at, "p1")) as any).status === 409);
     answer = () => Response.json({ id: `re${calls.length}` });
     due();

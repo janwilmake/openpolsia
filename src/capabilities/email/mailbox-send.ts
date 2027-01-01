@@ -207,11 +207,19 @@ export async function planCard(sender: MailSender, id: string, p: { to: string; 
 }
 
 /** What became of a card that was planned */
-export function plannedState(sql: any, id: string): "sent" | "planned" | "failed" | "cancelled" {
+export function plannedState(sql: any, id: string): "sent" | "planned" | "failed" | "unsure" | "cancelled" {
   sql.exec(PLAN_SQL);
+  sql.exec(TRY_SQL);
   if ([...sql.exec("SELECT 1 FROM email WHERE id = ? AND origin = 'sent'", id)].length) return "sent";
   const plan = planOf(sql, id);
-  return !plan ? "cancelled" : plan.at === null ? "failed" : "planned";
+  return !plan ? "cancelled" : plan.at !== null ? "planned" : tryAt(sql, id) ? "unsure" : "failed";
+}
+
+/** The planned answer to this email, if one waits */
+export function plannedAnswer(sql: any, emailId: string): string | null {
+  sql.exec(PLAN_SQL);
+  const r = [...sql.exec("SELECT id FROM email_plan WHERE at IS NOT NULL AND mail ->> '$.answers' = ? LIMIT 1", emailId)][0] as { id: string } | undefined;
+  return r?.id ?? null;
 }
 
 /** The emails that wait for their time, and those that didn't go out then

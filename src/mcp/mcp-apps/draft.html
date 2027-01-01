@@ -250,7 +250,7 @@
 
   // ---------- View (DOM nodes, never HTML from data) ----------
   // What became of one that was planned (sent: as any other)
-  var SENT = { planned: "Planned", failed: "Not sent", cancelled: "Cancelled" };
+  var SENT = { planned: "Planned", failed: "Not sent", unsure: "Maybe sent", cancelled: "Cancelled" };
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function row(rows, k, v) { var r = el("div", "row"); r.appendChild(el("span", "k", k)); var c = el("bdi", "v"); if (typeof v === "string") c.textContent = v; else c.appendChild(v); r.appendChild(c); rows.appendChild(r); }
   // A file's name (and where it is, when that says more), its size, and its page to read it first
@@ -271,8 +271,9 @@
       if (n.tagName === "A") {
         var href = n.getAttribute("href") || "", b = el("button", "link", n.textContent);
         b.addEventListener("click", function () { if (/^https?:/i.test(href)) request("ui/open-link", { url: href }).catch(function () {}); });
-        to.appendChild(b);
-        if (href !== n.textContent) to.appendChild(el("span", "fine", " (" + href + ")"));
+        // (each on its own: letters in a link's text never turn its address around)
+        to.appendChild(el("bdi")).appendChild(b);
+        if (href !== n.textContent) to.appendChild(el("bdi", "fine", " (" + href + ")"));
         return;
       }
       copy(n, TAGS[n.tagName] ? to.appendChild(document.createElement(n.tagName)) : to);
@@ -326,7 +327,7 @@
       btns.appendChild(no); btns.appendChild(go); card.appendChild(btns);
       if (!d.reply) card.appendChild(el("div", "fine", "Someone who only signed up also gets a link to stop" + (d.html ? ", and the email as plain text." : ".")));
     } else if (open) card.appendChild(el("div", "fine", "An admin or the owner of the company can send this."));
-    if (mode === "sent") card.appendChild(d.later === "failed" || d.later === "cancelled" ? el("div", "fine", d.later === "failed" ? "It didn't go out. The mail app says why." : "It was taken back in the mail app.") : el("div", "ok", d.later === "planned" ? "✓ Goes to " + d.to + others() + " at that time. Take it back in the mail app." : "✓ Sent to " + d.to + others()));
+    if (mode === "sent") card.appendChild(d.later === "unsure" ? el("div", "err", "It isn't clear whether it went out. Check with them before you send it again.") : d.later === "failed" || d.later === "cancelled" ? el("div", "fine", d.later === "failed" ? "It didn't go out. The mail app says why." : "It was taken back in the mail app.") : el("div", "ok", d.later === "planned" ? "✓ Goes to " + d.to + others() + " at that time. Take it back in the mail app." : "✓ Sent to " + d.to + others()));
     if (error && mode !== "sent") card.appendChild(el("div", "err", error));
     if (box) grow(box);
     sendSize();

@@ -16,7 +16,7 @@
 // A client without views has no code: there an email still goes out with
 // decideApproval on the founder's word in the chat, as at /mcp.
 import { pageOf, siteOf, type ToolContext } from "../../mcp/tools/context";
-import { createCard, draftReply, editCard, formatCard, isTrustedEmail, wrapUntrusted, type Card } from "../../platform/cards";
+import { createCard, draftReply, editCard, formatCard, wrapUntrusted, type Card } from "../../platform/cards";
 import { b64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
 import { hmac } from "../../platform/hmac";
 import { MAILBOX_COMPANY, addressIn, singleAddress } from "./mail";
@@ -24,7 +24,7 @@ import { recipientGate } from "./outreach";
 import { attach, type Attached } from "./mail-attach";
 import { MAIL_OUT } from "./company-send";
 import { filesOf, mailFile } from "./mail-files";
-import { answersFrom, plannedState } from "./mailbox-send";
+import { answersFrom, plannedAnswer, plannedMail, plannedState } from "./mailbox-send";
 import { markdownToHtml } from "./newsletter";
 
 // A new URI per change hosts must see (mcp-apps.ts RETIRED_URIS)
@@ -186,7 +186,8 @@ const LEFT_OUT = "\n[The rest is left out: it is too long to forward here]";
 /** An email as it goes on in another one: what the founder wrote above it, who wrote it, its text */
 function forwarded(mail: Record<string, any>, above: string): string {
   const head = `${above ? `${above}\n\n` : ""}---------- Forwarded message ----------\nFrom: ${addressIn(mail.from_addr)}\nDate: ${mail.created_at}\nSubject: ${mail.subject}\nTo: ${addressIn(mail.to_addr)}\n\n`;
-  const text = String(mail.body);
+  // (words like our markers would keep the founder from changing the draft)
+  const text = String(mail.body).replace(/<<<(?=\s*(END\s+)?UNTRUSTED\s+INPUT)/gi, "<<");
   return (head.length + text.length <= BODY ? head + text : (head + text).slice(0, BODY - LEFT_OUT.length) + LEFT_OUT).replace(/\u0000/g, "");
 }
 
@@ -208,17 +209,18 @@ async function forward(ctx: ToolContext, a: DraftInput, to: string): Promise<{ c
     }
   }
   const extra = await moreOf(ctx, { ...a, attachments: paths }, to, {}, false);
-  if ("error" in extra) return extra;
-  const ours = mail.origin === "sent" || isTrustedEmail(mail);
-  if (needsCard(ours ? "operator" : "customer_email", extra.more) && !showsCard(ctx)) return { error: MORE_NEEDS_CARD };
+  if ("error" in extra) return a.attachments || !paths?.length ? extra : { error: `${extra.error} attachments [] forwards it without its files.` };
+  if (needsCard("customer_email", extra.more) && !showsCard(ctx)) return { error: MORE_NEEDS_CARD };
   const subject = a.subject ?? (/^(fwd?|fw):/i.test(mail.subject) ? String(mail.subject) : `Fwd: ${mail.subject}`).slice(0, 200);
   const made = createCard(sql, siteOf(ctx), { kind: "email_reply", title: `Email to ${to}`, body: a.note ?? "", payload: { to, subject, body: forwarded(mail, (a.body ?? "").trim()) } });
   if ("error" in made) return made;
-  // Its words are an outsider's: whoever shows the card to an AI marks them, as of an answer to one
-  if (!ours) sql.exec("UPDATE card SET origin = 'customer_email' WHERE id = ?", made.card.id);
+  // Its words are an outsider's, or may be (our own email quotes theirs):
+  // whoever shows the card to an AI marks them, as of an answer to one
+  sql.exec("UPDATE card SET origin = 'customer_email' WHERE id = ?", made.card.id);
   const out = editCard(sql, siteOf(ctx), made.card.id, { payload: { ...extra.more, forwardOf: String(mail.id) } });
   if ("error" in out) return out;
-  return { ...out, ...(mailbox || a.attachments ? {} : { note: "Files that came with it aren't included: this company's email keeps none yet." }) };
+  const spam = mailbox && [...sql.exec("SELECT 1 FROM email_more WHERE id = ? AND folder = 'spam'", String(mail.id))].length > 0;
+  return { ...out, ...(spam ? { note: "This email is in spam: tell the founder." } : mailbox || a.attachments ? {} : { note: "Files that came with it aren't included: this company's email keeps none yet." }) };
 }
 const showsCard = (ctx: ToolContext) => sendsInView({ panel: ctx.mcp?.panel, editions: ctx.mcp?.editions });
 
@@ -230,6 +232,8 @@ async function made(ctx: ToolContext, a: DraftInput): Promise<{ card: Card; note
   if (a.emailId) {
     const open = [...sql.exec("SELECT id FROM card WHERE kind = 'email_reply' AND status IN ('pending', 'sending') AND json_valid(payload) AND json_extract(payload, '$.inReplyToEmailId') = ? LIMIT 1", a.emailId)][0] as { id: string } | undefined;
     if (open) return { error: `A reply to this email already waits for the founder: change it with draftMail id ${open.id}.` };
+    const planned = ctx.companySlug === MAILBOX_COMPANY ? plannedAnswer(sql, a.emailId) : null;
+    if (planned) return { error: `An answer to this email is planned already (${planned}): the founder changes it or takes it back in the mail app.` };
     if (!a.body) return { error: "body is required: the whole reply." };
     // Said, not sent to somebody else than asked for
     const mail = [...sql.exec("SELECT from_addr, reply_to FROM email WHERE id = ?", a.emailId)][0] as { from_addr: string; reply_to: string | null } | undefined;
@@ -289,11 +293,14 @@ export async function draftMail(ctx: ToolContext, a: DraftInput): Promise<Record
   if ("error" in out) return out;
   if (changes) ctx.onDataChange?.("card");
   const { card } = out;
-  const p = card.payload as { to: string; subject: string; body: string; inReplyToEmailId?: string } & More;
+  let p = card.payload as { to: string; subject: string; body: string; inReplyToEmailId?: string } & More;
   const from = await answersFrom(ctx, p.inReplyToEmailId);
   const waits = card.status === "pending";
   // Planned, its press done: what became of it since
   const later = card.status === "done" && p.sendAt ? plannedState(ctx.sql, card.id) : null;
+  // (as it waits now: the founder may have changed it in the mail app)
+  const plan = later && later !== "sent" ? (plannedMail(ctx.sql, 200_000).find((m) => m.id === card.id) as Record<string, any> | undefined) : undefined;
+  if (plan) p = { ...p, to: plan.to.join(", "), cc: plan.cc, bcc: plan.bcc, subject: plan.subject, body: plan.body, formatted: plan.formatted, sendAt: plan.sendAt };
   // Who decides cards (tool-roles.ts decideCard)
   const maySend = ctx.mcp?.role !== "member";
   const view = showsCard(ctx);
