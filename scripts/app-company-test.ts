@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import { fakeCompany } from "./app-fakes";
 import { APP_AUTH_API_HOST, COMPANY_PASS, appSessionSecret, sealForApp } from "../src/capabilities/hosting/app-auth";
 import { AppCompany } from "../src/capabilities/hosting/app-company";
-import { APP_COMPANY_LIMITS, APP_COMPANY_MAIL, credsOf, runAppCompany, resetAppCompanyBurst, signCompanyPass } from "../src/capabilities/hosting/app-company-run";
+import { APP_COMPANY_LIMITS, credsOf, runAppCompany, resetAppCompanyBurst, signCompanyPass } from "../src/capabilities/hosting/app-company-run";
 import { PASSES_LATER, teamShrank } from "../src/platform/team-shrank";
 import { CompanyTrash } from "../src/platform/trash";
 import { deleteForGood } from "./app-fakes";
@@ -29,6 +29,7 @@ import { handleMcpFileLink, makeFileLink, FILE_LINK_PATH } from "../src/mcp/mcp-
 import type { McpDeps } from "../src/mcp/mcp-tools";
 import { readFileSync } from "node:fs";
 import { fileObjects } from "./file-index-fakes";
+import { APP_COMPANY_MAIL } from "../src/capabilities/hosting/app-company-mail";
 import { APP_COMPANY_TOOL } from "../src/capabilities/hosting/app-company-run";
 import { toolRole } from "../src/platform/tool-roles";
 import { forgetSwitch } from "../src/platform/subprocessors";
@@ -816,8 +817,8 @@ await test("texts and calls as Twilio has them: who, which number, missed or ans
   const code = { body: "G-123456 is your verification code." };
   assert.deepEqual([text(code).code, text(code).text], [true, code.body]);
   assert.deepEqual([text({ ...code, date_created: when(CODE_SHOWN_MS + 1000) }).text, text({ date_created: when(CODE_SHOWN_MS + 1000) }).text], [null, "Hi"]);
-  for (const t of ["Your code is 4821", "Je inlogcode: 123 456", "Ihr Code: 998877"]) assert.ok(looksLikeCode(t), t);
-  for (const t of ["See you at 1500", "Call me on +31612345678 about the code", "That is $1500.00 with the code"]) assert.ok(!looksLikeCode(t), t);
+  for (const t of ["Your code is 4821", "Je inlogcode: 123 456", "Ihr Code: 998877", "Je beveiligingscode is 123456"]) assert.ok(looksLikeCode(t), t);
+  for (const t of ["See you at 1500", "Call me on +31612345678 about the code", "That is $1500.00 with the code", "My postcode is 1012 AB"]) assert.ok(!looksLikeCode(t), t);
   const call = (o: any, legs: any[] = []) => callItem({ sid: sid("CA", 1), direction: "inbound", from: THEM, to: US, status: "completed", duration: "40", date_created: when(1000), ...o }, legs)!;
   const leg = (o: any) => ({ sid: sid("CA", 2), parent_call_sid: sid("CA", 1), direction: "outbound-dial", from: THEM, to: "+31612345678", status: "completed", duration: "60", ...o });
   assert.equal(call({}, [leg({})]).status, "answered");

@@ -41,7 +41,7 @@
 **From the platform itself.** Three signed requests to a number's live app don't come from Twilio. They are only for our own company's inbox app so far (`APP_COMPANY_MAIL`), and an app without the path answers 404:
 
 - `/phone/forget` (`CallSid` or `MessageSid`): delete your copy of it.
-- `/phone/reply` (`MessageSid`, `To`, `Body`, `Key`, `Again`): the owner answers a text. The app sends each `Key` once and answers JSON: `{"sent": true}`, `{"unsure": true, "error": "..."}` or `{"error": "..."}`. `Again=1`: send it although the last try may have gone out.
+- `/phone/reply` (`MessageSid`, `To`, `Body`, `Key`, `Again`): the owner answers a text. The app sends each `Key` once and answers JSON: `{"sent": true}`, `{"unsure": true, "error": "..."}` or `{"error": "..."}`. `Again=1`: send it although the last try may have gone out (not when it surely did). Twilio keeps a STOP per pair of numbers, so an app that answers from another number than the one that was texted keeps STOPs itself.
 - `/phone/social` (`Messages`, as `network:id,network:id`): new direct messages in the social inbox. Never their words.
 
 ## Compliance (the `phoneCompliance` tool)

@@ -5,7 +5,7 @@
 //
 // Only our own company for now, as its inbox app (APP_COMPANY_MAIL).
 import type { Env } from "../../platform/types";
-import { APP_COMPANY_MAIL } from "../hosting/app-company-run";
+import { APP_COMPANY_MAIL } from "../hosting/app-company-mail";
 import { liveNumbers, phoneAccount } from "../phone/phone";
 import { deliverPhoneRequest } from "../phone/phone-deliver";
 
@@ -17,20 +17,23 @@ export async function wakeForMessages(env: Env, companyId: string, added: { id: 
   // (an edit is no news, and a comment or mention waits for the founder's own look)
   const news = added.filter((m) => m.kind === "dm" && !m.edited);
   if (!news.length) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const company = await env.DB.prepare(`SELECT slug FROM "company" WHERE id = ?`).bind(companyId).first<{ slug: string }>();
-    if (company?.slug !== APP_COMPANY_MAIL.company) return;
-    const row = await phoneAccount(env.DB, companyId);
-    if (!row?.account_sid || row.status !== "active") return;
-    const sid = row.account_sid;
-    const apps = [...new Set((await liveNumbers(env.DB, companyId)).map((n) => n.app).filter((a): a is string => !!a))];
-    const body = new URLSearchParams({ Messages: news.map((m) => `${m.network}:${m.id}`).join(",") }).toString();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      Promise.all(apps.map((app) => deliverPhoneRequest(env, companyId, sid, { app, env: "production", method: "POST", path: "/phone/social", query: "", contentType: "application/x-www-form-urlencoded", body }))),
-      new Promise((done) => (timer = setTimeout(done, WAIT_MS)))
-    ]).finally(() => clearTimeout(timer));
+    await Promise.race([tell(env, companyId, news), new Promise((done) => (timer = setTimeout(done, WAIT_MS)))]);
   } catch (e) {
     console.error("social inbox: the phone app not told", companyId, String((e as Error)?.name || "error").slice(0, 60));
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+async function tell(env: Env, companyId: string, news: { id: string; network: string }[]): Promise<void> {
+  const company = await env.DB.prepare(`SELECT slug FROM "company" WHERE id = ?`).bind(companyId).first<{ slug: string }>();
+  if (company?.slug !== APP_COMPANY_MAIL.company) return;
+  const row = await phoneAccount(env.DB, companyId);
+  if (!row?.account_sid || row.status !== "active") return;
+  const sid = row.account_sid;
+  const apps = [...new Set((await liveNumbers(env.DB, companyId)).map((n) => n.app).filter((a): a is string => !!a))];
+  const body = new URLSearchParams({ Messages: news.map((m) => `${m.network}:${m.id}`).join(",") }).toString();
+  await Promise.all(apps.map((app) => deliverPhoneRequest(env, companyId, sid, { app, env: "production", method: "POST", path: "/phone/social", query: "", contentType: "application/x-www-form-urlencoded", body })));
 }

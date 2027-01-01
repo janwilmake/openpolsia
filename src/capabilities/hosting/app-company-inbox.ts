@@ -207,7 +207,7 @@ const isoOf = (...v: unknown[]): string | null => {
   return null;
 };
 
-const CODE_WORD = /\b(?:codes?|otp|2fa|pin|passcode|password|verif\w*|authenti\w*|log[- ]?in|sign[- ]?in|wachtwoord|inlog\w*|anmelde\w*|bestätigung\w*|código|codice|contraseña)\b/i;
+const CODE_WORD = /\b(?:codes?|otp|2fa|pin|passcode|password|verif\w*|authenti\w*|log[- ]?in|sign[- ]?in|wachtwoord|inlog\w*|anmelde\w*|bestätigung\w*|(?:beveiligings|bevestigings|toegangs|sicherheits|zugangs)codes?|código|codice|contraseña)\b/i;
 /** A text that holds a sign-in code: a number of 4 to 8 digits (or 3-3, or letters and digits as G-123456), and a word for one */
 export function looksLikeCode(text: string): boolean {
   return CODE_WORD.test(text) && /(?:^|[^\d+.,€$£-])(?:[A-Z]{1,3}-)?(?:\d{4,8}|\d{3}[ -]\d{3})(?![\d]|[.,]\d)/.test(text);
