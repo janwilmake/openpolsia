@@ -73,6 +73,10 @@
 // a few cents between Stripe's rounding and ours) is finished without
 // holding anything back, and noted on /admin/metrics.
 //
+// An account Stripe says our key can't reach (any more) is left out when our
+// own records say it can never have taken a payment (neverPaid): nothing can
+// be owed there. Any other one fails, and keeps failing, on /admin/metrics.
+//
 // The cron (hourly) gives each month at most REBATE_LIMITS.callsPerMonth
 // Stripe calls; a month that needs more goes on in the next runs (what was
 // refunded stays refunded) after the others. One that makes no progress
@@ -80,7 +84,7 @@
 // checks it with more calls.
 
 import type { Env } from "../../platform/types";
-import { platformCall, platformKey, getAccount, addRevenue, feeShare, countedLostDisputes, heldForBalance, StripeApiError, STRIPE_MODES, FEE_BY_STRIPE, type StripeMode } from "./stripe-connect";
+import { platformCall, platformKey, getAccount, addRevenue, feeShare, countedLostDisputes, heldForBalance, StripeApiError, STRIPE_MODES, FEE_BY_STRIPE, type StripeAccountRow, type StripeMode } from "./stripe-connect";
 import { sharedChargesOf, sharedRead } from "./stripe-owner";
 import { bracketFee, bracketMonths, checkedMonth, feeBrackets, feeTiersFrom, inBrackets, isMonth, monthOf, monthRange, previousMonth, STRIPE_FEE_BPS, type BracketMonths } from "./fee-tiers";
 import { FEE_BPS, companyFeeBps, feeCurrencyKnown, feeFlatFrom, paymentFee } from "./fee";
@@ -296,6 +300,8 @@ export interface RebateResult {
   pending: boolean;
   /** Pending refunds and Stripe's unreturned share were not held back (after a week) */
   released?: boolean;
+  /** Its own account can't be reached at Stripe and never took a payment: left out */
+  unreachable?: boolean;
   skipped?: string;
   error?: string;
 }
@@ -329,6 +335,25 @@ async function allOf(call: Call, env: Env, mode: StripeMode, path: string, param
     after = String(data[data.length - 1].id);
   }
   throw new Error(`more than 1,000 items at ${path}`);
+}
+
+/** Stripe's answer for an account the key has no access to (also every
+ *  account's, with another platform's key), not a right the key misses. */
+const noAccess = (e: unknown) => e instanceof StripeApiError && e.status === 403 && (e.body?.error?.code === "account_invalid" || /does not have access to account/.test(e.message));
+
+/** By our own records a company's account never took a payment: Stripe's
+ *  form never finished and payments never on (the last Stripe told us), no
+ *  payment stored in this mode, and none read by an earlier month's check
+ *  (one on the founder's own account counts too: rather a failure too many). */
+async function neverPaid(db: D1Database, acct: StripeAccountRow): Promise<boolean> {
+  if (acct.details_submitted || acct.charges_enabled || acct.onboarded_by_email) return false;
+  return !(await db
+    .prepare(
+      `SELECT 1 AS x FROM stripe_charge WHERE company_id = ?1 AND mode = ?2
+       UNION ALL SELECT 1 FROM stripe_fee_rebate WHERE company_id = ?1 AND mode = ?2 LIMIT 1`
+    )
+    .bind(acct.company_id, acct.mode)
+    .first());
 }
 
 /** Why a month gets no check (before FEE_TIERS_FROM, or no check at all), or null. */
@@ -391,6 +416,13 @@ export async function rebateMonth(
       try {
         list = await call(env, mode, "GET", "/v1/charges", params, { account });
       } catch (e) {
+        // Nothing can be owed there: on to the founder's account, if any
+        // (only when its first page is refused: payments read are payments)
+        if (!after && acct && account === acct.account_id && noAccess(e) && (await neverPaid(env.DB, acct))) {
+          console.warn(`stripe fee rebate: account left out, no access and never a payment (${mode} ${month})`, companyId);
+          result.unreachable = true;
+          break;
+        }
         // Any 4xx but a rate limit: the list again without the fee (read on its own then)
         if (!(e instanceof StripeApiError && e.status >= 400 && e.status < 500 && e.status !== 429 && expand.length > 2)) throw e;
         console.warn(`stripe fee rebate: charge list with fees refused (${e.status}), reading fees one by one`, String(e.message).slice(0, 200));
