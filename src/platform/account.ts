@@ -463,6 +463,8 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       // The emails about connecting: the welcome after the first connection, the one reminder (connect-welcome.ts, connect-reminder.ts)
       connectWelcome: cleanAll(await rows(db, `SELECT sent_at FROM connect_welcome WHERE user_id = ?`, userId)),
       connectReminder: cleanAll(await rows(db, `SELECT ai, sent_at FROM connect_reminder WHERE user_id = ?`, userId)),
+      // The phone numbers they text us from (text-us.ts)
+      textUs: cleanAll(await rows(db, `SELECT number, linked_at FROM text_us_number WHERE user_id = ?`, userId)),
       // Their own social accounts (social/personal.ts), and what was posted from them
       socials: cleanAll((await companyAccounts(db, personalScope(userId))) as unknown as Record<string, unknown>[], ["owner_email", "owner_id", "connected_by", "company_id", "grant_id"]),
       socialPosts: await personalPosts(db, userId, 10_000).catch(() => []),
@@ -859,6 +861,7 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
     `DELETE FROM mail_steps WHERE user_id = ?`,
     `DELETE FROM connect_welcome WHERE user_id = ?`,
     `DELETE FROM connect_reminder WHERE user_id = ?`,
+    `DELETE FROM text_us_number WHERE user_id = ?`,
     // (the proof of each registration stays with it: domain_registration)
     `DELETE FROM registrant_email_link WHERE user_id = ?`,
     // (a domain that moved in has the agreement on its domain_registration)

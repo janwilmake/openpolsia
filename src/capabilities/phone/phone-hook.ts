@@ -36,6 +36,7 @@ import { BROWSER_HOOK_APP, browserCall } from "./phone-browser";
 import { signedByAccount } from "./phone-region";
 import { validTwilioRequest } from "./twilio";
 import { twimlSendsWhatsApp } from "./whatsapp-gate";
+import { TEXT_US_CODE, textUsFrom } from "../../platform/text-us";
 import { WA_HOOK_APP, whatsappInbound, whatsappStatus } from "./whatsapp";
 import { AI_PATH, aiAfter, aiAsked, aiStream, answerWithAi } from "./phone-ai";
 import { deliverPhoneRequest } from "./phone-deliver";
@@ -147,7 +148,11 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
   // The company's WhatsApp sender (whatsapp.ts): its messages and statuses
   if (app === WA_HOOK_APP) {
     if (!form || envPart !== "live") return new Response("Not found", { status: 404 });
-    if (rest === "inbound") return whatsappInbound(env, row, form);
+    if (rest === "inbound") {
+      // A first message to us from someone's account page (text-us.ts)
+      if (TEXT_US_CODE.test(form.get("Body") || "")) await textUsFrom(env.DB, companyId, form);
+      return whatsappInbound(env, row, form);
+    }
     if (rest === "status") return whatsappStatus(env, row, form);
     return new Response("Not found", { status: 404 });
   }
@@ -173,7 +178,16 @@ export async function handlePhoneHook(request: Request, env: Env, waitUntil: (p:
   // Twilio asks what comes after an AI's part of the call (phone-ai.ts): the app's own path, with how it ended
   const ai = rest.startsWith(AI_PATH) ? await aiAfter(env, row, phoneApp, rest, form) : null;
   if (ai === false) return new Response("Not found", { status: 404 });
-  let out = await deliverPhoneRequest(env, companyId, row.account_sid!, ai || { ...phoneApp, method: request.method, path: "/" + rest, query: q, contentType, body });
+  // A text to us: whose number it is, for the founder (text-us.ts)
+  let sent = body;
+  if (form?.get("MessageSid") && rest === "phone/sms" && envPart === "live") {
+    const account = await textUsFrom(env.DB, companyId, form);
+    if (account) {
+      form.set("FirmkitAccount", account);
+      sent = form.toString();
+    }
+  }
+  let out = await deliverPhoneRequest(env, companyId, row.account_sid!, ai || { ...phoneApp, method: request.method, path: "/" + rest, query: q, contentType, body: sent });
   // Paused, and Twilio has it active for a moment (setNumberRegion, or a pause
   // under way): the app knows of it, and no call or text comes of it
   if (row.status === "suspended" && (await inIreland(env as PhoneEnv, row.account_sid))) {

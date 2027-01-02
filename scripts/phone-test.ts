@@ -46,6 +46,7 @@ import { handlePhoneHook } from "../src/capabilities/phone/phone-hook";
 import { planPhoneMove } from "../src/capabilities/phone/phone-move";
 import { resetCompanyRegions } from "../src/platform/company-region";
 import { forgetOutsideEu, outsideEuState } from "../src/platform/outside-eu";
+import { issueToken } from "../src/platform/one-time";
 import { afterOutsideEuChange, setOutsideEuBlock } from "../src/platform/outside-eu-switch";
 import { phoneCompliance } from "../src/capabilities/phone/phone-compliance";
 import { toolRole } from "../src/platform/tool-roles";
@@ -1114,6 +1115,39 @@ await test("a number above the limit for one purchase: refused for the AI, bough
   const r = await buy(127);
   assert.ok(r.ok, JSON.stringify(r));
   assert.equal(bought(), 1);
+});
+
+await test("\"Text us\" (text-us.ts): a live text to our own company's phone names the linked account, a WhatsApp message links too; not another company, not preview, not with a bad signature", async () => {
+  resetTwilio();
+  const { db, d1 } = freshDb(30);
+  const env = envOf(d1);
+  const hookEnv = { ...env, COMPANY_DO } as any;
+  assert.ok((await enablePhone(env, "c1")).ok);
+  const from = "+12025550123";
+  const hook = async (path: string, params: Record<string, string>, token = SUB_TOKEN) => {
+    const url = "https://openpolsia.com/api/phone/c1/" + path;
+    const all = { AccountSid: SUB, MessageSid: "SM1", From: from, To: "+14155550100", ...params };
+    const sig = await twilioSignature(token, url, Object.entries(all));
+    doCalls.length = 0;
+    const res = await handlePhoneHook(new Request(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-twilio-signature": sig }, body: new URLSearchParams(all).toString() }), hookEnv, () => {});
+    const got = doCalls.find((c) => c.path === "/phone/deliver")?.body;
+    return { status: res.status, form: got ? new URLSearchParams(got.body) : null };
+  };
+  const code = async (c: string) => (await issueToken(d1, "text-us", { user: "u2" }, 60_000, "", Date.now(), c), `Hi! (fk-${c}) help`);
+  const linked = () => Number((db.prepare("SELECT COUNT(*) AS n FROM text_us_number").get() as any).n);
+  const body = await code("abcdefghjk");
+  // Another company's phone: nothing read, nothing added
+  const other = await hook("phone/live/phone/sms", { Body: body });
+  assert.deepEqual([other.form!.get("Body"), other.form!.has("FirmkitAccount"), linked()], [body, false, 0]);
+  db.exec(`UPDATE "company" SET slug = 'firmkit' WHERE id = 'c1'`);
+  assert.equal((await hook("phone/live/phone/sms", { Body: body }, "wrong")).status, 403);
+  assert.ok(!(await hook("phone/preview/phone/sms", { Body: body })).form?.has("FirmkitAccount"));
+  assert.equal(linked(), 0);
+  const ours = await hook("phone/live/phone/sms", { Body: body });
+  assert.deepEqual([ours.form!.get("Body"), ours.form!.get("FirmkitAccount"), ours.form!.get("From")], [body, "bob@free.example", from]);
+  assert.equal((await hook("phone/live/phone/sms", { From: "+12025550124", Body: "I am bob@free.example" })).form!.has("FirmkitAccount"), false);
+  await hook("_whatsapp/live/inbound", { From: "whatsapp:+31600000009", Body: await code("bcdefghjkm") });
+  assert.equal(linked(), 2);
 });
 
 await test("an EU company (outside-eu.ts): its phone runs; blocked by its owner, its live number refuses calls and texts, the check suspends it (numbers kept), lifting the block resumes it, and no phone moves in", async () => {

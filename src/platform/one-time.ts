@@ -18,7 +18,7 @@
 import { b64url, sha256Hex } from "./encode";
 
 /** Each kind is also its hash's prefix (the same hash the old tables kept). */
-export type OneTimeKind = "wallet-link" | "account-delete" | "mcp-token" | "ads-oauth";
+export type OneTimeKind = "wallet-link" | "account-delete" | "mcp-token" | "ads-oauth" | "text-us";
 
 export interface OneTime<P = Record<string, unknown>> {
   hash: string;
@@ -45,16 +45,16 @@ const parsed = <P>(r: Raw | null): OneTime<P> | null => (r ? { ...r, payload: (r
 const whereFor = (who: For) => ` AND user_id = ?${who.grant != null ? " AND grant_id = ?" : ""}`;
 const argsFor = (who: For) => (who.grant != null ? [who.user, who.grant] : [who.user]);
 
-/** A new token (prefix + 43 characters): only its hash is stored. */
+/** A new token (prefix + 43 characters, or the caller's own random one): only its hash is stored. */
 export async function issueToken(
   db: D1Database,
   kind: OneTimeKind,
   o: { user: string; grant?: string | null; company?: string | null; payload?: Record<string, unknown> },
   ttlMs: number,
   prefix = "",
-  now = Date.now()
+  now = Date.now(),
+  token = prefix + b64url(crypto.getRandomValues(new Uint8Array(32)))
 ): Promise<string> {
-  const token = prefix + b64url(crypto.getRandomValues(new Uint8Array(32)));
   await db
     .prepare(`INSERT INTO one_time (hash, kind, user_id, grant_id, company_id, payload, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
     .bind(await oneTimeHash(kind, token), kind, o.user, o.grant ?? null, o.company ?? null, o.payload ? JSON.stringify(o.payload) : null, now, now + ttlMs)
