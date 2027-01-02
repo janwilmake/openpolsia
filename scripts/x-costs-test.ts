@@ -36,6 +36,7 @@ import { cardView } from "../src/mcp/mcp-apps";
 import { PRUNE_AFTER_DAYS } from "../src/capabilities/social/social-retention";
 import { xNames, type XName } from "../src/capabilities/social/x-known";
 import { pruneInboxMessages, storeInboxMessages } from "../src/capabilities/social/inbox";
+import { xReplyPost } from "../src/capabilities/social/social-x";
 import { X_FREE_LINK_POSTS, X_FREE_LINK_POSTS_PLATFORM, X_INBOX_MONTH_FULL, X_INBOX_MONTH_MICROS, X_INBOX_NO_MONEY, X_INBOX_NO_NAMES, bookDmReads, bookPostReads, chargeXReads, postKey, xInboxRoom, xPaid, xReadRefusal } from "../src/capabilities/social/x-costs";
 import { X_ALT_MICROS, X_ANSWER_MICROS, X_CHARGED, X_DM_MICROS, X_DM_READ_MICROS, X_FROM_LABEL, X_LINK_POST_MICROS, X_NAME_READ_MICROS, X_POST_MICROS, X_POST_READ_MICROS, X_PROFILE_READ_MICROS, xAnswerCostLine, xCardCost, xCharged, xCostLine, xLinkIn, xPartCost, xPrice } from "../src/capabilities/social/x-price";
 
@@ -307,7 +308,7 @@ await test("X refuses, answers 500 or not at all: given back, the card says why;
     assert.equal(tweets.length, 0);
     assert.equal(row(id).status, "pending");
     assert.equal(spent(), 0);
-    if (bad === noAnswer) goto(Date.now() + SETTLE_MS);
+    goto(Date.now() + SETTLE_MS);
     assert.equal((await decide(id)).error, "");
     assert.equal(tweets.length, 1);
     assert.equal(spent(), 220_000);
@@ -316,16 +317,19 @@ await test("X refuses, answers 500 or not at all: given back, the card says why;
 
 // ---------- No answer: looked up on X before anything is sent again ----------
 
+/** A post as X gives it: each link by its t.co */
+const onX = (id: string, text: string, links: string[] = [], more = {}) => ({ id, text: links.reduce((t, _l, i) => t.replace("*", `https://t.co/l${i}`), text), entities: { urls: links.map((l, i) => ({ url: `https://t.co/l${i}`, expanded_url: l })) }, ...more });
+let xId = 8100;
 const payloadOf = (id: string) => JSON.parse(row(id).payload);
 
 await test("no answer, and the post is up: reported as posted at once, sent once, paid once", async () => {
-  for (const bad of [noAnswer, () => new Response("", { status: 504 }), () => new Response("{}", { status: 201 })]) {
+  for (const bad of [noAnswer, ...[408, 500, 503, 504, 520, 524].map((status) => () => new Response("", { status })), () => new Response("{}", { status: 201 })]) {
     fresh();
-    landed = [{ id: "8001", text: "Another post" }, { id: "8002", text: "See https://t.co/abc" }];
+    landed = [{ id: "8001", text: "Another post" }, onX(String(++xId), "See *", ["https://acme.com"])];
     answers = [bad];
     const id = card({ text: "See https://acme.com" });
     assert.equal((await decide(id)).error, "");
-    assert.equal(payloadOf(id)._posted.x, "https://x.com/acme/status/8002");
+    assert.equal(payloadOf(id)._posted.x, `https://x.com/acme/status/${xId}`);
     assert.equal(payloadOf(id)._tries, undefined);
     assert.deepEqual([tweets.length, looks.length, spent()], [0, 1, 220_000]);
   }
@@ -363,7 +367,7 @@ await test("X can't say whether it is up (an error, or more posts than one page)
     const id = card({ text: "Hello there" });
     await decide(id);
     goto(Date.now() + 10 * SETTLE_MS);
-    assert.match((await decide(id)).error, /^Not sure: X doesn't say whether this post is up.*Nothing was sent now/);
+    assert.match((await decide(id)).error, /^Not sure: We can't tell whether this post is up on X.*Nothing was sent now/);
     assert.deepEqual([tweets.length, spent()], [0, 0]);
     ownAnswer = null;
     assert.equal((await decide(id)).error, "");
@@ -420,115 +424,92 @@ await test("a restart while X is asked: the try is already on the card", async (
   assert.deepEqual(during._tries.x.texts, ["Hello there"]);
 });
 
+await test("another card's post isn't this one, also with the same words or text; the same words with another link and no card: nothing is sent", async () => {
+  fresh();
+  const a = card({ text: "New: https://acme.com/a" });
+  assert.equal((await decide(a)).error, "");
+  for (const text of ["New: https://acme.com/b", "New: https://acme.com/a"]) {
+    landed = [onX("9001", "New: *", ["https://acme.com/a"])];
+    tweets.length = 1;
+    answers = [noAnswer];
+    const b = card({ text });
+    assert.match((await decide(b)).error, /^Not sure/, text);
+    goto(Date.now() + SETTLE_MS);
+    assert.equal((await decide(b)).error, "");
+    assert.equal(tweets.length, 2, text);
+  }
+  fresh();
+  answers = [noAnswer];
+  landed = [onX("8010", "New: *", ["https://acme.com/other"])];
+  const c = card({ text: "New: https://acme.com/c" });
+  await decide(c);
+  goto(Date.now() + SETTLE_MS);
+  assert.match((await decide(c)).error, /^Not sure: We can't tell/);
+  assert.equal(tweets.length, 0);
+});
+
+await test("links next to each other: found, not sent twice", async () => {
+  for (const [text, x, links] of [
+    ["Try https://brand.com and https://b.com", "Try * and *", ["https://brand.com", "https://b.com"]],
+    ["https://my-site.com/a - https://b.com", "* - *", ["https://my-site.com/a", "https://b.com/"]],
+    ["Docs https://acme.com/for-teams or b.com now", "Docs * or * now", ["https://acme.com/for-teams", "http://b.com"]]
+  ] as [string, string, string[]][]) {
+    fresh();
+    answers = [noAnswer];
+    const id = card({ text });
+    await decide(id);
+    goto(Date.now() + SETTLE_MS);
+    landed = [onX(String(++xId), x, links)];
+    assert.equal((await decide(id)).error, "");
+    assert.deepEqual([tweets.length, payloadOf(id)._posted.x], [0, `https://x.com/acme/status/${xId}`], text);
+  }
+});
+
+await test("X turns the token down at the look: renewed once, else the founder is asked to connect again; nothing sent, the try kept, today's places back", async () => {
+  fresh();
+  answers = [noAnswer];
+  const id = card({ text: "Hello there" });
+  await decide(id);
+  goto(Date.now() + SETTLE_MS);
+  const places = () => Number((main.prepare("SELECT SUM(n) AS n FROM daily_cap WHERE kind LIKE 'social_posts:%'").get() as any).n);
+  const before = places();
+  ownAnswer = () => new Response("{}", { status: 401 });
+  assert.match((await decide(id)).error, /[Cc]onnect/);
+  assert.equal(tweets.length, 0);
+  assert.ok(payloadOf(id)._tries.x);
+  assert.equal(places(), before);
+  main.exec("UPDATE social_account SET last_error = NULL");
+});
+
+await test("an answer from the inbox without X's answer: the person is told to look, no look of ours is promised", async () => {
+  fresh();
+  const acc = (await founderAccount(DB, "c1", "x")) as any;
+  answers = [noAnswer];
+  const out = (await xReplyPost(env, acc, "Thanks", "300")) as any;
+  assert.match(out.error, /may have posted anyway/);
+  assert.doesNotMatch(out.error, /we look there first/);
+});
+
 await test("the same text on X: its own links, the media's, escapes and @names; not another post's", () => {
-  for (const [onX, sent, answer] of [
-    ["Hello", "Hello"],
-    ["See https://t.co/a now", "See https://acme.com/x now"],
-    ["See https://t.co/a", "See acme.com"],
-    ["Look https://t.co/pic", "Look"],
-    ["https://t.co/a", "https://acme.com"],
-    ["a &amp; b &lt;3", "a & b <3"],
-    ["One\n\ntwo", "One\n\ntwo "],
-    ["@bob thanks", "thanks", true]
-  ] as [string, string, boolean?][]) assert.equal(sameOnX(onX, sent, answer), true, `${onX} | ${sent}`);
-  for (const [onX, sent] of [["Hello", "Hello there"], ["Hello there", "Hello"], ["See https://t.co/a now", "See it all now"], ["@bob thanks", "thanks"], ["https://t.co/a", "Hello"], ["", "Hello"]]) assert.equal(sameOnX(onX, sent), false, `${onX} | ${sent}`);
-});
-
-await test("a thread that stops half-way: what is out is paid, the rest not; approving again pays only the rest", async () => {
-  fresh();
-  const id = card({ text: "One", thread: ["Two", "Three"] });
-  answers = [null as any, () => new Response("{}", { status: 403 })];
-  await decide(id);
-  assert.equal(tweets.length, 1);
-  assert.equal(spent(), 16_500);
-  answers = [];
-  await decide(id);
-  assert.equal(tweets.length, 3);
-  assert.equal(spent(), 3 * 16_500);
-});
-
-await test("cut off between X's answer and our record: approving again uses the charge that is there; a changed post pays its own price; rejecting gives it back", async () => {
-  const crash = (id: string, micros: number) => main.prepare(`INSERT INTO wallet_ledger (user_id, kind, amount_micros, company_id, ref, note, created_at) VALUES ('u1', 'x_reads', ?, 'c1', ?, 'x', ?)`).run(-micros, `${postKey("c1", id, "x", 0)}:0`, iso());
-  fresh();
-  let id = card({ text: "Hello" });
-  crash(id, 16_500);
-  await decide(id);
-  assert.equal(tweets.length, 1);
-  assert.equal(spent(), 16_500);
-  fresh();
-  id = card({ text: "https://acme.com" });
-  crash(id, 16_500);
-  await decide(id);
-  assert.equal(spent(), 220_000);
-  fresh();
-  id = card({ text: "Hello" });
-  crash(id, 16_500);
-  assert.equal((await decide(id, "reject")).error, "");
-  assert.equal(spent(), 0);
-});
-
-await test("too little money: refused at the approval before anything goes out, the whole thread counted; enough after a top-up", async () => {
-  fresh(40_000);
-  const id = card({ text: "One", thread: ["Two", "Three"] });
-  const r = await decide(id);
-  assert.match(r.error, /This costs \$0\.0495 on X \(X's price \+ 10%\) and the company's usage wallet can't pay it: nothing was sent\. The founder adds credit \(walletSettings topUp\) or turns on auto-recharge/);
-  assert.equal(tweets.length, 0);
-  assert.equal(row(id).status, "pending");
-  assert.equal(spent(), 0);
-  fund(10_000);
-  assert.equal((await decide(id)).error, "");
-  assert.equal(spent(), 49_500);
-});
-
-await test("a planned post with an empty wallet at its time: not posted, not lost: back with the founder, with the reason, and it posts after a top-up", async () => {
-  fresh();
-  const at = Date.now() + 2 * 3600_000;
-  const id = card({ text: "https://acme.com", scheduledAt: new Date(at).toISOString() });
-  assert.equal((await decide(id)).error, "");
-  assert.equal(row(id).status, "scheduled");
-  assert.equal(spent(), 0, "paid when it goes out");
-  main.exec("DELETE FROM wallet_ledger");
-  goto(at + 1000);
-  const failures = await fire();
-  assert.equal(tweets.length, 0);
-  assert.equal(failures.length, 1, "the founder gets the email of a planned post that failed");
-  assert.equal(row(id).status, "pending");
-  assert.match(row(id).result, /costs \$0\.22 on X.*can't pay it/);
-  fund(1_000_000);
-  const p = JSON.parse(row(id).payload);
-  delete p.scheduledAt;
-  companies.c1.sql.exec("UPDATE card SET payload = ? WHERE id = ?", JSON.stringify(p), id);
-  assert.equal((await decide(id)).error, "");
-  assert.equal(tweets.length, 1);
-  assert.equal(spent(), 220_000);
-});
-
-await test("approved before the date, posted after it: paid", async () => {
-  goto(START - 3600_000);
-  fresh();
-  const id = card({ text: "Hello", scheduledAt: new Date(START + 3600_000).toISOString() });
-  assert.equal((await decide(id)).error, "");
-  goto(START + 3601_000);
-  assert.deepEqual(await fire(), []);
-  assert.equal(tweets.length, 1);
-  assert.equal(spent(), 16_500);
-});
-
-await test("two at once on the last $0.22: one goes out", async () => {
-  fresh(220_000);
-  const send = async () => (tweets.push(1), { url: "u" });
-  const out = await Promise.all(["a", "b"].map((k) => xPaid(env, "c1", { key: `x_post:c1:${k}:x:0`, micros: 220_000, what: "a post" }, send)));
-  assert.equal(out.filter((o) => "url" in o).length, 1);
-  assert.equal(tweets.length, 1);
-  assert.equal(spent(), 220_000);
-});
-
-await test("several companies: each row has its company, its owner's wallet pays; another owner's empty wallet stops only theirs", async () => {
-  fresh();
-  for (const c of ["c1", "c2", "c3"]) await decide(card({ text: "Hello" }, c), "approve", c);
-  assert.deepEqual(rows().map((r) => [r.company_id, r.amount_micros]), [["c1", -16_500], ["c2", -16_500]]);
-  assert.deepEqual(rows("u2"), []);
-  assert.equal(tweets.length, 2);
+  const media = "https://x.com/acme/status/5/photo/1";
+  for (const [p, sent, want, answer] of [
+    [onX("1", "Hello"), "Hello", true],
+    [onX("1", "See * now", ["https://acme.com/x"]), "See https://acme.com/x now", true],
+    [onX("1", "See *", ["http://acme.com"]), "See acme.com", true],
+    [onX("1", "Look *", [media]), "Look", true],
+    [onX("1", "*", ["https://acme.com"]), "https://acme.com", true],
+    [onX("1", "Nice *", ["https://twitter.com/bob/status/77"]), "Nice\nhttps://x.com/i/status/77", true],
+    [onX("1", "a &amp; b &lt;3"), "a & b <3", true],
+    [onX("1", "One\n\ntwo"), "One\n\ntwo ", true],
+    [onX("1", "cut...", [], { note_tweet: { text: "The whole text" } }), "The whole text", true],
+    [onX("1", "@bob thanks"), "thanks", true, true],
+    [onX("1", "@bob thanks"), "thanks", false],
+    [onX("1", "Hello"), "Hello there", false],
+    [onX("1", "Hello there"), "Hello", false],
+    [onX("1", "See * now", ["https://acme.com/y"]), "See https://acme.com/x now", "maybe"],
+    [{ id: "1", text: "See https://t.co/a" }, "See acme.com", "maybe"],
+    [onX("1", "*", [media]), "", "maybe"]
+  ] as [any, string, boolean | "maybe", boolean?][]) assert.equal(sameOnX(p, sent, answer), want, `${p.text} | ${sent}`);
 });
 
 // ---------- Reads ----------

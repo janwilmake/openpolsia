@@ -872,7 +872,7 @@ await clean("halfway a post of the thread is refused: what went out stays and is
   await ok(id);
   await upload(id);
   const t = tweets.length;
-  refuseTweet = (b) => (b.text === "Four" ? Response.json({ title: "Service Unavailable" }, { status: 503 }) : null);
+  refuseTweet = (b) => (b.text === "Four" ? Response.json({ title: "Too Many Requests" }, { status: 429 }) : null);
   await fire();
   refuseTweet = () => null;
   assert.deepEqual(tweets.slice(t).map((x) => x.text), ["One", "Two", "Three"]);
@@ -1026,7 +1026,7 @@ await clean("the first fails at X: the second keeps waiting, and goes after the 
   const first = await proposed({ text: "First", channels: ["x"] });
   const second = await proposed({ text: "Second", replyTo: first });
   await ok(second);
-  refuseTweet = () => Response.json({}, { status: 503 });
+  refuseTweet = () => Response.json({}, { status: 429 });
   await approve(first);
   refuseTweet = () => null;
   assert.equal(row(first).status, "pending");

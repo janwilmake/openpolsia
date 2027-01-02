@@ -208,6 +208,18 @@ export interface PostTry {
   last: string;
   texts: string[];
 }
+/** What goes along to X with one part (payload._look, never stored): its
+ *  earlier try, and the posts on X that are on the company's cards already */
+export interface PostLook {
+  tried?: PostTry;
+  taken: () => string[];
+}
+/** Ids on X of what cards posted since a time */
+const takenOnX = (sql: any, since: string): string[] =>
+  [...sql.exec(`SELECT payload FROM card WHERE kind = 'post' AND payload LIKE '%"_posted"%' AND (decided_at IS NULL OR decided_at >= ?)`, since)].flatMap((r: any) => {
+    const p = JSON.parse(r.payload);
+    return [...Object.values(p._posted ?? {}).map((u) => /\/status\/(\d+)/.exec(String(u))?.[1] ?? ""), ...Object.values(p._refs ?? {}).flat().map(String)];
+  });
 /** payload._tries: by partKey */
 const triesOf = (v: unknown): Record<string, PostTry> =>
   Object.fromEntries(Object.entries((v && typeof v === "object" ? v : {}) as Record<string, PostTry>).filter(([k, t]) => k.length <= 100 && ISO_TIME(String(t?.at)) && ISO_TIME(String(t?.last)) && Array.isArray(t.texts)));
@@ -1419,12 +1431,13 @@ async function postClaimed(
     const key = partKey(n, reply);
     const was = tries[key];
     const now = new Date().toISOString();
-    if (channelNetwork(n) === "x") {
+    const x = channelNetwork(n) === "x";
+    if (x) {
       tries[key] = { at: was?.at ?? now, last: now, texts: [...new Set([...(was?.texts ?? []), text])].slice(-5) };
       save("sending", null);
     }
     try {
-      const out = await send(was ? { ...payload, _tried: was } : payload);
+      const out = await send(x ? { ...payload, _look: { tried: was, taken: () => takenOnX(sql, new Date(Date.parse(was?.at ?? now) - 120_000).toISOString()) } satisfies PostLook } : payload);
       // Still unsure: kept. An earlier try's too, whatever else went wrong now
       const unsure = "error" in out && mayBeOut(out.error) && !("unsent" in out);
       if (!("error" in out) || (!unsure && !was)) delete tries[key];

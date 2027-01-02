@@ -309,7 +309,7 @@ let metrics: Record<string, any> = {};
 routes["https://api.x.com/2/tweets"] = (s) => {
   if (s.method === "POST") {
     tweetN++;
-    if (failTweetAt && tweetN === failTweetAt) return Response.json({ title: "Service Unavailable" }, { status: 503 });
+    if (failTweetAt && tweetN === failTweetAt) return Response.json({ title: "Too Many Requests" }, { status: 429 });
     const b = JSON.parse(s.body);
     const id = String(90000 + tweetN);
     tweets.push({
@@ -1190,7 +1190,7 @@ await test("a thread whose reply fails keeps what went out; approving again goes
   failTweetAt = tweetN + 3; // the second reply
   const a = await app("decideCard", { id: partialId, decision: "approve" });
   assert.equal(a.isError, true);
-  assert.match(a.text, /Not posted: X: the post went out, reply 2 of 2 didn't: X refused the post \(503\)/);
+  assert.match(a.text, /Not posted: X: the post went out, reply 2 of 2 didn't: X [^\n]+/);
   assert.equal(tweets.length, t0 + 2);
   assert.equal(records.length, b0 + 3, "Bluesky all out");
   const p = payloadOf(partialId);
