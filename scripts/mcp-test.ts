@@ -772,6 +772,8 @@ await test("the company tools are exactly the one access level: the old Build to
       "computer",
       // Other businesses' public pages, posts and ads (capabilities/research; /mcp/latest only)
       "research",
+      // People's own calendars (capabilities/calendar; /mcp/latest only)
+      "calendar", "changeCalendar",
       // What the platform covers for the business, and other MCP servers for its gaps (fit.ts)
       "businessFit", "readSkill",
       // How a page looks (app-browser.ts)

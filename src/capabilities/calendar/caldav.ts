@@ -19,8 +19,8 @@ const MOST_HOPS = 5;
 
 /** The ones with a button of their own: where to make the app password */
 export const CALDAV_KNOWN = {
-  apple: { label: "Apple", server: "https://caldav.icloud.com/", user: "Apple Account email", help: "https://account.apple.com/account/manage", where: "account.apple.com → Sign-In and Security → App-Specific Passwords" },
-  fastmail: { label: "Fastmail", server: "https://caldav.fastmail.com/", user: "Fastmail address", help: "https://app.fastmail.com/settings/security", where: "Fastmail → Settings → Privacy & Security → App passwords (access: Calendars)" }
+  apple: { label: "Apple", server: "https://caldav.icloud.com/", user: "Apple Account email", help: "https://support.apple.com/en-us/102654", where: "account.apple.com → Sign-In and Security → App-Specific Passwords" },
+  fastmail: { label: "Fastmail", server: "https://caldav.fastmail.com/", user: "Fastmail address", help: "https://www.fastmail.help/hc/en-us/articles/360058752854-App-passwords", where: "Fastmail → Settings → Privacy & Security → App passwords (access: Calendars)" }
 } as const;
 export type CaldavKnown = keyof typeof CALDAV_KNOWN;
 export const caldavLabel = (home: string | null): string => {

@@ -41,7 +41,7 @@ export function connectCalendarHTML(v: { kinds: Kind[]; kind?: Kind; user?: stri
     `Connect your ${known?.label ?? "calendar"}`,
     `<h1>Connect your ${known ? `${known.label} calendar` : "calendar"}</h1>
 ${error}<p class="can">${WHO_SEES}</p>
-<form method="post" action="${CALENDAR_CONNECT}"><input type="hidden" name="kind" value="${k}">
+<form method="post" action="${CALENDAR_CONNECT}" style="margin-top:16px"><input type="hidden" name="kind" value="${k}">
 ${known ? "" : `<input type="text" name="server" aria-label="CalDAV address" placeholder="https://caldav.example.com" value="${escapeHtml(v.server ?? "")}" autocomplete="url" autocapitalize="off" spellcheck="false" required>\n`}<input type="text" name="user" aria-label="${known?.user ?? "User name"}" placeholder="${known?.user ?? "User name"}" value="${escapeHtml(v.user ?? "")}" autocomplete="username" autocapitalize="off" spellcheck="false" required>
 <input type="password" name="password" aria-label="App password" placeholder="App password" autocomplete="off" autocapitalize="off" spellcheck="false" required>
 <button type="submit">Connect</button>
