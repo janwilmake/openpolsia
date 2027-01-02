@@ -127,9 +127,9 @@ import { siteBrandOf } from "../../platform/brand";
 import { b64url, sha256, timingSafeEqual } from "../../platform/encode";
 import { NETWORK_FORM_HEADERS, SECRET_PAGE_HEADERS, secretStateHTML } from "../../mcp/pages/mcp-secret";
 import { connectFormHTML, connectSignInHTML, connectedHTML, mastodonFormHTML, pagePickerHTML, whoseHTML } from "./pages/social-connect";
-import { sharesOf } from "./inbox-share";
+import { sharesOf, sharingOpen } from "./inbox-share";
 import { SHARED_ENDS, companiesOf, personalScope, userOfScope, whose } from "./personal";
-import { xPriceLine } from "./x-price";
+import { xPriceLine, xSharePriceLine } from "./x-price";
 import { moreFormHTML } from "./pages/social-more-connect";
 import { isMoreForm, isMoreNetwork, moreAuthorizeUrl, moreFormCheck, moreSignIn, moreUsesPkce } from "./social-more";
 import type { PinterestBoard } from "./social-pinterest";
@@ -697,7 +697,7 @@ async function store(
   }
   // Their own, and not in every company's inbox yet (inbox-share.ts): one button for all
   const share = r.companyName === null && owner.ownerId && (await sharesOf(env, { userId: owner.ownerId }, r.key)).some((s) => !s.on) ? r.key : undefined;
-  return html(connectedHTML({ share, label: NETWORK_LABEL[network], companyName: r.companyName, who: r.who, again: r.again, rest: network === "x" && !link.invite_id && !link.social_link_id ? `${r.rest} ${xPriceLine()}.` : r.rest }));
+  return html(connectedHTML({ share, label: NETWORK_LABEL[network], companyName: r.companyName, who: r.who, again: r.again, rest: network === "x" && !link.invite_id && !link.social_link_id ? `${r.rest} ${xPriceLine()}.${r.companyName === null && sharingOpen(env, network) ? ` Its mentions come into the inbox of the companies you share it with, and of those where you are alone. ${xSharePriceLine()}` : ""}` : r.rest }));
 }
 
 type Stored = { companyName: string | null; who: string; again: boolean; rest: string; key: string } | { error: string; status: number };

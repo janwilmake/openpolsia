@@ -509,6 +509,19 @@ await test("shared: one company's object that is down holds up no other; all dow
   env.PERSONAL_INBOX_COMPANIES = "all";
 });
 
+await test("shared: a mention of the company's account and a person's is the company's, whichever was read first, and stays when the person stops", async () => {
+  clearShares();
+  const of = (accountKey: string, shared?: boolean) => [{ network: "x", accountKey, kind: "mention", externalId: "70000020", authorId: "555", body: "both", receivedAt: new Date(Date.now() - 60_000).toISOString(), meta: { mentioned: true, ...(shared ? { shared: true } : {}) } }] as InboxMessage[];
+  const keys = () => ([...cos.beta.sql.exec("SELECT account_key FROM social_message")] as any[]).map((m) => m.account_key);
+  storeInboxMessages(cos.beta.sql, of("theirs", true));
+  assert.deepEqual(keys(), ["theirs"]);
+  storeInboxMessages(cos.beta.sql, of("ours"));
+  assert.deepEqual(keys(), ["ours"]);
+  assert.equal(storeInboxMessages(cos.beta.sql, of("theirs", true)).length, 0);
+  forgetInboxAccount(cos.beta.sql, "theirs");
+  assert.deepEqual(keys(), ["ours"]);
+});
+
 await test("shared over MCP: a member shares their own, here or everywhere, and nobody else's", async () => {
   clearShares();
   assert.equal(toolRole("connectSocial", { network: "x", share: "here" }), "member");

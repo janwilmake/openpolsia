@@ -200,7 +200,7 @@ export async function shareNudge(env: Partial<Env> | undefined, userId: string, 
 /** What it costs them, when an X account is among these */
 const xLine = (rows: Share[]) => (rows.some((s) => s.account.network === "x") ? ` ${xSharePriceLine()}` : "");
 export const nudgeLine = (rows: Share[]): string =>
-  `Ask the person once, in one sentence: share the comments and messages of their own ${[...new Set(rows.map((s) => NETWORK_LABEL[s.account.network as SocialNetwork]))].join(" and ")} with "${rows[0].companyName}", so its inbox has them? Everyone in it, and their AIs, can read them then; an answer still needs the person's own yes.${xLine(rows)} Yes: connectSocial with network and share "here" ("everywhere": all their companies). No: share "stop", and it isn't asked again.`;
+  `Ask the person once, in one sentence: share the comments and messages of their own ${[...new Set(rows.map((s) => NETWORK_LABEL[s.account.network as SocialNetwork]))].join(" and ")} with "${rows[0].companyName}", so its inbox has them? Everyone in it, and their AIs, can read them then; an answer still needs the person's own yes, as an admin or the owner there.${xLine(rows)} Yes: connectSocial with network and share "here" ("everywhere": all their companies). No: share "stop", and it isn't asked again.`;
 
 /** connectSocial share */
 export async function shareAct(env: Env | undefined, x: { userId?: string; email?: string | null; grantId?: string; companyId: string; network: SocialNetwork; account?: string; share: "here" | "everywhere" | "stop" | "stopEverywhere" }): Promise<Record<string, unknown>> {

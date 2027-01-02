@@ -244,7 +244,9 @@ export function cleanInboxMessage(m: InboxMessage): (InboxMessage & { meta: Reco
 
 /** In the company's DO: new messages stored; a known one (by network and
  *  external id) updated when its text or meta changed (edited: true), else
- *  skipped. What was new or edited. */
+ *  skipped. One that came to the company's own account and to a person's
+ *  shared one (meta.shared: inbox-share.ts) is the company's, whichever was
+ *  read first. What was new or edited. */
 export function storeInboxMessages(sql: any, msgs: InboxMessage[]): { id: string; network: string; kind: InboxKind; edited?: true }[] {
   ensureInboxTable(sql);
   const added: { id: string; network: string; kind: InboxKind; edited?: true }[] = [];
@@ -252,7 +254,8 @@ export function storeInboxMessages(sql: any, msgs: InboxMessage[]): { id: string
   const oldest = keptSince();
   const now = new Date().toISOString();
   // (meta.named: when X gave the name, inbox-x.ts; another name is no edit)
-  const said = (t: string) => `json_remove(COALESCE(${t}.meta, '{}'), '$.named')`;
+  const said = (t: string) => `json_remove(COALESCE(${t}.meta, '{}'), '$.named', '$.shared')`;
+  const shared = (t: string) => `COALESCE(json_extract(${t}.meta, '$.shared'), 0)`;
   for (const raw of (Array.isArray(msgs) ? msgs : []).slice(0, MAX_INGEST)) {
     const m = cleanInboxMessage(raw);
     if (!m || m.receivedAt < oldest) continue;
@@ -262,10 +265,11 @@ export function storeInboxMessages(sql: any, msgs: InboxMessage[]): { id: string
         `INSERT INTO social_message (id, network, account_key, kind, external_id, thread_ref, parent_ref, post_ref, author_id, author_name, author_handle, body, url, received_at, window_ends_at, meta)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(network, external_id) DO UPDATE SET body = excluded.body, meta = excluded.meta, received_at = excluded.received_at,
+           account_key = CASE WHEN ${shared("social_message")} AND NOT ${shared("excluded")} THEN excluded.account_key ELSE social_message.account_key END,
            author_name = excluded.author_name, author_handle = CASE WHEN excluded.network = 'x' THEN excluded.author_handle ELSE COALESCE(excluded.author_handle, author_handle) END,
            url = COALESCE(excluded.url, url), window_ends_at = COALESCE(excluded.window_ends_at, window_ends_at),
            edited_at = CASE WHEN social_message.body IS NOT excluded.body OR ${said("social_message")} IS NOT ${said("excluded")} THEN ? ELSE edited_at END
-         WHERE social_message.body IS NOT excluded.body OR social_message.meta IS NOT excluded.meta
+         WHERE (social_message.body IS NOT excluded.body OR social_message.meta IS NOT excluded.meta) AND (social_message.account_key = excluded.account_key OR NOT ${shared("excluded")})
          RETURNING id, edited_at`,
         id,
         m.network,
@@ -583,7 +587,7 @@ async function pollOne(env: Env, r: PollRow, now: number): Promise<number> {
   const failed: unknown[] = [];
   for (const id of to) {
     try {
-      added += await storeSocialMessages(env, id, msgs.map((m) => ({ ...m, network: r.network, accountKey: r.account_key })));
+      added += await storeSocialMessages(env, id, msgs.map((m) => ({ ...m, network: r.network, accountKey: r.account_key, ...(own ? {} : { meta: { ...m.meta, shared: true } }) })));
     } catch (e) {
       failed.push(e);
       console.error("social messages not stored", id, r.network, String((e as Error)?.name || "error").slice(0, 60));
@@ -1044,7 +1048,7 @@ export function socialInboxTools(ctx: ToolContext) {
           card: made.card.id,
           status: "pending",
           ...(m.network === "x" ? { costs: xAnswerCostLine(mode === "dm" || m.kind === "dm") } : {}),
-          note: account.owner_kind === "colleague" ? `It waits for ${acc?.label || "the colleague"} (their approval email) or the founder.` : userOfScope(account.company_id) && userOfScope(account.company_id) !== ctx.mcp?.userId ? `It waits for ${accountPerson(account)}: it came to their own account, so only they approve it, with their own AI.` : "It waits for the founder: listApprovals, then decideApproval on their word.",
+          note: account.owner_kind === "colleague" ? `It waits for ${acc?.label || "the colleague"} (their approval email) or the founder.` : userOfScope(account.company_id) && userOfScope(account.company_id) !== ctx.mcp?.userId ? `It waits for ${accountPerson(account)}: it came to their own account, so only they approve it, with their own AI, as an admin or the owner here.` : "It waits for the founder: listApprovals, then decideApproval on their word.",
           ...(old ? { replaced: old.id } : {})
         };
         if (account.owner_kind === "colleague") {
