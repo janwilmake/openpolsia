@@ -6,7 +6,7 @@ import { escapeHtml } from "../../../platform/types";
 import { CALDAV_KNOWN, type CaldavKnown } from "../caldav";
 import type { CalendarProvider } from "../calendar-kinds";
 import { LEVELS, LEVEL_TEXT, type CompanyCalendar } from "../calendar-share";
-import { writeTarget, type CalendarAccount } from "../calendars";
+import { writeTarget, zoneOf, type CalendarAccount } from "../calendars";
 
 export const CALENDAR_CONNECT = "/connect/calendar";
 export const ACCOUNT_CALENDARS_API = "/api/account/calendars";
@@ -98,7 +98,7 @@ export function accountCalendarsHTML(v: AccountCalendars): string {
     .join("");
   return `<section class="card" id="calendars" aria-labelledby="calendars-h"><h2 id="calendars-h">Calendars</h2>${
     v.accounts.length
-      ? `<p class="hint">What is on counts as one calendar. Your companies never see which calendar an appointment is in.</p>${v.accounts.map(account).join("")}${shares ? `<h3>What your companies can do</h3><ul class="cs">${shares}</ul>` : ""}`
+      ? `<p class="hint">What is on counts as one calendar. Your companies never see which calendar an appointment is in.</p>${v.accounts.map(account).join("")}<ul class="cs"><li><span>Your time zone</span>${POST}>${hidden({ do: "zone" })}<input type="text" name="zone" value="${escapeHtml(zoneOf(v.accounts))}" aria-label="Your time zone" maxlength="64" spellcheck="false" required><button class="sec sm">Save</button></form></li></ul>${shares ? `<h3>What your companies can do</h3><ul class="cs">${shares}</ul>` : ""}`
       : `<p class="hint">Connect yours, so your AI and your booking pages can plan around it.</p>`
   }${v.open.length ? `<p class="caa"><a class="${v.accounts.length ? "sec" : "cta"} sm" href="${CALENDAR_CONNECT}">${v.accounts.length ? "Connect another" : "Connect a calendar"}</a></p>` : ""}</section>`;
 }
@@ -110,6 +110,7 @@ export const ACCOUNT_CALENDARS_CSS = `
 #calendars small{font-size:12px;color:var(--muted)}
 #calendars li>span small{display:block}
 #calendars form{display:flex;gap:8px;max-width:100%}
+#calendars input[type=text]{min-width:0;width:180px;max-width:100%;font-size:14px}
 #calendars select{min-width:0;max-width:100%}
 .ca{padding:12px 0;border-top:1px solid var(--rule)}
 .cah{display:flex;flex-wrap:wrap;align-items:center;gap:8px}

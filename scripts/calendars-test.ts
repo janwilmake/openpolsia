@@ -23,6 +23,7 @@ import worker from "../src/worker";
 import { browserToken as appAsks } from "../src/late-part";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
+import { EVAL_CLIENT_ID } from "../src/mcp/client-ids";
 import { argsSummary } from "../src/mcp/mcp";
 import { keepShares, sharedLine } from "../src/capabilities/social/inbox-share";
 import { caldavServer, parseXml, find } from "../src/capabilities/calendar/caldav";
@@ -88,15 +89,44 @@ await test("repeating: weekly over summer time, moved and deleted dates, until a
   );
   assert.deepEqual(starts(weekly, "2027-03-20T00:00Z", "2027-04-01T00:00Z"), ["2027-03-24T14:00", "2027-03-29T07:00", "2027-03-31T07:00"]);
   const day = (s: string) => at(s + "T10:00Z");
-  const days = (rule: string, first: string, until: string) => repeat(rule, day(first), day(until)).map((x) => new Date(x).toISOString().slice(0, 10));
+  const days = (rule: string, first: string, until: string) => repeat(rule, day(first), day(until))!.map((x) => new Date(x).toISOString().slice(0, 10));
   assert.deepEqual(days("FREQ=DAILY;COUNT=3", "2027-01-01", "2028-01-01"), ["2027-01-01", "2027-01-02", "2027-01-03"]);
   assert.deepEqual(days("FREQ=MONTHLY;BYDAY=-1FR", "2027-01-29", "2027-04-30"), ["2027-01-29", "2027-02-26", "2027-03-26", "2027-04-30"]);
   assert.deepEqual(days("FREQ=MONTHLY", "2027-01-31", "2027-06-01"), ["2027-01-31", "2027-03-31", "2027-05-31"]);
   assert.deepEqual(days("FREQ=WEEKLY;INTERVAL=2;UNTIL=20270201T000000Z", "2027-01-04", "2028-01-01"), ["2027-01-04", "2027-01-18"]);
   assert.deepEqual(days("FREQ=YEARLY;BYMONTH=5;BYDAY=2SU", "2026-05-10", "2028-12-01"), ["2026-05-10", "2027-05-09", "2028-05-14"]);
   assert.deepEqual(days("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1", "2027-01-29", "2027-03-31"), ["2027-01-29", "2027-02-26", "2027-03-31"]);
+  assert.equal(repeat("FREQ=HOURLY;INTERVAL=4", day("2027-01-01"), day("2027-01-03")), null, "one we can't write out");
+  assert.equal(repeat("FREQ=DAILY;BYHOUR=8,14", day("2027-01-01"), day("2027-01-03")), null);
+  assert.equal(repeat("FREQ=DAILY;BYHOUR=10;BYMINUTE=0", day("2027-01-01"), day("2027-01-03"))!.length, 3);
+  assert.equal(repeat("FREQ=DAILY;INTERVAL=99999999", day("2027-01-01"), day("2027-01-03"))!.length, 1);
   // (began long ago)
   assert.equal(starts(ics(["UID:o", "DTSTART:20100104T100000Z", "DTEND:20100104T110000Z", "RRULE:FREQ=DAILY"]), "2027-01-05T00:00Z", "2027-01-06T00:00Z").length, 1);
+});
+
+await test("never too little: a rule, a zone or a start we can't read takes more time, or gives an error", () => {
+  const [from, until] = [at("2027-02-01T00:00Z"), at("2027-02-08T00:00Z")];
+  const read = (...e: string[][]) => readIcs(ics(...e), from, until, NL).map((x) => [new Date(x.start).toISOString().slice(0, 16), new Date(x.end).toISOString().slice(0, 16)]);
+  const ten = ["DTSTART:20270101T100000Z", "DTEND:20270101T103000Z"];
+  assert.deepEqual(read(["UID:h", ...ten, "RRULE:FREQ=HOURLY"]), [["2027-02-01T00:00", "2027-02-08T00:00"]], "every hour: all of it");
+  assert.deepEqual(read(["UID:h", ...ten, "RRULE:FREQ=HOURLY;UNTIL=20270110T000000Z"]), [], "ended");
+  assert.equal(read(["UID:o", "DTSTART:19000101T100000Z", "DTEND:19000101T110000Z", "RRULE:FREQ=DAILY"]).length, 7);
+  assert.deepEqual(read(["UID:p", ...ten, "RDATE;VALUE=PERIOD:20270202T100000Z/PT5H"]), [["2027-02-02T10:00", "2027-02-02T15:00"]]);
+  assert.equal(read(["UID:2", ...ten, "RRULE:FREQ=WEEKLY;BYDAY=TU", "RRULE:FREQ=WEEKLY;BYDAY=TH"]).length, 2);
+  assert.ok(read(["UID:f", ...ten, "RRULE:FREQ=DAILY"], ["UID:f", "RECURRENCE-ID;RANGE=THISANDFUTURE:20270110T100000Z", "DTSTART:20270110T160000Z", "DTEND:20270110T163000Z"]).some(([x]) => x === "2027-02-03T16:00"));
+  assert.throws(() => read(["UID:n", "DTSTART:soon"]), /can't read/);
+  // A zone of its own, described in the file (New York's offsets), named with a colon
+  const own = "(UTC-05:00) Our office";
+  const zone = ["BEGIN:VTIMEZONE", `TZID:${own}`, "BEGIN:STANDARD", "DTSTART:16010101T020000", "TZOFFSETFROM:-0400", "TZOFFSETTO:-0500", "RRULE:FREQ=YEARLY;BYDAY=1SU;BYMONTH=11", "END:STANDARD", "BEGIN:DAYLIGHT", "DTSTART:16010101T020000", "TZOFFSETFROM:-0500", "TZOFFSETTO:-0400", "RRULE:FREQ=YEARLY;BYDAY=2SU;BYMONTH=3", "END:DAYLIGHT", "END:VTIMEZONE"].join("\r\n");
+  const weekly = ics(["UID:z", `DTSTART;TZID=${own}:20270201T090000`, `DTEND;TZID=${own}:20270201T100000`, "RRULE:FREQ=WEEKLY"]).replace("VERSION:2.0", "VERSION:2.0\r\n" + zone);
+  const got = readIcs(weekly, from, at("2027-07-06T00:00Z"), NL);
+  assert.equal(new Date(got[0].start).toISOString(), "2027-02-01T14:00:00.000Z");
+  assert.equal(new Date(got.at(-1)!.start).toISOString(), "2027-07-05T13:00:00.000Z");
+  // One nobody knows: every moment it can be
+  assert.deepEqual(read(["UID:u", "DTSTART;TZID=Nowhere:20270203T090000", "DTEND;TZID=Nowhere:20270203T100000"]), [["2027-02-02T19:00", "2027-02-03T22:00"]]);
+  const t = Date.now();
+  readIcs(ics(...Array.from({ length: 50 }, (_, i) => [`UID:s${i}`, "DTSTART;TZID=Europe/Amsterdam:19750101T100000", "DTEND;TZID=Europe/Amsterdam:19750101T110000", "RRULE:FREQ=DAILY"])), from, until, NL);
+  assert.ok(Date.now() - t < 1500, `50 old series in ${Date.now() - t} ms`);
 });
 
 await test("a whole day is the person's day; free, cancelled and declined don't take the time; Outlook's zone names and folded lines", () => {
@@ -133,6 +163,8 @@ await test("XML: prefixes, CDATA, a > in an attribute, entities; addresses insid
   assert.equal(find(x, "response", "href")?.text, "/a&b");
   assert.equal(find(x, "n")?.text, "<b>");
   assert.ok(find(x, "empty"));
+  for (const cutOff of ["<a><b>", "<a><b/></a><c", "<a>text", "<a><![CDATA[x</a>"]) assert.throws(() => parseXml(cutOff), /whole/, cutOff);
+  assert.throws(() => parseXml("<a>" + "<b/>".repeat(100_001) + "</a>"), /too long/);
   for (const bad of ["http://caldav.example.com", "https://127.0.0.1/", "https://[::1]/", "https://localhost", "https://10.0.0.1", "https://169.254.169.254/x", "https://caldav.example.com:8443", "https://u:p@caldav.example.com", "https://firmkit.ai/x", "ftp://a.example"]) assert.ok("error" in caldavServer(bad), bad);
   assert.equal((caldavServer("caldav.example.org/dav") as URL).href, "https://caldav.example.org/dav");
 });
@@ -213,7 +245,7 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
 }) as typeof fetch;
 
 // A CalDAV server as iCloud's: every account on a host of its own
-const dav = { password: "abcd-efgh", files: new Map<string, string>(), down: new Set<string>(), gone: new Set<string>() };
+const dav = { password: "abcd-efgh", files: new Map<string, string>(), down: new Set<string>(), gone: new Set<string>(), unlisted: new Set<string>(), extra: "", empty: false };
 const PART = "https://p12-caldav.icloud.com";
 const xml = (inner: string) => new Response(`<?xml version="1.0"?><multistatus xmlns="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">${inner}</multistatus>`, { status: 207 });
 const prop = (href: string, p: string) => `<response><href>${href}</href><propstat><prop>${p}</prop><status>HTTP/1.1 200 OK</status></propstat></response>`;
@@ -224,14 +256,15 @@ const davSide = (s: Seen, u: URL): Response => {
     if (p === "/") return xml(prop("/", s.body.includes("current-user-principal") ? `<current-user-principal><href>/77/principal/</href></current-user-principal>` : ""));
     if (p === "/77/principal/") return xml(prop(p, `<C:calendar-home-set><href>${PART}:443/77/calendars/</href></C:calendar-home-set>`));
     if (p === "/77/calendars/") {
-      const cal = (id: string, name: string, o: { types?: string; rights?: string; comp?: string } = {}) => (dav.gone.has(id) ? "" : prop(`/77/calendars/${id}/`, `<resourcetype><collection/>${o.types ?? "<C:calendar/>"}</resourcetype><displayname>${name}</displayname><current-user-privilege-set>${o.rights ?? "<privilege><read/></privilege><privilege><write/></privilege>"}</current-user-privilege-set><C:supported-calendar-component-set><C:comp name="${o.comp ?? "VEVENT"}"/></C:supported-calendar-component-set>`));
+      const cal = (id: string, name: string, o: { types?: string; rights?: string; comp?: string } = {}) => (dav.gone.has(id) || dav.unlisted.has(id) ? "" : prop(`/77/calendars/${id}/`, `<resourcetype><collection/>${o.types ?? "<C:calendar/>"}</resourcetype><displayname>${name}</displayname><current-user-privilege-set>${o.rights ?? "<privilege><read/></privilege><privilege><write/></privilege>"}</current-user-privilege-set><C:supported-calendar-component-set><C:comp name="${o.comp ?? "VEVENT"}"/></C:supported-calendar-component-set>`));
+      if (dav.empty) return xml("");
       return xml(prop(p, `<resourcetype><collection/></resourcetype>`) + cal("home", "Home &amp; work") + cal("old", "Old") + cal("todo", "Tasks", { comp: "VTODO" }) + cal("hol", "Holidays", { types: `<S:subscribed xmlns:S="http://calendarserver.org/ns/"/>`, rights: "<privilege><read/></privilege>" }));
     }
   }
   const id = p.match(/^\/77\/calendars\/(\w+)\//)?.[1] ?? "";
   if (dav.gone.has(id)) return new Response("", { status: 404 });
   if (dav.down.has(id)) return new Response("", { status: 503 });
-  if (s.method === "REPORT") return xml([...dav.files].filter(([f]) => f.startsWith(p)).map(([f, t]) => prop(f, `<C:calendar-data>${t.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</C:calendar-data>`)).join(""));
+  if (s.method === "REPORT") return xml([...dav.files].filter(([f]) => f.startsWith(p)).map(([f, t]) => prop(f, `<C:calendar-data>${t.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</C:calendar-data>`)).join("") + (id === "old" ? dav.extra : ""));
   if (s.method === "GET") return dav.files.has(p) ? new Response(dav.files.get(p), { headers: { etag: '"1"' } }) : new Response("", { status: 404 });
   if (s.method === "PUT") {
     if (s.headers["if-none-match"] === "*" && dav.files.has(p)) return new Response("", { status: 412 });
@@ -420,9 +453,35 @@ await test("one that can't be read: never 'free', nothing is added; deleted ther
   assert.equal((await appCall("acme", "book", { do: "busy", from: "2027-02-01T00:00Z", to: "2027-02-02T00:00Z" })).status, 503);
   assert.match((await tool("ann", "acme", "changeCalendar", { action: "add", title: "X", start: "2027-02-02T09:00", end: "2027-02-02T10:00" })).error, /can't be read/);
   dav.down.clear();
+  // Half an answer: a part that failed, or a list that was cut short
+  for (const part of [`<response><href>/77/calendars/old/x.ics</href><status>HTTP/1.1 500 Error</status></response>`, `<response><href>/77/calendars/old/</href><status>HTTP/1.1 507 Insufficient Storage</status></response>`]) {
+    dav.extra = part;
+    assert.match((await tool("ann", "acme", "calendar", MON)).incomplete, /don't say they are free/, part);
+  }
+  dav.extra = "";
+  // An empty list of calendars once: nothing changes, and it isn't "free"
+  const list = async () => JSON.parse(q("SELECT calendars FROM calendar_account WHERE user_id = 'ann'")[0].calendars).map((c: any) => [c.name, c.on, !!c.lost]);
+  const before = await list();
+  dav.empty = true;
+  run("UPDATE calendar_account SET listed_at = 0 WHERE user_id = 'ann'");
+  assert.match((await tool("ann", "acme", "calendar", MON)).incomplete, /don't say they are free/);
+  dav.empty = false;
+  assert.deepEqual(await list(), before);
+  // One that is off and gone for a day comes back off; one that is on is still read
+  const ids = await tool("ann", "acme", "calendar");
+  await tool("ann", "acme", "changeCalendar", { action: "off", calendar: calId(ids, "Old") });
+  dav.unlisted.add("old");
+  dav.unlisted.add("home");
+  run("UPDATE calendar_account SET listed_at = 0 WHERE user_id = 'ann'");
+  assert.equal((await tool("ann", "acme", "calendar", MON)).busy.length, 1, "home, though it isn't listed");
+  dav.unlisted.clear();
+  run("UPDATE calendar_account SET listed_at = 0 WHERE user_id = 'ann'");
+  await tool("ann", "acme", "calendar", MON);
+  assert.deepEqual((await list()).find((c: any) => c[0] === "Old"), ["Old", false, false]);
+  await tool("ann", "acme", "changeCalendar", { action: "on", calendar: calId(ids, "Old") });
   dav.gone.add("old");
   assert.equal((await tool("ann", "acme", "calendar", MON)).busy.length, 1);
-  assert.equal(JSON.parse(q("SELECT calendars FROM calendar_account WHERE user_id = 'ann'")[0].calendars).length, 2);
+  assert.equal(JSON.parse(q("SELECT calendars FROM calendar_account WHERE user_id = 'ann'")[0].calendars).filter((c: any) => !c.lost).length, 2);
   dav.gone.clear();
   await connectApple();
 });
@@ -473,6 +532,13 @@ await test("add: free first, the same call once, moved and cancelled; an appoint
   assert.match((await tool("bob", "gamma", "changeCalendar", { action: "cancel", appointment: gym })).error, /No such appointment/);
   assert.match((await add("2027-02-02T10:00", "2027-02-02T09:00")).error, /after the start/);
   assert.ok((await add("2027-02-01T10:30", "2027-02-01T11:00", { overlap: true })).added);
+  // Added, moved, and the same wish again: a second one, not "done" without one
+  const one = await add("2027-02-11T10:00", "2027-02-11T10:30");
+  await tool("ann", "acme", "changeCalendar", { action: "move", appointment: one.booking, start: "2027-02-11T14:00" });
+  const two = await add("2027-02-11T10:00", "2027-02-11T10:30");
+  assert.ok(two.added && !two.already && two.booking !== one.booking);
+  assert.equal((await tool("ann", "acme", "calendar", { from: "2027-02-11", to: "2027-02-11" })).busy.length, 2);
+  for (const b of [one, two]) await tool("ann", "acme", "changeCalendar", { action: "cancel", appointment: b.booking });
 });
 
 await test("two at once for one time: one gets it", async () => {
@@ -549,7 +615,7 @@ await test("somebody joins a company of one: it stays on and whoever invites hea
   assert.equal(await level("acme", "eve"), "off");
   run("UPDATE company_member SET socials_wait_at = ? WHERE company_id = 'acme' AND user_id = 'eve'", now);
   assert.equal(await level("acme", "eve"), "hidden");
-  assert.match((await tool("ann", "acme", "calendar", { ...MON, person: "eve" })).error, /shares nothing/);
+  assert.match((await tool("ann", "acme", "calendar", { ...MON, person: "eve" })).error, /No calendar of that person here/);
   leaves("acme", "eve");
 });
 
@@ -602,6 +668,15 @@ await test("/account's buttons: only her own, and only from our page; the log ha
   assert.equal((await set("ann", "off")).headers.get("location"), "/account#calendars");
   assert.equal((await accountsOf(DB, "ann"))[0].calendars.find((c) => c.name === "Old")!.on, false);
   assert.equal((await call(api, "ann", { do: "share", company: "solo", level: "on" })).status, 400, "not her company");
+  assert.equal((await call(api, "ann", { do: "zone", zone: "Mars/Base" })).status, 400);
+  await call(api, "ann", { do: "zone", zone: "America/New_York" });
+  assert.equal((await tool("ann", "acme", "calendar")).timeZone, "America/New_York");
+  await call(api, "ann", { do: "zone", zone: NL });
+  // A connection for one company changes nothing that counts in others
+  run("UPDATE mcp_grant SET client_id = ? WHERE id = 'g-ann'", EVAL_CLIENT_ID);
+  assert.match((await tool("ann", "acme", "changeCalendar", { action: "share", level: "on", everywhere: true })).error, /one company only/);
+  assert.match((await tool("ann", "acme", "changeCalendar", { action: "disconnect", account: row.id })).error, /one company only/);
+  run("UPDATE mcp_grant SET client_id = 'cl-ann' WHERE id = 'g-ann'");
   const log = argsSummary({ action: "add", title: "Oncologist", notes: "secret", person: "ann", start: "2027-02-01T10:00" }, "changeCalendar");
   assert.ok(!/Oncologist|"secret"|ann|2027/.test(log), log);
   assert.match((await tool("ann", "acme", "changeCalendar", { action: "connect", kind: "apple" }, { client: "Claude", claude: true } as any)).connect, /\/account#calendars/);

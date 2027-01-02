@@ -13,6 +13,7 @@
 //   right before), and whoever invites hears it then (calendarLine).
 // - Only for who is in the company now: leaving ends it at once, and who
 //   comes back starts as anybody new.
+import { oneLine } from "../../mcp/tools/context";
 import { recordAudit, recordGrantAudit } from "../../platform/audit";
 import type { Env } from "../../platform/types";
 import { SOCIALS_WAIT } from "../social/personal";
@@ -104,7 +105,9 @@ export async function keepCalendars(db: D1Database, companyId: string): Promise<
     .catch((e) => console.error("shared calendars not kept", String((e as Error)?.message || e).slice(0, 160)));
 }
 
-const whoseText = (rows: CompanyCalendar[], userId: string, mine: string) => rows.map((r) => (r.userId === userId ? `${mine} own calendar` : `${r.name}'s calendar`)).join(", ");
+/** A name in a line to an AI: somebody typed it, so short, on one line, and no quotes of its own */
+const said = (name: string) => `"${oneLine(name, 60).replace(/"/g, "'")}"`;
+const whoseText = (rows: CompanyCalendar[], userId: string, mine: string) => rows.map((r) => (r.userId === userId ? `${mine} own calendar` : `${said(r.name)}'s calendar`)).join(", ");
 /** Who joins will see these people's appointments: for whoever invites. Null: nobody's. */
 export async function calendarsNow(db: D1Database | undefined, companyId: string, userId: string, mine = "your"): Promise<{ names: string; mine: boolean } | null> {
   const on = (await calendarsIn(db, { companyId })).filter((r) => r.level === "on");
@@ -129,4 +132,4 @@ export async function calendarNudge(db: D1Database | undefined, userId: string, 
   return told && told.last_at >= row.since ? null : row;
 }
 export const calendarNudgeLine = (r: CompanyCalendar): string =>
-  `Ask the person once, in one sentence: share their own calendar with "${r.companyName}", so the people in it, their AIs and its apps can plan with them? They then see the appointments and can add new ones; now ${r.level === "off" ? "they only see when the person is free or busy" : "they see nothing of it"}. Yes: changeCalendar action share, level "on". No: level "${r.level}", and it isn't asked again.`;
+  `Ask the person once, in one sentence: share their own calendar with ${said(r.companyName)}, so the people in it, their AIs and its apps can plan with them? They then see the appointments and can add new ones; now ${r.level === "off" ? "they only see when the person is free or busy" : "they see nothing of it"}. Yes: changeCalendar action share, level "on". No: level "${r.level}", and it isn't asked again.`;

@@ -4,8 +4,10 @@
 // zone arithmetic the other calendars use. No library: the Worker has none
 // for it, and what calendars send is this much.
 //
-// A rule with a part we don't know (BYWEEKNO, BYYEARDAY, every hour) is read
-// without that part: it can show an appointment too many, never one too few.
+// What we can't place exactly takes too much time here, never too little: a
+// rule with a part we don't know (BYWEEKNO, every hour) takes everything from
+// its start to its end, and a time zone nobody knows widens the appointment.
+import { CalendarError } from "./calendar-kinds";
 
 export interface IcsEvent {
   uid: string;
@@ -29,6 +31,30 @@ const MOST_PERIODS = 20_000;
 
 // ---------- Time zones ----------
 
+/** A zone by its name, or as the file itself describes it (VTIMEZONE) */
+type Zone = string | Observance[];
+/** From this wall clock on (and again by its rule), this far ahead of UTC */
+interface Observance {
+  from: number;
+  rule?: string;
+  before: number;
+  offset: number;
+}
+function offsetOf(zone: Observance[], wall: number): number {
+  let last: { at: number; offset: number } | null = null;
+  for (const o of zone) {
+    if (o.from > wall) continue;
+    const at = (o.rule && repeat(o.rule, o.from, wall, undefined, wall - 800 * DAY)?.pop()) || o.from;
+    if (!last || at > last.at) last = { at, offset: o.offset };
+  }
+  return last?.offset ?? zone[0].before;
+}
+/** "+0100" */
+const offsetMs = (v: string | undefined): number | null => {
+  const m = v?.trim().match(/^([+-])(\d\d)(\d\d)(\d\d)?$/);
+  return m ? (m[1] === "-" ? -1 : 1) * (+m[2] * 3600 + +m[3] * 60 + +(m[4] ?? 0)) * 1000 : null;
+};
+
 const formats = new Map<string, Intl.DateTimeFormat>();
 function formatOf(tz: string): Intl.DateTimeFormat {
   let f = formats.get(tz);
@@ -49,13 +75,15 @@ export function validZone(tz: unknown): tz is string {
   }
 }
 /** The clock on the wall there at this moment, as if it were UTC */
-export function wallOf(ms: number, tz: string): number {
+export function wallOf(ms: number, tz: Zone): number {
+  if (typeof tz !== "string") return ms + offsetOf(tz, ms + offsetOf(tz, ms));
   const p: Record<string, number> = {};
   for (const x of formatOf(tz).formatToParts(ms)) if (x.type !== "literal") p[x.type] = Number(x.value);
   return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
 }
 /** The moment the clock there shows this (a time the clock skips: the hour after) */
-export function fromWall(wall: number, tz: string): number {
+export function fromWall(wall: number, tz: Zone): number {
+  if (typeof tz !== "string") return wall - offsetOf(tz, wall);
   const first = wall - (wallOf(wall, tz) - wall);
   const off = wallOf(first, tz) - first;
   const ms = wall - off;
@@ -73,12 +101,16 @@ const WINDOWS: Record<string, string> = {
   "E. Australia Standard Time": "Australia/Brisbane", "AUS Central Standard Time": "Australia/Darwin", "Cen. Australia Standard Time": "Australia/Adelaide", "W. Australia Standard Time": "Australia/Perth", "New Zealand Standard Time": "Pacific/Auckland",
   "Eastern Standard Time": "America/New_York", "Central Standard Time": "America/Chicago", "Mountain Standard Time": "America/Denver", "US Mountain Standard Time": "America/Phoenix", "Pacific Standard Time": "America/Los_Angeles",
   "Alaskan Standard Time": "America/Anchorage", "Hawaiian Standard Time": "Pacific/Honolulu", "Atlantic Standard Time": "America/Halifax", "Canada Central Standard Time": "America/Regina", "E. South America Standard Time": "America/Sao_Paulo",
-  "Argentina Standard Time": "America/Buenos_Aires", "SA Pacific Standard Time": "America/Bogota", "Central Standard Time (Mexico)": "America/Mexico_City", "UTC": "UTC"
+  "Argentina Standard Time": "America/Buenos_Aires", "SA Pacific Standard Time": "America/Bogota", "Central Standard Time (Mexico)": "America/Mexico_City", "Venezuela Standard Time": "America/Caracas", "Iran Standard Time": "Asia/Tehran", "UTC": "UTC"
 };
-function zoneOf(name: string, locations: Map<string, string>, tz: string): string {
+/** The zones a file describes: its TZID -> a name we know, or its offsets */
+type Zones = Map<string, { location?: string; zone: Observance[] }>;
+/** Null: nobody knows it */
+function zoneOf(name: string, zones: Zones): Zone | null {
   const n = name.replace(/^"|"$/g, "");
-  for (const z of [n, locations.get(n), WINDOWS[n], n.match(/([A-Za-z_]+\/[A-Za-z_+\-0-9]+(?:\/[A-Za-z_]+)?)$/)?.[1]]) if (validZone(z)) return z;
-  return tz;
+  const here = zones.get(n);
+  for (const z of [n, here?.location, WINDOWS[n], n.match(/([A-Za-z_]+\/[A-Za-z_+\-0-9]+(?:\/[A-Za-z_]+)?)$/)?.[1]]) if (validZone(z)) return z;
+  return here?.zone.length ? here.zone : null;
 }
 
 // ---------- Reading ----------
@@ -89,10 +121,11 @@ interface Line {
   value: string;
 }
 function lineOf(raw: string): Line | null {
-  // The value starts at the first ":" outside quotes
+  // The value starts at the first ":" outside quotes; a time has none in it,
+  // and Outlook's zone names can ("(UTC-05:00) Eastern", without quotes)
   let quoted = false;
-  let at = -1;
-  for (let i = 0; i < raw.length; i++) {
+  let at = /^(?:DTSTART|DTEND|RECURRENCE-ID|EXDATE|RDATE)\b/i.test(raw) ? raw.lastIndexOf(":") : -1;
+  for (let i = 0; at < 0 && i < raw.length; i++) {
     if (raw[i] === '"') quoted = !quoted;
     else if (raw[i] === ":" && !quoted) {
       at = i;
@@ -115,14 +148,19 @@ const plain = (v: string | undefined, max: number) =>
 interface When {
   wall: number;
   /** null: UTC already */
-  tz: string | null;
+  tz: Zone | null;
   date: boolean;
+  /** In a zone nobody knows: read as UTC, so up to 14 hours off */
+  unsure?: true;
 }
-function whenOf(l: Line, locations: Map<string, string>, tz: string, value = l.value): When | null {
+function whenOf(l: Line, zones: Zones, tz: string, value = l.value): When | null {
   const m = value.trim().match(/^(\d{4})(\d\d)(\d\d)(?:T(\d\d)(\d\d)(\d\d)(Z)?)?$/);
   if (!m) return null;
   const wall = Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0));
-  return { wall, date: !m[4], tz: m[7] ? null : l.params.TZID ? zoneOf(l.params.TZID, locations, tz) : tz };
+  if (m[7]) return { wall, date: false, tz: null };
+  // (a whole day is the person's day, whatever zone it names)
+  const zone = l.params.TZID && m[4] ? zoneOf(l.params.TZID, zones) : tz;
+  return zone ? { wall, date: !m[4], tz: zone } : { wall, date: false, tz: null, unsure: true };
 }
 const msOf = (w: When) => (w.tz ? fromWall(w.wall, w.tz) : w.wall);
 
@@ -134,14 +172,23 @@ function durationMs(v: string): number | null {
 const WEEK = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
 const numbers = (v: string | undefined) => (v ? v.split(",").map(Number).filter((n) => Number.isInteger(n) && n !== 0) : []);
 
-/** The starts (wall clock) a rule gives up to `until`, the first is the appointment's own */
-export function repeat(rule: string, first: number, until: number, toWall: (utc: number) => number = (x) => x): number[] {
+const KNOWN = new Set(["FREQ", "INTERVAL", "COUNT", "UNTIL", "BYDAY", "BYMONTH", "BYMONTHDAY", "BYSETPOS", "WKST"]);
+/** The days a period lasts at most */
+const LONGEST: Record<string, number> = { DAILY: 1, WEEKLY: 7, MONTHLY: 31, YEARLY: 366 };
+/** The starts (wall clock) a rule gives up to `until`, the first is the
+ *  appointment's own. from: earlier ones may be left out. Null: a rule we
+ *  can't write out. */
+export function repeat(rule: string, first: number, until: number, toWall: (utc: number) => number = (x) => x, from = -Infinity): number[] | null {
   const r: Record<string, string> = {};
   for (const p of rule.toUpperCase().split(";")) {
     const [k, v] = p.split("=");
     if (v) r[k] = v;
   }
-  const every = Math.max(1, Math.floor(Number(r.INTERVAL)) || 1);
+  // (the hour and minute spelled out, as the start already has them: fine)
+  const s0 = new Date(first);
+  const same: Record<string, number> = { BYHOUR: s0.getUTCHours(), BYMINUTE: s0.getUTCMinutes(), BYSECOND: s0.getUTCSeconds() };
+  if (!LONGEST[r.FREQ] || Object.entries(r).some(([k, v]) => !KNOWN.has(k) && !(k in same && /^\d+$/.test(v) && Number(v) === same[k]))) return null;
+  const every = Math.min(100_000, Math.max(1, Math.floor(Number(r.INTERVAL)) || 1));
   const count = Math.floor(Number(r.COUNT)) || Infinity;
   const u = r.UNTIL?.match(/^(\d{4})(\d\d)(\d\d)(?:T(\d\d)(\d\d)(\d\d)(Z)?)?$/);
   const ends = u ? (u[4] ? (u[7] ? toWall(Date.UTC(+u[1], +u[2] - 1, +u[3], +u[4], +u[5], +u[6])) : Date.UTC(+u[1], +u[2] - 1, +u[3], +u[4], +u[5], +u[6])) : Date.UTC(+u[1], +u[2] - 1, +u[3]) + DAY - 1) : Infinity;
@@ -211,9 +258,12 @@ export function repeat(rule: string, first: number, until: number, toWall: (utc:
   };
   const out = [first];
   // (before the year 10000: dates end there)
-  for (let i = 0; i < MOST_PERIODS && out.length < count; i++) {
+  // Without a count, the periods long before the window are skipped
+  const skipped = count === Infinity && from > first ? Math.max(0, Math.floor((from - first) / (every * LONGEST[r.FREQ] * DAY)) - 2) : 0;
+  for (let i = skipped; out.length < count; i++) {
+    if (i - skipped > MOST_PERIODS) return null;
     const p = period(i);
-    if (!p || p.from > until || p.from > ends) break;
+    if (!p || !Number.isFinite(p.from) || p.from > until || p.from > ends) break;
     let days = [...new Set(p.days)].sort((a, b) => a - b);
     if (setPos.length) days = setPos.map((x) => days[x > 0 ? x - 1 : days.length + x]).filter((d): d is number => d !== undefined).sort((a, b) => a - b);
     for (const d of days) {
@@ -230,9 +280,11 @@ interface Raw {
   lines: Line[];
   one: (name: string) => Line | undefined;
 }
-function events(text: string): { raws: Raw[]; locations: Map<string, string> } {
+function events(text: string): { raws: Raw[]; zones: Zones } {
   const raws: Raw[] = [];
-  const locations = new Map<string, string>();
+  const zones: Zones = new Map();
+  /** A STANDARD or DAYLIGHT part of a zone */
+  let part: Record<string, string> | null = null;
   let cur: Line[] | null = null;
   let depth = 0;
   let zone = "";
@@ -244,55 +296,76 @@ function events(text: string): { raws: Raw[]; locations: Map<string, string> } {
       if (v === "VEVENT") [cur, depth] = [[], 0];
       else if (cur) depth++;
       if (v === "VTIMEZONE") zone = "";
+      if (zone && (v === "STANDARD" || v === "DAYLIGHT")) part = {};
     } else if (x.name === "END") {
       if (v === "VEVENT" && cur) {
         const lines = cur;
         raws.push({ lines, one: (n) => lines.find((y) => y.name === n) });
         cur = null;
       } else if (cur) depth--;
+      else if (part && (v === "STANDARD" || v === "DAYLIGHT")) {
+        const at = part.DTSTART?.trim().match(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)/);
+        const [before, offset] = [offsetMs(part.TZOFFSETFROM), offsetMs(part.TZOFFSETTO)];
+        if (at && before !== null && offset !== null) zones.get(zone)?.zone.push({ from: Date.UTC(+at[1], +at[2] - 1, +at[3], +at[4], +at[5], +at[6]), rule: part.RRULE?.trim(), before, offset });
+        part = null;
+      }
     } else if (cur) {
       // (an alarm's own lines aren't the appointment's)
       if (!depth) cur.push(x);
-    } else if (x.name === "TZID") zone = x.value.trim();
-    else if (x.name === "X-LIC-LOCATION" && zone) locations.set(zone, x.value.trim());
+    } else if (part) part[x.name] = x.value;
+    else if (x.name === "TZID") zones.set((zone = x.value.trim().replace(/^"|"$/g, "")), { zone: [] });
+    else if (x.name === "X-LIC-LOCATION" && zone) zones.get(zone)!.location = x.value.trim();
   }
-  return { raws, locations };
+  return { raws, zones };
+}
+
+/** The zone a file describes, when it is one we know by name */
+export function zoneIn(text: string | undefined): string | null {
+  const { zones } = events((text ?? "").slice(0, 20_000));
+  const z = zones.size ? zoneOf([...zones.keys()][0], zones) : null;
+  return typeof z === "string" ? z : null;
 }
 
 /** The appointments between from and until in an .ics text. tz: theirs, for
- *  times without one. me: their address there, for what they declined. */
-export function readIcs(text: string, from: number, until: number, tz: string, me = ""): IcsEvent[] {
-  const { raws, locations } = events(text);
+ *  times without one. me: their address there, for what they declined.
+ *  once: each as it stands in the file, a repeating one not written out.
+ *  Throws for one without a start we can read: it could be at any time. */
+export function readIcs(text: string, from: number, until: number, tz: string, me = "", once = false): IcsEvent[] {
+  const { raws, zones } = events(text);
   const mine = me.toLowerCase();
   const address = (l: Line) => l.value.trim().toLowerCase().replace(/^mailto:/, "");
   const startOf = (r: Raw) => {
     const l = r.one("DTSTART");
-    return l ? whenOf(l, locations, tz) : null;
+    const w = l ? whenOf(l, zones, tz) : null;
+    if (!w) throw new CalendarError("away", "An appointment in it has a time we can't read.");
+    return w;
   };
   // One date of a repeating appointment that was moved or changed by itself
   const changed = new Map<string, Set<number>>();
+  // ... or that date and every one after it: how much later those start
+  const shifted = new Map<string, { from: number; by: number }[]>();
   for (const r of raws) {
     const l = r.one("RECURRENCE-ID");
-    const w = l && whenOf(l, locations, tz);
+    const w = l && whenOf(l, zones, tz);
     const uid = r.one("UID")?.value.trim() ?? "";
-    if (w) changed.set(uid, (changed.get(uid) ?? new Set()).add(msOf(w)));
+    if (!w) continue;
+    changed.set(uid, (changed.get(uid) ?? new Set()).add(msOf(w)));
+    if (l.params.RANGE?.toUpperCase() === "THISANDFUTURE") shifted.set(uid, [...(shifted.get(uid) ?? []), { from: w.wall, by: msOf(startOf(r)) - msOf(w) }]);
   }
   const out: IcsEvent[] = [];
   for (const r of raws) {
+    if (r.one("STATUS")?.value.trim().toUpperCase() === "CANCELLED") continue;
     const s = startOf(r);
-    if (!s) continue;
     const uid = r.one("UID")?.value.trim().slice(0, 500) ?? "";
     const endLine = r.one("DTEND");
-    const e = endLine && whenOf(endLine, locations, tz);
+    const e = endLine && whenOf(endLine, zones, tz);
     const lasts = r.one("DURATION") ? durationMs(r.one("DURATION")!.value) : null;
     // A whole day's length is in days of the wall clock, another's in real time
     const long = s.date ? (e ? e.wall - s.wall : lasts ?? DAY) : e ? msOf(e) - msOf(s) : lasts ?? 0;
     const people = r.lines.filter((l) => l.name === "ATTENDEE");
     const organizer = r.one("ORGANIZER");
     const declined = !!mine && people.some((l) => address(l) === mine && l.params.PARTSTAT?.toUpperCase() === "DECLINED");
-    const cancelled = r.one("STATUS")?.value.trim().toUpperCase() === "CANCELLED";
-    if (cancelled) continue;
-    const rule = r.one("RRULE")?.value.trim();
+    const rules = r.lines.filter((l) => l.name === "RRULE").map((l) => l.value.trim());
     const moved = !!r.one("RECURRENCE-ID");
     const base = {
       uid,
@@ -301,31 +374,52 @@ export function readIcs(text: string, from: number, until: number, tz: string, m
       location: plain(r.one("LOCATION")?.value, 300),
       notes: plain(r.one("DESCRIPTION")?.value, 2000),
       busy: !declined && r.one("TRANSP")?.value.trim().toUpperCase() !== "TRANSPARENT",
-      repeats: !!rule || moved || !!r.one("RDATE"),
+      repeats: !!rules.length || moved || !!r.one("RDATE"),
       guests: people.some((l) => address(l) !== mine) || (!!organizer && people.length > 0 && address(organizer) !== mine),
       hidden: /^(PRIVATE|CONFIDENTIAL)$/.test(r.one("CLASS")?.value.trim().toUpperCase() ?? "")
     };
-    const walls = [s.wall];
-    if (!moved) {
-      // (a day further: the window's ends are moments, these are wall clocks)
-      const last = until + DAY;
-      if (rule) walls.push(...repeat(rule, s.wall, last, s.tz ? (x) => wallOf(x, s.tz!) : undefined));
+    // A zone nobody knows: every moment it can be
+    const [early, late] = s.unsure || (e && e.unsure) ? [14 * 3_600_000, 12 * 3_600_000] : [0, 0];
+    const add = (start: number, end: number) => {
+      if (start - early < until && Math.max(end + late, start + 1) > from) out.push({ ...base, start: start - early, end: end + late });
+    };
+    let walls = [s.wall];
+    if (!moved && !once) {
+      // (days further: the window's ends are moments, these are wall clocks)
+      const [since, last] = [from - Math.max(0, long) - 2 * DAY, until + 2 * DAY];
+      const toWall = s.tz ? (x: number) => wallOf(x, s.tz!) : undefined;
+      for (const rule of rules) {
+        const all = repeat(rule, s.wall, last, toWall, since);
+        if (all) walls = walls.concat(all);
+        else {
+          // One we can't write out: all the time from its start, to its end if it has one
+          const ends = rule.toUpperCase().match(/UNTIL=(\d{4})(\d\d)(\d\d)/);
+          const to = ends ? Date.UTC(+ends[1], +ends[2] - 1, +ends[3]) + 2 * DAY + Math.max(0, long) : Infinity;
+          if (to > from) add(Math.max(msOf(s), from), Math.min(to, until));
+        }
+      }
+      for (const x of shifted.get(r.one("UID")?.value.trim() ?? "") ?? []) walls = walls.concat(walls.filter((w) => w >= x.from).map((w) => w + x.by));
+      walls = walls.filter((w) => w >= since && w <= last);
       for (const l of r.lines) if (l.name === "RDATE") for (const v of l.value.split(",")) {
-        const w = whenOf(l, locations, tz, v.split("/")[0]);
-        if (w) walls.push(s.tz ? wallOf(msOf(w), s.tz) : msOf(w));
+        const [begin, rest] = v.split("/");
+        const w = whenOf(l, zones, tz, begin);
+        if (!w) throw new CalendarError("away", "An appointment in it has a time we can't read.");
+        // (a period has an end or a length of its own)
+        const to = rest ? (whenOf(l, zones, tz, rest) ?? null) : null;
+        if (rest) add(msOf(w), to ? msOf(to) : msOf(w) + (durationMs(rest) ?? long));
+        else walls.push(s.tz ? wallOf(msOf(w), s.tz) : msOf(w));
       }
     }
     const skip = new Set(moved ? [] : changed.get(uid) ?? []);
     for (const l of r.lines) if (l.name === "EXDATE") for (const v of l.value.split(",")) {
-      const w = whenOf(l, locations, tz, v);
+      const w = whenOf(l, zones, tz, v);
       // A date alone takes that day's out, whatever its time
       if (w) for (const x of w.date && !s.date ? walls.filter((y) => y - (y % DAY) === w.wall) : [w.wall]) skip.add(msOf({ ...s, wall: w.date ? x : s.tz ? wallOf(msOf(w), s.tz) : msOf(w) }));
     }
     for (const wall of new Set(walls)) {
       const start = msOf({ ...s, wall });
       const end = s.date ? msOf({ ...s, wall: wall + long }) : start + long;
-      if (skip.has(start) || start >= until || Math.max(end, start + 1) <= from) continue;
-      out.push({ ...base, start, end });
+      if (!skip.has(start)) add(start, end);
     }
   }
   return out.sort((a, b) => a.start - b.start);
@@ -334,12 +428,12 @@ export function readIcs(text: string, from: number, until: number, tz: string, m
 /** The .ics file has one appointment that doesn't repeat and has no guests: what we may change */
 export function simpleEvent(text: string, me = ""): boolean {
   const { raws } = events(text);
-  return raws.length === 1 && readIcs(text, -8.64e14, 8.64e14, "UTC", me).every((e) => !e.repeats && !e.guests) && !raws[0].one("RRULE");
+  return raws.length === 1 && readIcs(text, -8.64e14, 8.64e14, "UTC", me, true).every((e) => !e.repeats && !e.guests) && !raws[0].one("RRULE");
 }
 
 // ---------- Writing ----------
 
-const escaped = (v: string) => v.replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r\n|\r|\n/g, "\\n");
+const escaped = (v: string) => v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r\n|\r|\n/g, "\\n");
 /** A line of at most 75 bytes, the rest on lines that start with a space */
 function folded(line: string): string {
   const out: string[] = [];

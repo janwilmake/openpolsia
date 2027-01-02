@@ -18,6 +18,8 @@ export interface OneCalendar {
   own: boolean;
   /** Appointments can be added */
   write: boolean;
+  /** Not in the account's list any more: kept for its switch, should it come back */
+  lost?: true;
 }
 
 export interface Appointment {
@@ -53,13 +55,16 @@ export class CalendarError extends Error {
 
 /** An account's calendars, with its sign-in */
 export interface CalendarApi {
+  /** The person's time zone as the calendar has it, after calendars(). Null: it doesn't say */
+  zone(): Promise<string | null>;
   calendars(): Promise<OneCalendar[]>;
   /** Every appointment in the window. Throws when it can't read all of it:
    *  half an answer would say "free" when they aren't. */
   events(calendar: string, from: number, until: number): Promise<Appointment[]>;
   event(calendar: string, id: string): Promise<Appointment>;
-  /** key: 32 hex characters; the same key twice makes one appointment */
-  add(calendar: string, key: string, e: NewEvent): Promise<string>;
+  /** key: 32 hex characters; the same key twice makes one appointment.
+   *  there: it was in there already, maybe changed since */
+  add(calendar: string, key: string, e: NewEvent): Promise<{ id: string; there: boolean }>;
   /** Only one without guests: nobody is mailed */
   change(calendar: string, id: string, c: Partial<NewEvent>): Promise<void>;
   /** Gone already: fine */

@@ -15,6 +15,7 @@
 //   (mcp.ts LOGGED_ARGS).
 import { tool } from "ai";
 import { z } from "zod/v4";
+import { isBoundGrant } from "../../mcp/mcp-oauth";
 import { oneLine, type ToolContext } from "../../mcp/tools/context";
 import { wrapUntrusted } from "../../platform/cards";
 import { sha256Hex } from "../../platform/encode";
@@ -84,6 +85,15 @@ export function personIn(rows: CompanyCalendar[], who: string): CompanyCalendar 
   const named = hits.length ? hits : rows.filter((r) => r.name.toLowerCase() === w || r.name.toLowerCase().split(/\s+/)[0] === w);
   return named.length === 1 ? named[0] : null;
 }
+/** Who shares something here, and this person themselves. Who shares nothing
+ *  isn't told apart from who has no calendar. */
+const peopleFor = async (env: Env, companyId: string, me: string) => (await readCalendars(env.DB, { companyId })).filter((r) => r.userId === me || r.level !== "hidden");
+/** A connection for this one company only (an eval's, a colleague's through
+ *  their Claude organisation) changes nothing that counts in others too */
+const bound = async (env: Env, grantId: string) => {
+  const g = await env.DB.prepare(`SELECT client_id FROM mcp_grant WHERE id = ?`).bind(grantId).first<{ client_id: string }>();
+  return !g || isBoundGrant(g);
+};
 const NOBODY = (rows: CompanyCalendar[]) => `No calendar of that person here.${rows.length ? ` With one: ${rows.map((r) => oneLine(r.name, 60)).join(", ")}.` : ""}`;
 const NOT_ON = (r: CompanyCalendar) => `${oneLine(r.name, 60)} doesn't let this company add to their calendar. They can turn it on for it: changeCalendar action share in their own AI, or their account page.`;
 
@@ -118,17 +128,16 @@ export function calendarTool(ctx: ToolContext) {
       const env = ctx.env;
       const me = ctx.mcp?.userId;
       if (!env || !me) return { error: "Only for somebody signed in with their own connection." };
-      const people = await readCalendars(env.DB, { companyId: ctx.companyId });
+      const people = await peopleFor(env, ctx.companyId, me);
       const mine = await accountsOf(env.DB, me);
       if (from === undefined) return overview(ctx, env, me, mine, people);
-      if (!(await mayRead(env, ctx.companyId))) return { error: "This company looked in calendars too often today. Tomorrow again." };
+      if (!(await mayRead(env, me))) return { error: "Too many looks in calendars today. Tomorrow again." };
 
       const every = person?.trim().toLowerCase() === "everyone";
       const other = person && !every ? personIn(people, person) : null;
       if (person && !every && !other) return { error: NOBODY(people) };
-      if (other && other.userId !== me && other.level === "hidden") return { error: `${oneLine(other.name, 60)} shares nothing of their calendar with this company.` };
       const own = !every && (!other || other.userId === me);
-      const shown = every ? people.filter((r) => r.userId === me || r.level !== "hidden") : [];
+      const shown = every ? people : [];
       if (own && !mine.length) return { error: `No calendar is connected yet. ${connectText(ctx, env, me)}` };
       if (every && !shown.length) return { error: "Nobody here shares a calendar with this company." };
       const sets = every ? await Promise.all(shown.map((r) => (r.userId === me ? mine : accountsOf(env.DB, r.userId)))) : [own ? mine : await accountsOf(env.DB, other!.userId)];
@@ -191,6 +200,7 @@ async function overview(ctx: ToolContext, env: Env, me: string, mine: CalendarAc
     ),
     thisCompanyMay: people.map((r) => ({ person: oneLine(r.name, 60), email: r.email, ...(r.userId === me ? { you: true } : {}), level: r.level, means: LEVEL_TEXT[r.level] })),
     connect: kinds.length ? connectText(ctx, env, me) : "Calendars can't be connected yet.",
+    ...(mine.length ? { timeZone: zoneOf(mine) } : {}),
     page: `${ctx.mcp!.origin}${CALENDARS_HOME}`
   };
 }
@@ -227,6 +237,7 @@ export function changeCalendarTool(ctx: ToolContext) {
       if (!env || !me) return { error: "Only for somebody signed in with their own connection." };
       const user = { id: me, email: ctx.userEmail };
       if (a.action === "connect") return { connect: connectText(ctx, env, me, a.kind) };
+      if ((["on", "off", "addHere", "disconnect"].includes(a.action) || a.everywhere) && (await bound(env, ctx.mcp!.grantId))) return { error: `This connection works on one company only, and that counts in all of them. They can do it on ${ctx.mcp!.origin}${CALENDARS_HOME}.` };
       const mine = await accountsOf(env.DB, me);
       if (a.action === "on" || a.action === "off" || a.action === "addHere") {
         for (const row of mine)
@@ -247,8 +258,8 @@ export function changeCalendarTool(ctx: ToolContext) {
         return out.length ? { level: a.level, means: LEVEL_TEXT[a.level], companies: out.map((r) => r.companyName) } : { error: `No calendar is connected yet. ${connectText(ctx, env, me)}` };
       }
 
-      if (!(await mayWrite(env, ctx.companyId))) return { error: "Too many calendar changes in this company today. Tomorrow again." };
-      const people = await readCalendars(env.DB, { companyId: ctx.companyId });
+      if (!(await mayWrite(env, me))) return { error: "Too many calendar changes today. Tomorrow again." };
+      const people = await peopleFor(env, ctx.companyId, me);
       if (a.action === "add") {
         const other = a.person ? personIn(people, a.person) : null;
         if (a.person && !other) return { error: NOBODY(people) };
@@ -261,7 +272,7 @@ export function changeCalendarTool(ctx: ToolContext) {
         if (!a.title) return { error: "Give it a title." };
         const e = { start, end, title: a.title, location: a.location, notes: a.notes };
         // (the same call again, after no answer: no second one)
-        const r = await addAppointment(env, whose, e, { key: `${ctx.companyId}:${me}:${JSON.stringify(e)}`, overlap: own && a.overlap });
+        const r = await addAppointment(env, whose, e, { key: `${ctx.companyId}:${me}:${JSON.stringify(e)}`, overlap: own && a.overlap, again: true });
         if ("error" in r) return said(r, own);
         return { added: true, ...(r.already ? { already: "It was in there already." } : {}), start: there(r.start, tz), end: there(r.end, tz), ...(own ? { calendar: wrapUntrusted("calendar name", r.calendarName) } : { person: oneLine(other!.name, 60) }), booking: await bookingId(env, ctx.companyId, { ...r.where, u: whose }) };
       }

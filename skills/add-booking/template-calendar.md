@@ -13,6 +13,8 @@ import CONFIG from "./config.js";
 import { parseBusy, roomLink } from "./lib.js";
 
 const DAY = 86400000;
+const HOUR = 3600000;
+const WAIT = 15000; // for one answer of the calendar
 const iso = (ms) => new Date(ms).toISOString();
 
 async function ask(body) {
@@ -20,7 +22,8 @@ async function ask(body) {
   const res = await fetch("https://firmkit.ai/_calendar", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ ...body, ...person })
+    body: JSON.stringify({ ...body, ...person }),
+    signal: AbortSignal.timeout(WAIT)
   });
   const out = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(out.error || "the calendar answered " + res.status), { reason: out.reason });
@@ -46,25 +49,36 @@ export async function busyTimes(app, from, until) {
     app.meta("can_book", r.canBook ? "1" : "");
   }
   app.meta("calendar_told", "");
+  app.meta("calendar_read", String(Date.now()));
   return busy;
 }
 
-// The founder hears once that their calendar has to be connected again
+// Times are only offered while their calendar was read in the last hour: an
+// older or missing answer would offer times that are taken
+export const mayOffer = (app) => !CONFIG.calendar || Date.now() - Number(app.meta("calendar_read") || 0) < HOUR;
+
+// The founder hears once that nobody can book until their calendar is back
 export async function notRead(app, e) {
   console.error("busy times not read: " + (e?.message || e));
-  if (!CONFIG.calendar || !["reconnect", "none"].includes(e?.reason) || !CONFIG.ownerEmail || !app.env.RESEND_KEY || app.meta("calendar_told")) return;
+  if (!CONFIG.calendar || (mayOffer(app) && !["reconnect", "none"].includes(e?.reason)) || !CONFIG.ownerEmail || !app.env.RESEND_KEY || app.meta("calendar_told")) return;
   app.meta("calendar_told", "1");
-  await app.mail(CONFIG.ownerEmail, "Your booking page can't read your calendar", "Until it can, it may offer times that are taken in your calendar. Connect it again: https://firmkit.ai/account#calendars");
+  await app.mail(CONFIG.ownerEmail, "Your booking page can't read your calendar", "An hour after its last look it offers no times, so nobody can book over your own appointments. See what is wrong, and connect it again if it asks: https://firmkit.ai/account#calendars");
 }
 
 // Do bookings go into the founder's own calendar?
 export const inCalendar = (app) => !!CONFIG.calendar && app.meta("can_book") === "1";
 
-// Confirmed bookings into it, cancelled ones out of it. What fails, the cron
-// tries again. The key makes a second try the same appointment.
-export async function toCalendar(app) {
+// Does the founder's mail need the invite? Not when their calendar is right
+export const needsInvite = (app, b, kind) => !inCalendar(app) || (kind === "cancelled" ? !!b.calendar_id : !b.calendar_id || b.calendar_id === "no");
+
+// A confirmed booking into it, a cancelled one out of it: this one, or (the
+// cron) some that failed before. The key makes a second try the same
+// appointment. What the calendar will never take isn't tried again: 'no'.
+export async function toCalendar(app, id = null) {
   if (!inCalendar(app)) return;
-  const rows = app.sql.exec("SELECT * FROM booking WHERE end_ms > ? AND ((status = 'confirmed' AND calendar_id IS NULL) OR (status = 'cancelled' AND calendar_id IS NOT NULL)) ORDER BY start_ms LIMIT 20", Date.now()).toArray();
+  const rows = app.sql
+    .exec("SELECT * FROM booking WHERE end_ms > ? AND (? IS NULL OR id = ?) AND ((status = 'confirmed' AND calendar_id IS NULL) OR (status = 'cancelled' AND calendar_id IS NOT NULL AND calendar_id != 'no')) ORDER BY random() LIMIT 10", Date.now(), id, id)
+    .toArray();
   for (const b of rows) {
     let at = null;
     try {
@@ -88,7 +102,8 @@ export async function toCalendar(app) {
       }
       app.sql.exec("UPDATE booking SET calendar_id = ? WHERE id = ?", at, b.id);
     } catch (e) {
-      console.error(`booking ${b.id} (${b.status}) not in step with the calendar yet: ${e?.message || e}`);
+      console.error(`booking ${b.id} (${b.status}) not in step with the calendar: ${e?.message || e}`);
+      if (e.reason === "no") app.sql.exec("UPDATE booking SET calendar_id = 'no' WHERE id = ?", b.id);
     }
   }
 }

@@ -139,13 +139,13 @@ export function googleApi(send: Send, zone: string): CalendarApi & { zone(): Pro
         // There already, or it was and is cancelled: then back, as asked now
         const old = await send(`${API}/calendars/${enc(calendar)}/events/${key}`);
         if (!ok(old)) throw refusal("Google", old);
-        if (old.json?.status !== "cancelled") return key;
+        if (old.json?.status !== "cancelled") return { id: key, there: true };
         const back = await send(`${API}/calendars/${enc(calendar)}/events/${key}?sendUpdates=none`, { method: "PATCH", json: { status: "confirmed", ...body(e) } });
         if (!ok(back)) throw refusal("Google", back);
-        return key;
+        return { id: key, there: false };
       }
       if (!ok(r)) throw refusal("Google", r);
-      return key;
+      return { id: key, there: false };
     },
     async change(calendar, id, c) {
       const r = await send(`${API}/calendars/${enc(calendar)}/events/${enc(id)}?sendUpdates=none`, { method: "PATCH", json: body(c) });

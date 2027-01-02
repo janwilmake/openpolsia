@@ -14,7 +14,7 @@ Part of the booking app template (SKILL.md of this skill): apps/book/index.js, c
 // per booking with config.js meet (env.MEET).
 import { DurableObject } from "cloudflare:workers";
 import CONFIG from "./config.js";
-import { busyTimes, hasBusy, inCalendar, notRead, toCalendar } from "./calendar.js";
+import { busyTimes, hasBusy, mayOffer, needsInvite, notRead, toCalendar } from "./calendar.js";
 import { freeSlots, invite, feed, validZone, googleLink, stripeSigned, makeRoom, roomLink } from "./lib.js";
 import { bookingPage, bookingView, message, when } from "./page.js";
 
@@ -111,7 +111,7 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
   async slots() {
     await this.readBusy(false);
     const now = Date.now();
-    const slots = freeSlots(CONFIG, this.taken(now), now).map((ms) => new Date(ms).toISOString());
+    const slots = !mayOffer(this) ? [] : freeSlots(CONFIG, this.taken(now), now).map((ms) => new Date(ms).toISOString());
     return { timeZone: CONFIG.timeZone, slotMinutes: CONFIG.slotMinutes, price: this.paid() ? CONFIG.price : null, slots };
   }
 
@@ -173,7 +173,7 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
     // Checked and saved at once: no other booking can come in between
     const ok = this.ctx.storage.transactionSync(() => {
       const now = Date.now();
-      if (!freeSlots(CONFIG, this.taken(now), now, start, start).includes(start)) return false;
+      if (!mayOffer(this) || !freeSlots(CONFIG, this.taken(now), now, start, start).includes(start)) return false;
       this.sql.exec(
         "INSERT INTO booking (id, token, start_ms, end_ms, name, email, note, tz, status, hold_until, amount, currency, origin, created_ms, updated_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id, token, start, start + CONFIG.slotMinutes * MIN, name, email, note || null, tz,
@@ -188,7 +188,7 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
     if (!paid) {
       console.log(`booked ${id} at ${new Date(start).toISOString()}`);
       await this.room(id);
-      await toCalendar(this);
+      await toCalendar(this, id);
       await this.notify(id, "confirmed");
       return isJson ? json({ status: "confirmed", url: link }) : Response.redirect(link, 303);
     }
@@ -257,7 +257,7 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
       return !clash;
     });
     if (!ok) console.error(`booking ${b.id} was paid after its time was taken: refund it or offer another time`);
-    else await this.room(b.id), await toCalendar(this);
+    else await this.room(b.id), await toCalendar(this, b.id);
     await this.notify(b.id, ok ? "confirmed" : "conflict");
   }
 
@@ -289,7 +289,7 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
         console.log(`cancelled ${id}`);
         // Its room closes: the old invite can't reach the call any more
         if (b.meeting_id && this.env.MEET) await this.env.MEET.updateMeeting(b.meeting_id, { status: "INACTIVE" }).catch((e) => console.error(`room of ${id} stays open: ${e?.message || e}`));
-        await toCalendar(this);
+        await toCalendar(this, id);
         await this.notify(id, "cancelled");
       }
       return Response.redirect(`${base}?t=${b.token}`, 303);
@@ -339,7 +339,7 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
     await this.mail(b.email, subject, lines.filter((l) => l !== null).join("\n"), attach);
     if (CONFIG.ownerEmail && kind !== "reminder") {
       const who = `${b.name} <${b.email}>${b.note ? "\n\n" + b.note : ""}`;
-      await this.mail(CONFIG.ownerEmail, `[${kind}] ${b.name}, ${when(b.start_ms, CONFIG.timeZone)}`, `${who}\n\n${when(b.start_ms, CONFIG.timeZone)}\n${room ? room + "\n" : ""}${link}`, inCalendar(this) ? null : attach, b.email);
+      await this.mail(CONFIG.ownerEmail, `[${kind}] ${b.name}, ${when(b.start_ms, CONFIG.timeZone)}`, `${who}\n\n${when(b.start_ms, CONFIG.timeZone)}\n${room ? room + "\n" : ""}${link}`, needsInvite(this, b, kind) ? attach : null, b.email);
     }
   }
 

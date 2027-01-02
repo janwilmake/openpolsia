@@ -89,6 +89,9 @@ export function microsoftApi(send: Send, zone: string, email: string): CalendarA
   /** The next page is an address of Graph's own, or none */
   const next = (r: any): string => (typeof r["@odata.nextLink"] === "string" && r["@odata.nextLink"].startsWith(`${API}/`) ? r["@odata.nextLink"] : "");
   return {
+    async zone() {
+      return null;
+    },
     async calendars() {
       const out = [];
       for (let url = `${API}/me/calendars?$top=100&$select=id,name,isDefaultCalendar,canEdit,owner`; url && out.length < 500; ) {
@@ -125,7 +128,9 @@ export function microsoftApi(send: Send, zone: string, email: string): CalendarA
     async add(calendar, key, e) {
       const r = await send(`${API}/me/calendars/${enc(calendar)}/events`, { method: "POST", headers: PREFER, json: { ...body(e), transactionId: key } });
       if (!ok(r) || typeof r.json?.id !== "string") throw refusal("Microsoft", r);
-      return r.json.id;
+      // (the same transactionId again answers with the one it made then)
+      const is = appointment(r.json);
+      return { id: r.json.id, there: !!is && (is.start !== e.start || is.end !== e.end) };
     },
     async change(_calendar, id, c) {
       const r = await send(one(id), { method: "PATCH", headers: PREFER, json: body(c) });

@@ -29,7 +29,7 @@ import { call, form, tokensOf } from "../social/social-http";
 import { CALDAV_KNOWN, caldavLabel, caldavServer } from "./caldav";
 import { CalendarError, type OneCalendar } from "./calendar-kinds";
 import { calendarsIn, isLevel, setLevel } from "./calendar-share";
-import { connectAccount, disconnectAccount, openKinds, sender, setCalendar, tryCaldav, type OAuthSecret } from "./calendars";
+import { connectAccount, disconnectAccount, openKinds, sender, setCalendar, setZone, tryCaldav, type OAuthSecret } from "./calendars";
 import { GOOGLE_SCOPES, GOOGLE_TOKEN, googleApi, googleAuthorize, googleKeys } from "./google";
 import { validZone } from "./ical";
 import { MICROSOFT_TOKEN, microsoftApi, microsoftAuthorize, microsoftKeys, microsoftMe } from "./microsoft";
@@ -102,8 +102,7 @@ async function appPassword(request: Request, env: Env, userId: string, kinds: Ki
   const at = caldavServer(server);
   if ("error" in at) return again(at.error);
   try {
-    const tz = zoneHere(request);
-    const { home, calendars } = await tryCaldav(at, name, password, tz);
+    const { home, calendars, tz } = await tryCaldav(at, name, password, zoneHere(request));
     const label = `${caldavLabel(home)} (${name})`;
     return await connected(env, userId, label, await connectAccount(env, userId, { provider: "caldav", account: `${new URL(home).hostname.replace(/^p\d+-/, "")}:${name.toLowerCase()}`, label, home, tz, secret: { user: name, password }, calendars }), calendars);
   } catch (e) {
@@ -161,7 +160,7 @@ async function connected(env: Env, userId: string, label: string, r: Awaited<Ret
   if ("error" in r) return line("Not connected", r.error, 400);
   const partly = (await calendarsIn(env.DB, { userId })).filter((c) => c.level !== "on").map((c) => c.companyName);
   const row = await env.DB.prepare(`SELECT calendars FROM calendar_account WHERE id = ?`).bind(r.id).first<{ calendars: string }>();
-  const on = (row ? (JSON.parse(row.calendars) as OneCalendar[]) : calendars).filter((c) => c.on).map((c) => c.name);
+  const on = (row ? (JSON.parse(row.calendars) as OneCalendar[]) : calendars).filter((c) => c.on && !c.lost).map((c) => c.name);
   return html(calendarConnectedHTML({ label, again: r.again, on, total: calendars.length, partly }), 200, SECRET_PAGE_HEADERS);
 }
 
@@ -169,6 +168,7 @@ async function connected(env: Env, userId: string, label: string, r: Awaited<Ret
 export async function changeAccountCalendars(env: Env, user: { id: string; email: string }, f: URLSearchParams): Promise<Response> {
   const wrong = (text: string, status = 400) => html(secretStateHTML("Not changed", text, CALENDARS_HOME), status, SECRET_PAGE_HEADERS);
   const what = f.get("do");
+  if (what === "zone") return (await setZone(env, user.id, (f.get("zone") ?? "").trim())) ? go(CALENDARS_HOME) : wrong("That isn't a time zone we know: write it like Europe/Amsterdam.");
   if (what === "share") {
     const company = f.get("company");
     const level = f.get("level");

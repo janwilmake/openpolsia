@@ -10,11 +10,13 @@
 import { getDomain } from "tldts";
 import { cappedText } from "../../platform/capped-body";
 import { hostBlockReason } from "../../platform/net-guard";
-import { CalendarError, MOST_CALENDARS, MOST_EVENTS, nameOf, type Appointment, type CalendarApi, type OneCalendar } from "./calendar-kinds";
-import { changeIcs, readIcs, simpleEvent, writeIcs, type IcsEvent } from "./ical";
+import { CalendarError, MOST_EVENTS, nameOf, type Appointment, type CalendarApi, type OneCalendar } from "./calendar-kinds";
+import { changeIcs, readIcs, simpleEvent, writeIcs, zoneIn, type IcsEvent } from "./ical";
 
 const WAIT_MS = 20_000;
-const MOST_BYTES = 8 * 1024 * 1024;
+const MOST_BYTES = 4 * 1024 * 1024;
+/** Elements of one answer */
+const MOST_NODES = 100_000;
 const MOST_HOPS = 5;
 
 /** The ones with a button of their own: where to make the app password */
@@ -45,6 +47,7 @@ function asking(u: URL): string | null {
 }
 
 // ---------- XML: only names (without their prefix), nesting and text ----------
+// (and the attribute "name" of a <comp>, as its text: what a calendar holds)
 
 export interface Node {
   name: string;
@@ -58,31 +61,38 @@ const decode = (s: string) =>
     const n = hex ? parseInt(hex, 16) : Number(dec);
     return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "";
   });
+/** Throws for one that isn't whole: what is missing would read as "free" */
 export function parseXml(xml: string): Node {
+  const cutOff = () => new CalendarError("away", "The calendar server's answer wasn't whole.");
+  let nodes = 0;
   const root: Node = { name: "", text: "", kids: [] };
   const open = [root];
   let at = 0;
   while (at < xml.length) {
     const lt = xml.indexOf("<", at);
     const top = open[open.length - 1];
-    if (lt < 0) break;
+    if (lt < 0) {
+      if (xml.slice(at).trim()) throw cutOff();
+      break;
+    }
     if (lt > at) top.text += decode(xml.slice(at, lt));
     if (xml.startsWith("<![CDATA[", lt)) {
       const end = xml.indexOf("]]>", lt);
-      if (end < 0) break;
+      if (end < 0) throw cutOff();
       top.text += xml.slice(lt + 9, end);
       at = end + 3;
       continue;
     }
     if (xml.startsWith("<!--", lt)) {
       const end = xml.indexOf("-->", lt);
-      if (end < 0) break;
+      if (end < 0) throw cutOff();
       at = end + 3;
       continue;
     }
     // (a ">" can be inside an attribute's quotes)
     let end = lt + 1;
     for (let q = ""; end < xml.length && (q || xml[end] !== ">"); end++) if (q ? xml[end] === q : xml[end] === '"' || xml[end] === "'") q = q ? "" : xml[end];
+    if (end >= xml.length) throw cutOff();
     const tag = xml.slice(lt + 1, end);
     at = end + 1;
     if (tag[0] === "?" || tag[0] === "!") continue;
@@ -90,11 +100,13 @@ export function parseXml(xml: string): Node {
     if (tag[0] === "/") {
       if (open.length > 1) open.pop();
     } else {
-      const node: Node = { name, text: "", kids: [] };
+      const node: Node = { name, text: name === "comp" ? decode(tag.match(/\bname\s*=\s*["']([^"']*)["']/)?.[1] ?? "") : "", kids: [] };
+      if (++nodes > MOST_NODES || open.length > 100) throw new CalendarError("away", "The calendar server's answer is too long: ask for a shorter time.");
       top.kids.push(node);
-      if (!tag.endsWith("/") && open.length < 50) open.push(node);
+      if (!tag.endsWith("/")) open.push(node);
     }
   }
+  if (open.length > 1) throw cutOff();
   return root;
 }
 export function find(n: Node, ...names: string[]): Node | undefined {
@@ -104,7 +116,14 @@ export function find(n: Node, ...names: string[]): Node | undefined {
     if (hit) return hit;
   }
 }
-const all = (n: Node, name: string): Node[] => n.kids.flatMap((k) => (k.name === name ? [k] : all(k, name)));
+/** The responses in a 207 */
+function responses(text: string): Node[] {
+  const list = parseXml(text).kids.find((k) => k.name === "multistatus");
+  if (!list) throw new CalendarError("away", "The calendar server gave an answer we can't read.");
+  return list.kids.filter((k) => k.name === "response");
+}
+/** "HTTP/1.1 507 Insufficient Storage" -> 507; none: 200 */
+const statusOf = (n: Node): number => Number(n.kids.find((k) => k.name === "status")?.text.match(/\s(\d{3})\b/)?.[1] ?? 200);
 
 // ---------- Requests ----------
 
@@ -123,7 +142,7 @@ const basic = (l: Login) => "Basic " + btoa(String.fromCharCode(...new TextEncod
 async function ask(l: Login, site: string, method: string, url: string, body?: string, headers: Record<string, string> = {}): Promise<Got> {
   let at = new URL(url);
   for (let hop = 0; hop <= MOST_HOPS; hop++) {
-    if (asking(at) || (getDomain(at.hostname) ?? at.hostname) !== site) throw new CalendarError("away", "The calendar server sent us on to an address we don't use.");
+    if (asking(at) || siteOf(at) !== site) throw new CalendarError("away", "The calendar server sent us on to an address we don't use.");
     let res: Response;
     try {
       res = await fetch(at.href, { method, body, redirect: "manual", signal: AbortSignal.timeout(WAIT_MS), headers: { Authorization: basic(l), "User-Agent": "Firmkit Calendar", ...(body ? { "Content-Type": "application/xml; charset=utf-8" } : {}), ...headers } });
@@ -148,7 +167,8 @@ function refused(r: Got): CalendarError {
   if (r.status === 404 || r.status === 410) return new CalendarError("gone", "It isn't in the calendar any more.");
   return new CalendarError("away", `The calendar server refused (${r.status}).`);
 }
-const siteOf = (u: URL) => getDomain(u.hostname) ?? u.hostname;
+// (a.synology.me and b.synology.me are two people's servers: private suffixes count)
+const siteOf = (u: URL) => getDomain(u.hostname, { allowPrivateDomains: true }) ?? u.hostname;
 const XML = '<?xml version="1.0" encoding="utf-8"?>';
 const props = (inner: string) => `${XML}<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:s="http://calendarserver.org/ns/"><d:prop>${inner}</d:prop></d:propfind>`;
 const DEPTH = (n: 0 | 1) => ({ Depth: String(n) });
@@ -159,7 +179,10 @@ export async function caldavHome(server: URL, l: Login): Promise<string> {
   const look = async (url: string, what: string) => {
     const r = await ask(l, site, "PROPFIND", url, props(`<${what}/>`), DEPTH(0));
     if (r.status === 401 || r.status === 403) throw refused({ ...r, status: 401 });
-    const href = r.status === 207 ? find(parseXml(r.text), what.slice(2), "href")?.text.trim() : undefined;
+    let href: string | undefined;
+    try {
+      href = r.status === 207 ? find(parseXml(r.text), what.slice(2), "href")?.text.trim() : undefined;
+    } catch {}
     return href && URL.canParse(href, r.url) ? new URL(href, r.url).href : null;
   };
   const wellKnown = new URL("/.well-known/caldav", server).href;
@@ -182,26 +205,30 @@ const utc = (ms: number) => new Date(ms).toISOString().replace(/[-:]|\.\d{3}/g, 
 export function caldavApi(home: string, l: Login, zone: string): CalendarApi {
   const site = siteOf(new URL(home));
   const turn = (e: IcsEvent, id: string): Appointment => ({ id, start: e.start, end: e.end, allDay: e.allDay, title: e.title, location: e.location, notes: e.notes, busy: e.busy, repeats: e.repeats, guests: e.guests, hidden: e.hidden, key: e.uid.endsWith(UID_END) ? e.uid.slice(0, -UID_END.length) : undefined });
+  let tz: string | null = null;
   const file = async (id: string) => {
     const r = await ask(l, site, "GET", id);
     if (r.status !== 200) throw refused(r);
     return r;
   };
   return {
+    async zone() {
+      return tz;
+    },
     async calendars() {
-      const r = await ask(l, site, "PROPFIND", home, props("<d:resourcetype/><d:displayname/><d:current-user-privilege-set/><c:supported-calendar-component-set/><c:schedule-default-calendar-URL/><s:source/>"), DEPTH(1));
+      const r = await ask(l, site, "PROPFIND", home, props("<d:resourcetype/><d:displayname/><d:current-user-privilege-set/><c:supported-calendar-component-set/><c:calendar-timezone/>"), DEPTH(1));
       if (r.status !== 207) throw refused(r);
       const out: OneCalendar[] = [];
-      for (const x of all(parseXml(r.text), "response")) {
+      for (const x of responses(r.text)) {
         const href = x.kids.find((k) => k.name === "href")?.text.trim();
         const type = find(x, "resourcetype");
         const url = href && URL.canParse(href, r.url) ? new URL(href, r.url).href : "";
         // (a subscribed calendar has the type "subscribed", and a source)
         const subscribed = !!type && !!find(type, "subscribed");
         if (!type || (!find(type, "calendar") && !subscribed) || !HREF.test(url)) continue;
-        // (shown by attribute, which we don't read: a set that is there and has no name "comp" takes everything)
-        const comps = r.text.includes("supported-calendar-component-set") ? componentsOf(r.text, href!) : null;
-        if (comps && !comps.includes("VEVENT")) continue;
+        // (no such set: it takes everything)
+        const comps = find(x, "supported-calendar-component-set")?.kids.filter((k) => k.name === "comp");
+        if (comps?.length && !comps.some((k) => k.text.toUpperCase() === "VEVENT")) continue;
         const rights = find(x, "current-user-privilege-set");
         const write = !subscribed && (!rights || ["write", "write-content", "bind", "all"].some((n) => find(rights, n)));
         // Another person's calendar, shared with them
@@ -209,7 +236,7 @@ export function caldavApi(home: string, l: Login, zone: string): CalendarApi {
         const name = nameOf(find(x, "displayname")?.text);
         const own = write && !shared && !/^(birthdays|verjaardagen|geburtstage|anniversaires|cumpleaños)$/i.test(name);
         out.push({ id: url, name, on: own, main: false, own, write });
-        if (out.length >= MOST_CALENDARS) break;
+        tz ??= own ? zoneIn(find(x, "calendar-timezone")?.text) : null;
       }
       // No server says which one is the main one in a way they all share: the first of their own
       const main = out.find((c) => c.own) ?? out.find((c) => c.write);
@@ -221,10 +248,14 @@ export function caldavApi(home: string, l: Login, zone: string): CalendarApi {
       const r = await ask(l, site, "REPORT", calendar, q, DEPTH(1));
       if (r.status !== 207) throw refused(r);
       const out: Appointment[] = [];
-      for (const x of all(parseXml(r.text), "response")) {
+      for (const x of responses(r.text)) {
         const href = x.kids.find((k) => k.name === "href")?.text.trim();
         const data = find(x, "calendar-data")?.text;
-        if (!href || !data || !URL.canParse(href, r.url)) continue;
+        const status = [statusOf(x), ...x.kids.filter((k) => k.name === "propstat").map(statusOf)].find((n) => n >= 300);
+        // (deleted in between)
+        if (!data && status === 404) continue;
+        // Any other part that is missing (507: it cut the list short): not the whole answer
+        if (!href || !data || !URL.canParse(href, r.url)) throw new CalendarError("away", "The calendar server left something out.");
         const id = new URL(href, r.url).href;
         for (const e of readIcs(data, from, until, zone, l.user)) out.push(turn(e, id));
         if (out.length > MOST_EVENTS) throw new CalendarError("away", "There are too many appointments in this time: ask for a shorter one.");
@@ -233,7 +264,7 @@ export function caldavApi(home: string, l: Login, zone: string): CalendarApi {
     },
     async event(_calendar, id) {
       const r = await file(id);
-      const e = readIcs(r.text, -8.64e14, 8.64e14, zone, l.user)[0];
+      const e = readIcs(r.text, -8.64e14, 8.64e14, zone, l.user, true)[0];
       if (!e) throw new CalendarError("gone", "It isn't in the calendar any more.");
       return { ...turn(e, id), repeats: e.repeats || !simpleEvent(r.text, l.user) };
     },
@@ -242,7 +273,7 @@ export function caldavApi(home: string, l: Login, zone: string): CalendarApi {
       const r = await ask(l, site, "PUT", id, writeIcs(key + UID_END, e), { "Content-Type": "text/calendar; charset=utf-8", "If-None-Match": "*" });
       // (412: it is there already)
       if (![200, 201, 204, 412].includes(r.status)) throw refused(r);
-      return id;
+      return { id, there: r.status === 412 };
     },
     async change(_calendar, id, c) {
       const r = await file(id);
@@ -254,14 +285,4 @@ export function caldavApi(home: string, l: Login, zone: string): CalendarApi {
       if (![200, 202, 204, 404, 410].includes(r.status)) throw refused(r);
     }
   };
-}
-
-/** What a calendar holds (VEVENT, VTODO): an attribute, so from the text of its response */
-function componentsOf(xml: string, href: string): string[] | null {
-  const at = xml.indexOf(`>${href}<`);
-  if (at < 0) return null;
-  const end = xml.slice(at).search(/<\/(?:[\w-]+:)?response>/i);
-  const part = xml.slice(at, end < 0 ? undefined : at + end);
-  const set = part.match(/supported-calendar-component-set[^>]*>([\s\S]*?)<\/[^>]*supported-calendar-component-set/i)?.[1];
-  return set ? [...set.matchAll(/\bname\s*=\s*["']([A-Za-z]+)["']/g)].map((m) => m[1].toUpperCase()) : null;
 }

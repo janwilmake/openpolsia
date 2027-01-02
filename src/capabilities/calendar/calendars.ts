@@ -20,7 +20,7 @@ import { call, form, tokensOf } from "../social/social-http";
 import { caldavApi, caldavHome } from "./caldav";
 import { CALENDAR_PROVIDERS, CalendarError, MOST_CALENDARS, type Appointment, type CalendarApi, type CalendarProvider, type OneCalendar } from "./calendar-kinds";
 import { GOOGLE_REVOKE, GOOGLE_TOKEN, googleApi, googleKeys, type Send } from "./google";
-import { fromWall, type NewEvent } from "./ical";
+import { fromWall, validZone, type NewEvent } from "./ical";
 import { MICROSOFT_TOKEN, microsoftApi, microsoftKeys } from "./microsoft";
 
 const DAY = 86_400_000;
@@ -28,12 +28,17 @@ export const MOST_ACCOUNTS = 10;
 /** The longest time one read covers, and one appointment lasts */
 export const MOST_DAYS = 62;
 const MOST_EVENT_DAYS = 14;
-/** A day, per company: reads (each asks every calendar) and changes */
+/** A day, per person (their AIs) and per app and environment: reads (each
+ *  asks every calendar) and changes. Nobody uses up another's. */
 const READS_PER_DAY = 5000;
 const WRITES_PER_DAY = 200;
 /** An account whose sign-in was refused is tried again after this */
 const AGAIN_MS = 3_600_000;
-const AT_ONCE = 6;
+const AT_ONCE = 4;
+/** One at a time per person: the lock, and when a change stops waiting for
+ *  slow calendars (before the lock ends, or two could find one time free) */
+const LOCK_MS = 120_000;
+const LATEST_MS = 75_000;
 
 /** What is sealed: an OAuth sign-in, or a CalDAV name and app password */
 export type OAuthSecret = { access: string; refresh: string; expiresAt: number };
@@ -57,7 +62,9 @@ interface Row {
   listed_at: number;
   updated_at: number;
 }
-export type CalendarAccount = Omit<Row, "calendars"> & { calendars: OneCalendar[] };
+/** calendars: the ones there now; kept: the column as it is, also the lost ones */
+export type CalendarAccount = Omit<Row, "calendars"> & { calendars: OneCalendar[]; kept: string };
+const listOf = (kept: string) => (JSON.parse(kept) as OneCalendar[]).filter((c) => !c.lost);
 /** An appointment with where it is */
 export type Placed = Appointment & { account: string; calendar: string; calendarName: string };
 
@@ -72,7 +79,7 @@ export function openKinds(env: Partial<Env> | undefined, userId: string): Calend
 /** Their accounts, the first connected first. Throws when D1 does. */
 export async function accountsOf(db: D1Database, userId: string): Promise<CalendarAccount[]> {
   const { results } = await db.prepare(`SELECT * FROM calendar_account WHERE user_id = ? ORDER BY connected_at, id`).bind(userId).all<Row>();
-  return (results || []).map((r) => ({ ...r, calendars: JSON.parse(r.calendars) as OneCalendar[] }));
+  return (results || []).map((r) => ({ ...r, calendars: listOf(r.calendars), kept: r.calendars }));
 }
 
 // ---------- One account: its sign-in and its calendars ----------
@@ -151,19 +158,28 @@ async function using<T>(env: Env, row: CalendarAccount, work: (api: CalendarApi)
   }
 }
 
-/** The calendars there now, each with the switch it had */
-const merged = (old: OneCalendar[], now: OneCalendar[]) => now.slice(0, MOST_CALENDARS).map((c) => ({ ...c, on: old.find((o) => o.id === c.id)?.on ?? c.on }));
+/** The calendars there now, each with the switch it had. One that isn't in
+ *  the list: when it is on it stays until reading it says it is gone (one bad
+ *  list would make them free); off, or gone: only its switch is kept. */
+function merged(kept: string | undefined, now: OneCalendar[], gone?: string): OneCalendar[] {
+  const old: OneCalendar[] = kept ? JSON.parse(kept) : [];
+  const first = (c: OneCalendar) => (c.main ? 0 : c.own ? 1 : 2);
+  const there = [...now].sort((a, b) => first(a) - first(b)).slice(0, MOST_CALENDARS).map((c) => ({ ...c, on: old.find((o) => o.id === c.id)?.on ?? c.on }));
+  const missing = old.filter((o) => !there.some((c) => c.id === o.id)).map((o) => (o.on && !o.lost && o.id !== gone ? o : { ...o, lost: true as const }));
+  return [...there, ...missing.filter((o) => !o.lost), ...missing.filter((o) => o.lost).slice(-MOST_CALENDARS)];
+}
 /** Read the list of calendars again. The switches are read and written in
  *  between: once more when one changed meanwhile. */
-async function relist(env: Env, row: CalendarAccount): Promise<void> {
+async function relist(env: Env, row: CalendarAccount, gone?: string): Promise<void> {
   const now = await using(env, row, (api) => api.calendars());
+  if (!now.length) throw new CalendarError("away", "The calendar gave an empty list.");
   for (let i = 0; i < 3; i++) {
     const r = await env.DB.prepare(`SELECT calendars FROM calendar_account WHERE id = ?`).bind(row.id).first<{ calendars: string }>();
     if (!r) return;
-    const next = merged(JSON.parse(r.calendars), now);
-    const done = await env.DB.prepare(`UPDATE calendar_account SET calendars = ?, listed_at = ? WHERE id = ? AND calendars = ?`).bind(JSON.stringify(next), Date.now(), row.id, r.calendars).run();
+    const next = JSON.stringify(merged(r.calendars, now, gone));
+    const done = await env.DB.prepare(`UPDATE calendar_account SET calendars = ?, listed_at = ? WHERE id = ? AND calendars = ?`).bind(next, Date.now(), row.id, r.calendars).run();
     if (!Number(done.meta?.changes)) continue;
-    row.calendars = next;
+    [row.kept, row.calendars] = [next, listOf(next)];
     return;
   }
 }
@@ -176,12 +192,12 @@ export async function connectAccount(env: Env, userId: string, a: { provider: Ca
   const id = old?.id ?? crypto.randomUUID();
   const now = Date.now();
   const enc = await sealed(env, { user_id: userId, id }, a.secret);
-  const list = JSON.stringify(merged(old?.calendars ?? [], a.calendars));
+  const list = JSON.stringify(merged(old?.kept, a.calendars));
   // (the most, in the statement: of two at once, one is too many)
   const r = await env.DB.prepare(
     `INSERT INTO calendar_account (id, user_id, provider, account, label, home, tz, secret_enc, calendars, connected_at, listed_at, updated_at)
      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11 WHERE ?13 = 1 OR (SELECT COUNT(*) FROM calendar_account WHERE user_id = ?2) < ?12
-     ON CONFLICT(user_id, provider, account) DO UPDATE SET label = excluded.label, home = excluded.home, tz = excluded.tz, secret_enc = excluded.secret_enc, calendars = excluded.calendars, last_error = NULL, listed_at = excluded.listed_at, updated_at = excluded.updated_at
+     ON CONFLICT(user_id, provider, account) DO UPDATE SET label = excluded.label, home = excluded.home, secret_enc = excluded.secret_enc, calendars = excluded.calendars, last_error = NULL, listed_at = excluded.listed_at, updated_at = excluded.updated_at
       WHERE calendar_account.id = excluded.id`
   )
     .bind(id, userId, a.provider, a.account, a.label, a.home ?? null, a.tz, enc, list, new Date(now).toISOString(), now, MOST_ACCOUNTS, old ? 1 : 0)
@@ -220,9 +236,11 @@ export async function forgetCalendars(env: Env, userId: string): Promise<void> {
 }
 
 /** CalDAV: is the sign-in right, and which calendars are there */
-export async function tryCaldav(server: URL, user: string, password: string, tz: string): Promise<{ home: string; calendars: OneCalendar[] }> {
+export async function tryCaldav(server: URL, user: string, password: string, tz: string): Promise<{ home: string; calendars: OneCalendar[]; tz: string }> {
   const home = await caldavHome(server, { user, password });
-  return { home, calendars: await caldavApi(home, { user, password }, tz).calendars() };
+  const api = caldavApi(home, { user, password }, tz);
+  const calendars = await api.calendars();
+  return { home, calendars, tz: (await api.zone()) ?? tz };
 }
 
 // ---------- The switches ----------
@@ -234,15 +252,22 @@ export async function setCalendar(env: Env, userId: string, accountId: string, c
     const cal = row?.calendars.find((c) => c.id === calendarId);
     if (!row || !cal) return null;
     if (what === "write" && !cal.write) return { error: `Nothing can be added to "${cal.name}".` };
-    const list = JSON.stringify(row.calendars.map((c) => (c === cal ? { ...c, on: what !== "off" } : c)));
+    const list = JSON.stringify((JSON.parse(row.kept) as OneCalendar[]).map((c) => (c.id === calendarId ? { ...c, on: what !== "off" } : c)));
     const r = await env.DB.prepare(`UPDATE calendar_account SET calendars = ?1, write_to = CASE WHEN ?2 = 'write' THEN ?3 WHEN ?2 = 'off' AND write_to = ?3 THEN NULL ELSE write_to END, updated_at = ?4 WHERE id = ?5 AND calendars = ?6`)
-      .bind(list, what, calendarId, Date.now(), accountId, JSON.stringify(row.calendars))
+      .bind(list, what, calendarId, Date.now(), accountId, row.kept)
       .run();
     if (!Number(r.meta?.changes)) continue;
     if (what === "write") await env.DB.prepare(`UPDATE calendar_account SET write_to = NULL WHERE user_id = ? AND id != ?`).bind(userId, accountId).run();
     return { name: cal.name };
   }
   return { error: "It changed at the same time: try again." };
+}
+
+/** The time zone their times are in, of all their accounts */
+export async function setZone(env: Env, userId: string, tz: string): Promise<boolean> {
+  if (!validZone(tz)) return false;
+  await env.DB.prepare(`UPDATE calendar_account SET tz = ? WHERE user_id = ?`).bind(tz, userId).run();
+  return true;
 }
 
 /** Where a new appointment goes */
@@ -276,9 +301,9 @@ export async function readGroup(env: Env, rows: CalendarAccount[], from: number,
       const got = await using(env, row, (api) => api.events(c.id, from, until));
       for (const a of got) items.push({ ...a, account: row.id, calendar: c.id, calendarName: c.name });
     } catch (e) {
-      // Deleted there: then it isn't in the list any more
+      // Deleted there: then it isn't in the list any more either
       if (e instanceof CalendarError && e.kind === "gone") {
-        await relist(env, row).catch(() => {});
+        await relist(env, row, c.id).catch(() => {});
         if (!row.calendars.some((x) => x.id === c.id)) return;
       }
       miss(row, e);
@@ -338,8 +363,9 @@ const asRefusal = (e: unknown): Refusal => {
   return no("The calendar didn't answer. Look whether it is in there before trying again.", "away");
 };
 
-export const mayRead = (env: Env, companyId: string) => reserveDailyLimit(env.DB, `calendar_reads:${companyId}`, READS_PER_DAY);
-export const mayWrite = (env: Env, companyId: string) => reserveDailyLimit(env.DB, `calendar_writes:${companyId}`, WRITES_PER_DAY);
+/** who: a user's id, or an app's company, name and environment */
+export const mayRead = (env: Env, who: string) => reserveDailyLimit(env.DB, `calendar_reads:${who}`, READS_PER_DAY);
+export const mayWrite = (env: Env, who: string) => reserveDailyLimit(env.DB, `calendar_writes:${who}`, WRITES_PER_DAY);
 
 function eventError(e: { start: number; end: number; title?: string; location?: string; notes?: string }): string | null {
   if (!(e.end > e.start)) return "The end has to be after the start.";
@@ -350,10 +376,14 @@ function eventError(e: { start: number; end: number; title?: string; location?: 
 }
 
 /** One at a time per person: of two for the same time, the second finds it taken */
-async function alone<T>(env: Env, userId: string, work: () => Promise<T>): Promise<T | Refusal> {
+async function alone<T>(env: Env, userId: string, work: (inTime: () => void) => Promise<T>): Promise<T | Refusal> {
   for (let i = 0; i < 8; i++) {
-    const done = await lockFor(env.DB, `calendar:${userId}`, 120_000);
-    if (done) return work().finally(done);
+    const done = await lockFor(env.DB, `calendar:${userId}`, LOCK_MS);
+    const since = Date.now();
+    if (done)
+      return work(() => {
+        if (Date.now() - since > LATEST_MS) throw new CalendarError("away", "The calendars answer too slowly just now. Nothing was changed: try again in a minute.");
+      }).finally(done);
     await new Promise((r) => setTimeout(r, 400 + 300 * i));
   }
   return no("The calendar is busy with another change. Try again in a minute.", "away");
@@ -366,12 +396,15 @@ async function taken(env: Env, rows: CalendarAccount[], start: number, end: numb
   return busyTimes(g.items.filter((x) => !but?.(x)), start, end).length ? no("That time is taken.", "busy") : null;
 }
 
-/** A new appointment. key: the same one again makes no second. overlap: also when the time is taken */
-export async function addAppointment(env: Env, userId: string, e: NewEvent, o: { key: string; overlap?: boolean }): Promise<Booked | Refusal> {
+/** A new appointment. key: the same one again makes no second. overlap: also
+ *  when the time is taken. again: when the first one of this key was moved
+ *  since, it is a new wish; else the answer is that one, at its time now. */
+export async function addAppointment(env: Env, userId: string, e: NewEvent, o: { key: string; overlap?: boolean; again?: boolean }): Promise<Booked | Refusal> {
   const wrong = eventError(e);
   if (wrong) return no(wrong);
-  const key = (await sha256Hex(`calendar:${userId}:${o.key}`)).slice(0, 32);
-  return alone(env, userId, async () => {
+  const keyOf = async (n: number) => (await sha256Hex(`calendar:${userId}:${o.key}${n ? `:${n}` : ""}`)).slice(0, 32);
+  const key = await keyOf(0);
+  return alone(env, userId, async (inTime) => {
     try {
       const rows = await accountsOf(env.DB, userId);
       const to = writeTarget(rows);
@@ -383,8 +416,19 @@ export async function addAppointment(env: Env, userId: string, e: NewEvent, o: {
         if (g.failed.length) return no(failedText(g.failed), g.failed.some((f) => f.again) ? "reconnect" : "away");
         if (busyTimes(g.items, e.start, e.end).length) return no("That time is taken.", "busy");
       }
-      const id = await using(env, to.row, (api) => api.add(to.calendar.id, key, e));
-      return { where: { a: to.row.id, c: to.calendar.id, e: id }, calendarName: to.calendar.name, start: e.start, end: e.end };
+      for (let n = 0; n < 5; n++) {
+        inTime();
+        const k = await keyOf(n);
+        const made = await using(env, to.row, async (api) => {
+          const r = await api.add(to.calendar.id, k, e);
+          return { id: r.id, was: r.there ? await api.event(to.calendar.id, r.id) : null };
+        });
+        const at = { where: { a: to.row.id, c: to.calendar.id, e: made.id }, calendarName: to.calendar.name };
+        if (!made.was) return { ...at, start: e.start, end: e.end };
+        const same = made.was.start === e.start && made.was.end === e.end;
+        if (same || !o.again) return { ...at, start: made.was.start, end: made.was.end, already: true as const };
+      }
+      return no("The same appointment was added and moved a few times already. Give it another title.");
     } catch (err) {
       return asRefusal(err);
     }
@@ -404,7 +448,7 @@ async function ours(env: Env, rows: CalendarAccount[], w: Where): Promise<{ row:
 }
 
 export async function changeAppointment(env: Env, userId: string, w: Where, c: Partial<NewEvent>, o: { overlap?: boolean } = {}): Promise<Booked | Refusal> {
-  return alone(env, userId, async () => {
+  return alone(env, userId, async (inTime) => {
     try {
       const rows = await accountsOf(env.DB, userId);
       const at = await ours(env, rows, w);
@@ -417,6 +461,7 @@ export async function changeAppointment(env: Env, userId: string, w: Where, c: P
       const moved = start !== at.is.start || end !== at.is.end;
       const busy = moved && !o.overlap ? await taken(env, rows, start, end, (x) => x.id === w.e && x.calendar === w.c) : null;
       if (busy) return busy;
+      inTime();
       await using(env, at.row, (api) => api.change(w.c, w.e, moved ? { ...c, start, end } : { title: c.title, location: c.location, notes: c.notes }));
       return { where: w, calendarName: at.name, start, end };
     } catch (e) {

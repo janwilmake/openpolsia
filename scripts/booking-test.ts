@@ -575,11 +575,29 @@ await test("the founder's own calendar: its busy times as they are now, the book
     own.fails = "";
     await cron();
     assert.equal((await t.booking(second)).calendar_id, "bk_" + second);
+    // An hour without an answer: nothing is offered or booked, and it comes back by itself
+    own.fails = "away";
+    clock += 61 * MIN;
+    assert.deepEqual(await t.slots(), []);
+    assert.equal((await t.bookJson("2027-04-01T09:00:00.000Z")).status, 409);
+    own.fails = "";
+    clock += 2 * MIN;
+    assert.ok((await t.slots()).length > 0);
+    // Guests were added to it there: not ours to cancel, and not asked for ever
+    const kept = await book("2027-04-02T08:00:00.000Z");
+    own.fails = "no";
+    await cancel(kept);
+    own.fails = "";
+    const asked = own.asks.length;
+    await cron();
+    assert.equal(own.asks.slice(asked).filter((a) => a.do === "cancel").length, 0);
     // Adding off: only the busy times
     own.canBook = false;
+    clock += 11 * MIN;
     const third = idOf(await book("2027-04-01T08:00:00.000Z"));
     assert.ok(!own.booked.has(third));
   } finally {
+    clock = Date.parse("2027-03-26T08:00:00Z");
     Object.assign(own, { asks: [], busy: [], booked: new Map(), canBook: true, fails: "" });
     t.c.cleanup();
   }
