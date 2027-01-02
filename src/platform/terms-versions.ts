@@ -73,6 +73,8 @@ import terms20270201kHTML from "../../public/terms-2027-02-01-k.html";
 import privacy20270201kHTML from "../../public/privacy-2027-02-01-k.html";
 import terms20270201lHTML from "../../public/terms-2027-02-01-l.html";
 import privacy20270201lHTML from "../../public/privacy-2027-02-01-l.html";
+import terms20270201mHTML from "../../public/terms-2027-02-01-m.html";
+import privacy20270201mHTML from "../../public/privacy-2027-02-01-m.html";
 import { AUTO_CONNECT_TERMS } from "./auto-connect-terms";
 import { ORDER_TERMS } from "./order-terms";
 import { PHONE_AI_TERMS } from "./phone-ai-terms";
@@ -104,6 +106,12 @@ export const OPEN_CALL_TERMS = { id: "2027-02-01-k", effectiveAt: "2026-12-31T12
  *  the release day, in UTC: released later, set it again, also in the two files' "in force
  *  from" line (research/notice-mailer.md). */
 export const SOCIAL_LOOKUP_TERMS = { id: "2027-02-01-l", effectiveAt: "2027-01-01T16:00:00Z" };
+
+/** The version whose privacy page says who reads the messages of a person's
+ *  own social account in a company's inbox (social/inbox-share.ts; Jan, 2 Jan
+ *  2027). In force before PERSONAL_INBOX_COMPANIES opens it. Its date is the
+ *  release day, in UTC, also in the two files' "in force from" line. */
+export const SHARED_INBOX_TERMS = { id: "2027-02-01-m", effectiveAt: "2027-01-02T12:00:00Z" };
 
 /** Versions written before they take effect (research/notice-mailer.md):
  *  readable at /terms/<id> and /privacy/<id> from now on, and served as
@@ -191,7 +199,12 @@ export const SCHEDULED_VERSIONS: readonly { id: string; effectiveAt: string; ter
   // look at public business profiles. Only once the data agreement with
   // ScrapeCreators is signed by both (research/notice-mailer.md).
   { ...SOCIAL_LOOKUP_TERMS, terms: terms20270201lHTML, privacy: privacy20270201lHTML },
-  // 2027-02-01-l and the use of X: paid from the wallet, was free. Worse for
+  // 2027-02-01-l and the messages of a person's own X, Bluesky or Mastodon
+  // account in the inbox of the companies they share it with: who reads them,
+  // when it is on, and when they go (privacy only). No notice: the person
+  // decides per company, and it is closed until this is in force.
+  { ...SHARED_INBOX_TERMS, terms: terms20270201mHTML, privacy: privacy20270201mHTML },
+  // 2027-02-01-m and the use of X: paid from the wallet, was free. Worse for
   // users, so by our rule a notice at least 30 days before; Jan decided on 28
   // Dec 2026 to let it start without an email, because only his own X accounts
   // are connected. Another user connects X before then: look again
