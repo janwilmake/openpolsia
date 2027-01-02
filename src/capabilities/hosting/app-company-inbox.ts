@@ -18,7 +18,7 @@ import type { CompanyApps } from "./apps";
 import type { McpDeps } from "../../mcp/mcp-tools";
 import type { ToolContext } from "../../mcp/tools/context";
 import { MAX_PENDING_CARDS, decideCard, markDecidedBy, pendingCardCount } from "../../platform/cards";
-import { REPLY_MODES, accountsMap, answerRefusal, ensureInboxTable, inboxAccounts, msgById, netLabel, socialReplyCardActions, type ReplyMode, type SocialMessage } from "../social/inbox";
+import { REPLY_MODES, SOCIAL_REPLY_ACTION, accountsMap, answerRefusal, ensureInboxTable, inboxAccounts, msgById, netLabel, ownAnswerRefusal, socialReplyCardActions, type ReplyMode, type SocialMessage } from "../social/inbox";
 import { usableAccounts, type AccountRow } from "../social/social";
 import { xAnswerCostLine } from "../social/x-price";
 import { liveNumbers, phoneAccount, subCreds, type PhoneAccountRow, type PhoneEnv } from "../phone/phone";
@@ -91,7 +91,7 @@ export async function readSocial(ctx: ToolContext, before: PageCursor | null) {
           ? "It came to a colleague's own account: answer through your AI, and they approve it."
           : account.last_error === "reconnect"
             ? "The connection stopped working: connect the account again."
-            : answerRefusal(sql, m, mode)) || true;
+            : ownAnswerRefusal(account, ctx.mcp?.userId) || answerRefusal(sql, m, mode)) || true;
     return {
       id: m.id,
       network: m.network,
@@ -119,13 +119,13 @@ export async function readSocial(ctx: ToolContext, before: PageCursor | null) {
     };
   });
   const last = page[page.length - 1];
-  // Its people's personal ones, by name only: their messages aren't read (personal.ts)
+  // Its people's own: read where they share them (inbox-share.ts), else by name only
   const own = new Set([...accounts.values()].map((a) => `${a.network}:${a.account_id}`));
   const personal = (await usableAccounts(ctx.db, ctx.companyId)).filter((a) => a.owner_kind === "user" && !own.has(`${a.network}:${a.account_id}`));
   const shownAs = (a: AccountRow & { label: string }) => ({ key: a.account_key, network: a.network, label: a.label, name: accountName(a), ...whatsappNumber(a.network, a.account_key, a) });
   return {
     messages,
-    accounts: [...[...accounts.values()].map(shownAs), ...[...accountsMap(personal).values()].map((a) => ({ ...shownAs(a), personal: true }))],
+    accounts: [...[...accounts.values()].map((a) => (a.owner_kind === "user" ? { ...shownAs(a), personal: true, read: true } : shownAs(a))), ...[...accountsMap(personal).values()].map((a) => ({ ...shownAs(a), personal: true, read: false }))],
     cursor: rows.length > page.length && last ? cursorOf({ at: last.received_at, id: last.id }) : null
   };
 }
@@ -141,7 +141,7 @@ const SENDING = "An answer to this message is being sent right now.";
 export async function answerSocial(
   ctx: ToolContext,
   a: { id: unknown; text: unknown; opts: unknown },
-  o: { by: string; app: string; draft: (input: Record<string, unknown>) => Promise<AppCompanyAnswer> }
+  o: { by: string; userId: string; app: string; draft: (input: Record<string, unknown>) => Promise<AppCompanyAnswer> }
 ): Promise<AppCompanyAnswer> {
   const sql = ctx.sql;
   const opts = (a.opts && typeof a.opts === "object" ? a.opts : {}) as { mode?: unknown; repliedAt?: unknown; again?: unknown };
@@ -165,6 +165,8 @@ export async function answerSocial(
     if (pendingCardCount(sql) >= MAX_PENDING_CARDS) return fail(`${MAX_PENDING_CARDS} things already wait for your approval. Approve or reject one first, then send this.`, 409);
     const account = accountsMap(await inboxAccounts(ctx.env, ctx.db, ctx.companyId)).get(m.account_key);
     if (account?.owner_kind === "colleague") return fail("It came to a colleague's own account: answer through your AI, and they approve it.", 403);
+    const theirs = account && ownAnswerRefusal(account, o.userId);
+    if (theirs) return fail(theirs, 403);
     const made = await o.draft({ messageId: m.id, text: a.text, mode });
     if (!("ok" in made)) return made;
     const card = String((made.data as { card?: unknown })?.card ?? "");
@@ -174,7 +176,7 @@ export async function answerSocial(
       return fail("An answer to this message went out meanwhile. Look at it again before you send another.", 409);
     }
     const actions = socialReplyCardActions({ env: ctx.env, sql, companyId: async () => ctx.companyId });
-    const out = await decideCard(sender, card, "approve", undefined, undefined, actions);
+    const out = await decideCard(sender, card, "approve", undefined, undefined, { ...actions, [SOCIAL_REPLY_ACTION]: (p) => actions[SOCIAL_REPLY_ACTION](p, o.userId) });
     markDecidedBy(sql, card, o.by, `app ${o.app}`);
     ctx.onDataChange?.("card");
     if ("error" in out) return fail(out.error, 400);

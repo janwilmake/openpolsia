@@ -56,6 +56,7 @@ import { microsoftOn } from "../platform/types";
 import { grantForAccessToken, isBoundGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { AUTO_ACCOUNT_TOOLS, autoConnectHolds, autoInstructions, autoRefusal, autoRefusesCall, isAutoGrant, ownerHere } from "./auto-connect";
 import { heldLine, heldSocials } from "../capabilities/social/join-share";
+import { nudgeLine, shareNudge } from "../capabilities/social/inbox-share";
 import { autoConnectForUser } from "../platform/claude-org";
 import { bashSummary } from "./tools/bash";
 import { RESEARCH_READS } from "../capabilities/research/catalog";
@@ -1215,6 +1216,14 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         if (held.length && !(await inRun(env.DB, grant.id))) {
           answer = withLine(answer, "yourSocials", heldLine(state.company, held, issuer));
           await recordFunnel(env.DB, grant.user_id, "socials_held", { feature: companyId, companyId });
+        }
+      }
+      // Their own accounts in this company's inbox (social/inbox-share.ts): asked once, where others are in it
+      if (latest && ok && name === "whoami" && companyId && worked && !auto && !run && !fromView) {
+        const ask = await shareNudge(env, grant.user_id, companyId);
+        if (ask.length && !(await inRun(env.DB, grant.id))) {
+          answer = withLine(answer, "shareSocials", nudgeLine(ask));
+          await recordFunnel(env.DB, grant.user_id, "socials_share", { feature: companyId, companyId });
         }
       }
       // The tick for a company that holds customer data ends in days: said

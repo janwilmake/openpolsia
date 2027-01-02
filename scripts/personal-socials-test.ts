@@ -15,7 +15,9 @@
 // - Leaving ends the use at once, also of scheduled posts; disconnecting
 //   and deleting the user end it everywhere; a company deleted or handed
 //   over touches nobody's account.
-// - The posting rule covers them, never TikTok; the inbox doesn't read them.
+// - The posting rule covers them, never TikTok. A company's inbox has their
+//   messages only where their person shares them (inbox-share.ts), read once,
+//   answered on that person's own yes; closed while PERSONAL_INBOX_COMPANIES is unset.
 // - A post on somebody's own TikTok: only they approve it, on every path, and
 //   checked again on the account it goes out on (social.ts tiktokOwnYes).
 import { X_CHARGED } from "../src/capabilities/social/x-price";
@@ -39,7 +41,9 @@ import { disconnectTheirAccounts, forgetPersonalAccounts, forgetSocialAccounts, 
 import { personalPostApproved, personalPosts, whose } from "../src/capabilities/social/personal";
 import { ruleChannels, ruleGap } from "../src/capabilities/social/post-rule";
 import { inboxReads } from "../src/capabilities/social/inbox";
-import { pollSocialInboxes } from "../src/capabilities/social/inbox";
+import { forgetInboxAccount, pollSocialInboxes, socialReplyCardActions, storeInboxMessages, type InboxMessage } from "../src/capabilities/social/inbox";
+import { keepShares, nudgeLine, setShares, shareNudge, sharedLine, sharesOf } from "../src/capabilities/social/inbox-share";
+import { xNames } from "../src/capabilities/social/x-known";
 import { socialRows } from "../src/capabilities/social/social-app";
 import { socialsInChat, startForMember } from "../src/platform/start-flow";
 import { brandOfHost } from "../src/platform/brand";
@@ -148,7 +152,9 @@ const env: any = {
         if (note) notes.push(`${id}: ${note}`);
         return n;
       },
-      socialInboxForget: async () => {}
+      socialInboxForget: async (k: string, network?: string) => forgetInboxAccount(cos[id].sql, k, network),
+      socialInboxIngest: async (m: InboxMessage[]) => storeInboxMessages(cos[id].sql, m),
+      socialXNames: async (ids: string[], bought?: any) => xNames(cos[id].sql, ids, bought)
     })
   }
 };
@@ -410,7 +416,7 @@ await test("the posting rule covers the members' own accounts, in full, and neve
   main.prepare("DELETE FROM social_account WHERE network = 'tiktok'").run();
 });
 
-await test("its comments and DMs aren't read: no DM permission asked at X (which would open its chats with our key), nothing polled, and the inbox says nothing of it", async () => {
+await test("closed (PERSONAL_INBOX_COMPANIES unset): its comments and DMs aren't read: no DM permission asked at X (which would open its chats with our key), nothing polled, and the inbox says nothing of it", async () => {
   const keys = { X_CHAT_KEYS: "A".repeat(86) + "==", X_CHAT_KEY_VERSION: "1", X_CHAT_OWNER_ID: "1", X_CHAT_APP_ID: "2" };
   Object.assign(env, keys);
   const scope = async (answer: "mine" | "company") => new URL((await post((await tool("ann", "acme", "connectSocial", { network: "x" })).json.url, "ann", `whose=${answer}`)).headers.get("location")!).searchParams.get("scope")!;
@@ -423,6 +429,120 @@ await test("its comments and DMs aren't read: no DM permission asked at X (which
   await pollSocialInboxes(env);
   assert.equal(seen.length, before, "nothing asked of any network");
   assert.ok(!(await tool("ann", "acme", "listSocialAccounts")).json.accounts.some((a: any) => a.personal && a.inbox !== undefined));
+  assert.match(String((await tool("ann", "acme", "connectSocial", { network: "x", share: "here" })).text), /isn't open yet/);
+});
+
+// ---------- In a company's inbox, where its person shares it (inbox-share.ts) ----------
+
+const shareState = async (who = "ann") => Object.fromEntries((await sharesOf(env, { userId: who })).filter((s) => s.account.network === "x").map((s) => [s.company, s.on]));
+const inboxOf = (co: Co) => ([...cos[co].sql.exec("SELECT external_id, account_key FROM social_message ORDER BY received_at")] as any[]).map((m) => m.external_id);
+const clearShares = () => {
+  main.exec("DELETE FROM social_inbox; DELETE FROM daily_cap");
+  for (const c of SLUGS) {
+    storeInboxMessages(cos[c].sql, []);
+    cos[c].sql.exec("DELETE FROM social_message");
+  }
+};
+const mentions: any[] = [];
+const mention = (id: string, minutesAgo: number) => mentions.unshift({ id, text: "@ann hello " + id, author_id: "555", conversation_id: id, created_at: new Date(Date.now() - minutesAgo * 60_000).toISOString(), entities: { mentions: [{ username: "ann", id: "1001" }] } });
+
+await test("shared: alone in a company it is by itself, with others not until its person says so; only X, Bluesky and Mastodon", async () => {
+  env.PERSONAL_INBOX_COMPANIES = "all";
+  clearShares();
+  const s = await shareState();
+  assert.equal(s.acme, true);
+  assert.equal(s.beta, true);
+  assert.equal(s.gamma, false, "Bob's company: off");
+  assert.ok((await sharesOf(env, { userId: "ann" })).every((x) => x.account.network === "x"), "LinkedIn can't be read");
+  assert.deepEqual(await shareState("bob"), {}, "nobody else's");
+  env.PERSONAL_INBOX_COMPANIES = "beta";
+  assert.deepEqual(await shareState(), { beta: true }, "only the companies it is open for");
+  env.PERSONAL_INBOX_COMPANIES = "all";
+});
+
+await test("shared: read once for all the companies that have it, never stored where it is off; off again takes what came away there only", async () => {
+  clearShares();
+  const id = String(own("ann").find((r) => r.network === "x")!.account_id);
+  routes[`https://api.x.com/2/users/${id}/mentions`] = () => Response.json({ data: mentions, meta: { result_count: mentions.length, newest_id: mentions[0]?.id } });
+  routes["https://api.x.com/2/users?"] = () => Response.json({ data: [{ id: "555", username: "zed", name: "Zed" }] });
+  mention("70000001", 30);
+  const before = sent(`https://api.x.com/2/users/${id}/mentions`).length;
+  await pollSocialInboxes(env);
+  assert.equal(sent(`https://api.x.com/2/users/${id}/mentions`).length, before + 1, "asked once");
+  assert.deepEqual([inboxOf("acme"), inboxOf("beta"), inboxOf("gamma")], [["70000001"], ["70000001"], []]);
+  const list = (await tool("ann", "acme", "socialInbox")).json;
+  assert.match(list.messages[0].account, /^X \(Ann\)$/);
+  await setShares(env, { id: "ann", email: PEOPLE.ann }, { company: "acme" }, false, "test");
+  assert.deepEqual([inboxOf("acme"), inboxOf("beta")], [[], ["70000001"]]);
+  assert.equal((await shareState()).acme, false, "alone, and still off: their choice");
+  await pollSocialInboxes(env, Date.now() + 3 * 3600_000);
+  assert.deepEqual(inboxOf("acme"), []);
+});
+
+await test("shared over MCP: a member shares their own, here or everywhere, and nobody else's", async () => {
+  clearShares();
+  assert.equal(toolRole("connectSocial", { network: "x", share: "here" }), "member");
+  const here = await tool("ann", "gamma", "connectSocial", { network: "x", share: "here" });
+  assert.deepEqual(here.json.companies, ["Gamma"], here.text);
+  assert.equal((await shareState()).gamma, true);
+  assert.match((await tool("bob", "gamma", "connectSocial", { network: "x", share: "stop" })).text, /No X account/);
+  assert.equal((await shareState()).gamma, true, "Bob, the owner, can't change Ann's");
+  await tool("ann", "gamma", "connectSocial", { network: "x", share: "stopEverywhere" });
+  assert.ok(Object.values(await shareState()).every((on) => !on));
+  await tool("ann", "gamma", "connectSocial", { network: "x", share: "everywhere" });
+  assert.ok(Object.values(await shareState()).every((on) => on));
+  assert.match((await tool("ann", "gamma", "connectSocial", { network: "linkedin", share: "here" })).text, /can't be read here/);
+});
+
+await test("somebody joins a company of one: it stays on, and whoever invites hears it before; the one who joins is asked once about theirs", async () => {
+  clearShares();
+  const line = await sharedLine(env, "beta", "ann", ORIGIN);
+  assert.match(line.sharedAccounts, /whoever joins can read .*their own X .*share "stop"/);
+  await keepShares(env, "beta");
+  join_("beta", "bob");
+  assert.equal((await shareState()).beta, true);
+  await keepShares(env, "gamma");
+  assert.equal((await shareState()).gamma, false, "a company with others: nothing is turned on");
+  const ask = await shareNudge(env, "ann", "gamma");
+  assert.equal(ask.length, 1);
+  assert.match(nudgeLine(ask), /"Gamma"/);
+  await setShares(env, { id: "ann" }, { company: "gamma" }, false, "test");
+  assert.equal((await shareNudge(env, "ann", "gamma")).length, 0, "said no: not asked again");
+  leave("beta", "bob");
+});
+
+await test("an answer from a shared account goes out only on its person's own yes", async () => {
+  clearShares();
+  await setShares(env, { id: "ann" }, { company: "gamma" }, true, "test");
+  mention("70000002", 5);
+  await pollSocialInboxes(env);
+  const m = (await tool("bob", "gamma", "socialInbox")).json.messages[0];
+  const made = (await tool("bob", "gamma", "replySocial", { messageId: m.id, text: "Hi Zed" })).json;
+  assert.match(made.note, /waits for Ann/);
+  const decide = (who: string) =>
+    founderCard({ sender: { sql: cos.gamma.sql, resendApiKey: "", companySlug: "gamma", companyName: "gamma", mailDryRun: true, db: DB, companyId: "gamma" }, site: async () => site("gamma"), actions: () => socialReplyCardActions({ env, sql: cos.gamma.sql, companyId: async () => "gamma" }), publisher: publisher("gamma"), approver: who } as unknown as FounderCardDeps, made.card, "decide", { action: "approve" });
+  const before = tweets.length;
+  assert.match(JSON.stringify((await decide("bob")).body), /only Ann approves/);
+  assert.equal(tweets.length, before);
+  assert.equal(card("gamma", made.card).status, "pending");
+  assert.equal((await decide("ann")).status, 200);
+  assert.equal(tweets.length, before + 1);
+});
+
+await test("/account: a button per company, and one for all; leaving a company ends it there", async () => {
+  clearShares();
+  const k = key("ann", "x");
+  assert.match(await (await get("/account", "ann")).text(), /Share with all my companies/);
+  assert.equal((await post("/api/account/socials", "ann", `key=${k}&company=all&share=on`)).status, 303);
+  assert.ok(Object.values(await shareState()).every((on) => on));
+  await post("/api/account/socials", "bob", `key=${k}&company=gamma&share=off`);
+  assert.equal((await shareState()).gamma, true, "not Bob's to change");
+  leave("gamma", "ann");
+  await disconnectTheirAccounts(env, "gamma", "ann");
+  join_("gamma", "ann");
+  assert.equal((await shareState()).gamma, false, "back: off until they say so again");
+  clearShares();
+  delete env.PERSONAL_INBOX_COMPANIES;
 });
 
 // ---------- Leaving, disconnecting, deleting ----------

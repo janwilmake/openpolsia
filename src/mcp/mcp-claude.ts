@@ -48,7 +48,7 @@ export const networksFor = <T extends string>(c: { chatgpt?: boolean; claude?: b
 
 /** connectSocial's link for such a network; inbox alone asks for no password */
 export const claudeHides = (tool: string, args: Record<string, unknown> = {}): boolean =>
-  tool === "connectSocial" && typeof args.network === "string" && APP_PASSWORD_NETWORKS.includes(args.network.trim()) && (args.inbox === undefined || args.inbox === null);
+  tool === "connectSocial" && typeof args.network === "string" && APP_PASSWORD_NETWORKS.includes(args.network.trim()) && (args.inbox === undefined || args.inbox === null) && (args.share === undefined || args.share === null);
 
 export const claudeRefusal = (origin: string): string =>
   `Bluesky can't be connected, or connected again, from Claude for now: it takes an app password. Never ask for one in this chat. A connection that works keeps working. The founder can connect it with another AI app connected to their account (not ChatGPT): ${origin}/agents.`;

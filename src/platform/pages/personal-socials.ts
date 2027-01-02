@@ -34,6 +34,16 @@ const mark = (d: string) => `<span class="mk"><svg viewBox="0 0 12 12" fill="non
 const PLUS = mark("M6 2.5v7M2.5 6h7");
 const TICK = mark("M2.5 6.5 5 9l4.5-5.5");
 
+/** In which companies' inboxes its comments and messages are: a button each */
+function shares(a: PersonalAccount): string {
+  if (!a.shares.length) return "";
+  const to = (company: string, on: boolean, text: string, name: string) =>
+    `${POST}><input type="hidden" name="key" value="${escapeHtml(a.key)}"><input type="hidden" name="company" value="${escapeHtml(company)}"><button name="share" value="${on ? "on" : "off"}" aria-label="${escapeHtml(name)}">${text}</button></form>`;
+  return `<p class="hint">Its comments and messages in the inbox of these companies. Everyone in a company, and their AIs, can read what you share. You approve each answer yourself.</p><ul class="sh">${a.shares
+    .map((s) => `<li><span>${escapeHtml(s.company)}</span><small>${s.on ? "Shared" : "Not shared"}</small>${s.on ? to(s.id, false, "Stop", `Stop sharing with ${s.company}`) : to(s.id, true, "Share", `Share with ${s.company}`)}</li>`)
+    .join("")}</ul>${a.shares.length > 1 && a.shares.some((s) => !s.on) ? to("all", true, "Share with all my companies", "Share with all my companies") : ""}`;
+}
+
 /** One account behind its icon: who, what was posted from it, the way out */
 function account({ network, label, connectable, soon }: PersonalSocials[number], a: PersonalAccount): string {
   const who = escapeHtml(a.who || label);
@@ -51,7 +61,7 @@ function account({ network, label, connectable, soon }: PersonalSocials[number],
     .join("");
   const again = a.again && connectable ? `${POST}><button class="cta" name="network" value="${escapeHtml(network)}">Reconnect</button></form>` : "";
   return `<div class="pa"><strong>${https(a.url) ? `<a href="${escapeHtml(a.url)}" target="_blank" rel="noopener">${who}</a>` : who}</strong>
-${a.again && !connectable ? `<p class="hint">${soon ? `It can't be connected again until ${escapeHtml(label)} approves our app.` : "It can't be connected again through Claude for now. Another AI app can (not ChatGPT)."}</p>` : ""}${posted ? `<ul>${posted}</ul>` : `<p class="hint">No posts yet.</p>`}
+${a.again && !connectable ? `<p class="hint">${soon ? `It can't be connected again until ${escapeHtml(label)} approves our app.` : "It can't be connected again through Claude for now. Another AI app can (not ChatGPT)."}</p>` : ""}${posted ? `<ul>${posted}</ul>` : `<p class="hint">No posts yet.</p>`}${shares(a)}
 <div class="btns">${again}${POST} onsubmit="return confirm('Disconnect it everywhere? Posts scheduled from it are cancelled.')"><button name="key" value="${escapeHtml(a.key)}">Disconnect</button></form></div></div>`;
 }
 
@@ -122,6 +132,8 @@ export const PERSONAL_SOCIALS_CSS = `${SOCIAL_ICONS_CSS}${POPUP_CSS}
 .pa .po{display:block;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pa small{display:block;font-size:12px;color:var(--muted)}
 .pa .hint{margin:4px 0 12px}
+.pa .sh li{display:flex;align-items:center;gap:8px;margin-top:6px}
+.pa .sh li span{flex:1;min-width:0}
 .pa .cta{padding:5px 14px;font-size:13px;border-color:var(--ink)}
 .sop .add{padding-top:12px;border-top:1px solid var(--rule)}
 `;

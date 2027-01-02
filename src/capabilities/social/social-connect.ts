@@ -127,6 +127,7 @@ import { siteBrandOf } from "../../platform/brand";
 import { b64url, sha256, timingSafeEqual } from "../../platform/encode";
 import { NETWORK_FORM_HEADERS, SECRET_PAGE_HEADERS, secretStateHTML } from "../../mcp/pages/mcp-secret";
 import { connectFormHTML, connectSignInHTML, connectedHTML, mastodonFormHTML, pagePickerHTML, whoseHTML } from "./pages/social-connect";
+import { sharesOf } from "./inbox-share";
 import { SHARED_ENDS, companiesOf, personalScope, userOfScope, whose } from "./personal";
 import { xPriceLine } from "./x-price";
 import { moreFormHTML } from "./pages/social-more-connect";
@@ -694,7 +695,9 @@ async function store(
     if (link.back === "start") ctx.waitUntil(recordFunnel(env.DB, owner.ownerId, "start_socials", { feature: "connected" }));
     return redirect(home, 303);
   }
-  return html(connectedHTML({ label: NETWORK_LABEL[network], companyName: r.companyName, who: r.who, again: r.again, rest: network === "x" && !link.invite_id && !link.social_link_id ? `${r.rest} ${xPriceLine()}.` : r.rest }));
+  // Their own, and not in every company's inbox yet (inbox-share.ts): one button for all
+  const share = r.companyName === null && owner.ownerId && (await sharesOf(env, { userId: owner.ownerId }, r.key)).some((s) => !s.on) ? r.key : undefined;
+  return html(connectedHTML({ share, label: NETWORK_LABEL[network], companyName: r.companyName, who: r.who, again: r.again, rest: network === "x" && !link.invite_id && !link.social_link_id ? `${r.rest} ${xPriceLine()}.` : r.rest }));
 }
 
 type Stored = { companyName: string | null; who: string; again: boolean; rest: string; key: string } | { error: string; status: number };

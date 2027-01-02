@@ -486,7 +486,7 @@ export async function runAppCompany(
       break;
     }
     case "answerSocial":
-      out = await answerSocial(ctx, { id: args[0], text: args[1], opts: args[2] }, { by: who.email, app, draft: (input) => runTool(ctx, "replySocial", input) });
+      out = await answerSocial(ctx, { id: args[0], text: args[1], opts: args[2] }, { by: who.email, userId: person.userId, app, draft: (input) => runTool(ctx, "replySocial", input) });
       break;
     case "deletePhone":
       out = await deletePhone(deps, args[0]);

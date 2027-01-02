@@ -139,6 +139,7 @@ import {
   type MoreNetwork
 } from "./social-more";
 import { telegramDropWebhook } from "./social-telegram";
+import { shareAct, sharesOf, sharingOpen } from "./inbox-share";
 import { forgetSocialAccountData, queueSocialForget, queueSocialForgets } from "./social-retention";
 import type { AccountsGone } from "./account-cards";
 import { forgetPostRule } from "./post-rule";
@@ -715,7 +716,11 @@ export async function saveAccount(
     if (isMetaNetwork(network)) await forgetMetaInbox(env.DB, { companyId, network, accountId: old.account_id });
     await env.DB.prepare(`UPDATE social_inbox SET cursor = NULL, polled_at = NULL, note = NULL WHERE company_id = ? AND account_key = ?`).bind(companyId, key).run().catch(() => {});
     await env.DB.prepare(`DELETE FROM social_x_chat WHERE company_id = ? AND account_key = ?`).bind(companyId, key).run().catch(() => {});
-    for (const id of await companiesUsing(env.DB, companyId)) await forgetSocialAccountData(env, id, { accountKey: key, network });
+    for (const id of await companiesUsing(env.DB, companyId)) {
+      // (a person's own: the other account was shared, not this one: inbox-share.ts)
+      if (userOfScope(companyId)) await env.DB.prepare(`DELETE FROM social_inbox WHERE company_id = ? AND account_key = ?`).bind(id, key).run().catch(() => {});
+      await forgetSocialAccountData(env, id, { accountKey: key, network });
+    }
   }
   // again: this account was connected to the company already (its sign-in renewed)
   return { key, replaced: !!old && old.account_id !== a.profile.id, again: !!same };
@@ -1699,9 +1704,15 @@ export function socialTools(ctx: ToolContext) {
         inbox: z
           .boolean()
           .optional()
-          .describe("No link: read the founder's connected account's comments and DMs (socialInbox) or stop. Telegram only once on (the bot's messages then come to us)")
+          .describe("No link: read the founder's connected account's comments and DMs (socialInbox) or stop. Telegram only once on (the bot's messages then come to us)"),
+        share: z
+          .enum(["here", "everywhere", "stop", "stopEverywhere"])
+          .optional()
+          .describe("No link: the person's own (personal) connected account's comments and messages in this company's inbox, or in every company they are in; or not any more. Only for the person you work for"),
+        account: z.string().optional().describe("e.g. linkedin:3fa9c2d1e0 (socialMedia accounts)")
       }),
-      execute: async ({ network, personal, add, inbox }) => {
+      execute: async ({ network, personal, add, inbox, share, account }) => {
+        if (share !== undefined) return shareAct(ctx.env, { userId: ctx.mcp?.userId, email: await emailOf(ctx.db, ctx.mcp?.userId), companyId: ctx.companyId, network, account, share });
         if (inbox !== undefined) return inboxSwitch(ctx, network, inbox);
         if (!ctx.mcp) return { error: "Connect links are for connected agents (MCP) only." };
         if (!connectOpen(ctx.env, network, ctx.companyId)) {
@@ -1728,7 +1739,7 @@ export function socialTools(ctx: ToolContext) {
           ...(add && existing ? { adds: true } : {}),
           note:
             `Give the founder this link: they open it in a browser, signed in to OpenPolsia${mine === undefined ? ", say there whether it is their own account or the company's," : ""} and ${CONNECT_HOW[network] || (isMetaNetwork(network) ? META_CONNECT_HOW[network] : isMoreNetwork(network) ? MORE_CONNECT_HOW[network] : `sign in at ${NETWORK_LABEL[network]} and allow posting`)}. ` +
-            `One use, within ${MINUTES} minutes. socialMedia accounts shows the account once it is connected.${mine ? ` It stays theirs: connected once, every company they are in can use it, now or later, also the other people there (the page says so first).` : ""}${network === "x" ? ` Tell them first: ${xPriceLine()}.` : ""}${elsewhere}`
+            `One use, within ${MINUTES} minutes. socialMedia accounts shows the account once it is connected.${mine ? ` It stays theirs: connected once, every company they are in can use it, now or later, also the other people there (the page says so first).` : ""}${mine && ctx.mcp.userId && sharingOpen(ctx.env, network) ? ` Once it is connected, offer in one sentence to have its comments and messages in the inbox of all their companies (connectSocial with share "everywhere"): where they are alone that is on already.` : ""}${network === "x" ? ` Tell them first: ${xPriceLine()}.` : ""}${elsewhere}`
         };
       }
     }),
@@ -1742,6 +1753,7 @@ export function socialTools(ctx: ToolContext) {
         const used = async (key: string) =>
           Number((await ctx.db.prepare(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`).bind(day, key).first<{ n: number }>().catch(() => null))?.n) || 0;
         const rows = await usableAccounts(ctx.db, ctx.companyId);
+        const shares = new Map((await sharesOf(ctx.env, { companyId: ctx.companyId })).map((s) => [s.account.account_key, s.on]));
         const accounts = [];
         for (const network of SOCIAL_NETWORKS) {
           const label = NETWORK_LABEL[network];
@@ -1784,6 +1796,7 @@ export function socialTools(ctx: ToolContext) {
                   : "the founder",
               ...(network === "tiktok" && status === "connected" && ctx.env ? { postOptions: await tiktokOptions(ctx.env, row).catch(() => ({ cantPostNow: "TikTok didn't answer." })) } : {}),
               ...(isMoreNetwork(network) && MORE_ASK[network] ? { ask: MORE_ASK[network] } : {}),
+              ...(shares.has(row.account_key) ? { inbox: shares.get(row.account_key) ? "its comments and messages are in this company's inbox" : "not in this company's inbox: its own person shares it (connectSocial share)" } : {}),
               ...(status === "connected" && !person && metaInboxHint(ctx.env, row) ? { inbox: metaInboxHint(ctx.env, row) } : {}),
               postsToday: await used(accountPostsKey(row.company_id, row)),
               postsPerDay: POSTS_PER_DAY[network]
@@ -1904,6 +1917,8 @@ const cardsStub = (env: Env, companyId: string) => companyDo(env, companyId) as 
  *  that one, or on the bare network, stays. How many. */
 async function stopPersonalIn(env: Env, companyId: string, rows: Pick<AccountRow, "company_id" | "network" | "account_key" | "account_id">[], why: AccountsGone): Promise<number> {
   if (!rows.length) return 0;
+  // Shared with its inbox (inbox-share.ts): not any more, also when they come back
+  await env.DB.batch(rows.map((r) => env.DB.prepare(`DELETE FROM social_inbox WHERE company_id = ? AND account_key = ?`).bind(companyId, r.account_key))).catch(() => {});
   // (not the person's own row: connected again while this still runs, it doesn't keep what the disconnect cancels)
   const still = new Set((await everyAccount(env.DB, companyId)).filter((r) => r.company_id !== rows[0].company_id).map((r) => `${r.network}:${r.account_id}`));
   const user = await env.DB.prepare(`SELECT name, email FROM "user" WHERE id = ?`).bind(userOfScope(rows[0].company_id) ?? "").first<{ name: string | null; email: string }>().catch(() => null);
@@ -1926,6 +1941,8 @@ const GONE_AT_ONCE = 6;
  *  is waited for, the round past the companies goes on after it. */
 export async function personalAccountGone(env: Env, userId: string, row: Pick<AccountRow, "company_id" | "network" | "account_key" | "account_id">, waitUntil?: (p: Promise<unknown>) => void): Promise<void> {
   await env.DB.prepare(`DELETE FROM social_personal_post WHERE user_id = ? AND account_key = ?`).bind(userId, row.account_key).run().catch(() => {});
+  // How far it was read, and where it was shared (inbox-share.ts)
+  await env.DB.prepare(`DELETE FROM social_inbox WHERE account_key = ? AND company_id = ?`).bind(row.account_key, personalScope(userId)).run().catch(() => {});
   const ids = await companiesOf(env.DB, userId);
   await queueSocialForgets(env.DB, ids, { accountKey: row.account_key, network: row.network });
   const round = async () => {
@@ -1984,7 +2001,7 @@ export async function disconnectAccount(env: Env | undefined, db: D1Database, co
 async function inboxSwitch(ctx: ToolContext, network: SocialNetwork, on: boolean): Promise<Record<string, unknown>> {
   if (ctx.mcp?.role === "member") return { error: "Only the owner or an admin turns reading an account on or off." };
   const row = await founderAccount(ctx.db, ctx.companyId, network).catch(() => null);
-  if (!row) return { error: `The company has no ${NETWORK_LABEL[network]} account of its own (connectSocial first). A colleague's or member's own account isn't read.` };
+  if (!row) return { error: `The company has no ${NETWORK_LABEL[network]} account of its own (connectSocial first). A colleague's own account isn't read; a member shares their own (connectSocial share, or their account page).` };
   try {
     const was = await ctx.db.prepare(`SELECT hook_id FROM social_inbox WHERE company_id = ? AND account_key = ?`).bind(ctx.companyId, row.account_key).first<{ hook_id: string | null }>();
     if (!on && network === "telegram" && ctx.env) await telegramDropWebhook(ctx.env, row, was?.hook_id).catch(() => {});

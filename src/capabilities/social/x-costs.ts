@@ -32,6 +32,7 @@
 //   Premium (a long text or a video), and deleting.
 import { capDay, freeKey, releaseDailyAmount, reserveDailyAmount, reserveDailyLimit } from "../../platform/caps";
 import type { Env } from "../../platform/types";
+import { userOfScope } from "./personal";
 import { chargeWallet, money, walletNumbers } from "../payments/wallet";
 import { rechargeNow } from "../payments/wallet-stripe";
 import { pausedRefusal } from "../payments/billing-state";
@@ -45,8 +46,9 @@ export const X_FREE_LINK_POSTS_PLATFORM = 200;
  *  545 mentions, or 270 DMs; 181 mentions by as many new people, with their names) */
 export const X_INBOX_MONTH_MICROS = 3_000_000;
 
+/** Who pays: the company's owner; for a person's own account (its scope) that person */
 const ownerOf = async (db: D1Database, companyId: string): Promise<string | null> =>
-  (await db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ user_id: string }>())?.user_id ?? null;
+  userOfScope(companyId) ?? (await db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ user_id: string }>())?.user_id ?? null;
 
 /** The owner's credit pays `micros` as it is now (all a read may use) */
 export const hasCredit = async (db: D1Database, ownerId: string, micros: number): Promise<boolean> => micros <= 0 || (await walletNumbers(db, ownerId)).available >= micros;

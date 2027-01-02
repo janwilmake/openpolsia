@@ -98,6 +98,8 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   // A link for someone without an account to set a new secret, and its
   // cancelling (mcp-secret.ts "OPEN link")
   uploadSecretLink: { properties: ["open", "hours"] },
+  // A person's own account in their companies' inboxes (social/inbox-share.ts)
+  connectSocial: { properties: ["share"] },
   // A phone number's name (phone/phone-name.ts)
   setupPhone: { tool: "phoneNumber", properties: ["numberName"], values: { action: ["name"] } },
   // (phoneNumber itself: setupPhone's line above)

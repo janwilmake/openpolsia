@@ -19,7 +19,8 @@
 //   row in hand, says which company uses it now: its files, its log.
 // - The same account also connected as a company's own: that company uses its
 //   own connection while it works and lists it once (onePerAccount).
-// - Its comments and DMs aren't read (inbox.ts reads companies' own rows).
+// - Its comments and messages come into a company's inbox only where its
+//   person shares them, per account and company (inbox-share.ts).
 // - A person who leaves: their scheduled posts there are cancelled
 //   (personalLeft); the account stays theirs. Disconnected, or their account
 //   deleted: gone everywhere, its tokens revoked (social.ts).

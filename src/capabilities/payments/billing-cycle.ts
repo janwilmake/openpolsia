@@ -267,7 +267,7 @@ export async function statementOf(db: D1Database, userId: string, month: string)
     (
       await db
         .prepare(
-          `SELECT COALESCE(c.name, l.company_id, 'Purchases') || CASE WHEN l.kind = 'ads_balance' THEN ', ads (less what came back)' ELSE '' END AS name, l.kind = 'ads_balance' AS ads, -SUM(l.amount_micros) AS micros FROM wallet_ledger l LEFT JOIN "company" c ON c.id = l.company_id
+          `SELECT COALESCE(c.name, CASE WHEN l.company_id LIKE 'user:%' THEN 'Your own social accounts' ELSE l.company_id END, 'Purchases') || CASE WHEN l.kind = 'ads_balance' THEN ', ads (less what came back)' ELSE '' END AS name, l.kind = 'ads_balance' AS ads, -SUM(l.amount_micros) AS micros FROM wallet_ledger l LEFT JOIN "company" c ON c.id = l.company_id
             WHERE l.user_id = ? AND l.kind IN ${SHOWN_USE_SQL} AND l.created_at >= ? AND l.created_at < ? GROUP BY l.company_id, ads ORDER BY micros DESC`
         )
         .bind(userId, from, to)
