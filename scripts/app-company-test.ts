@@ -36,7 +36,7 @@ import { toolRole } from "../src/platform/tool-roles";
 import { forgetSwitch } from "../src/platform/subprocessors";
 import RECIPE from "../skills/start-my-business/customer-login.md";
 import { setPaid } from "./paid-fixture";
-import { CODE_SHOWN_MS, INBOX_PAGE, callItem, looksLikeCode, pageCursor, textItem } from "../src/capabilities/hosting/app-company-inbox";
+import { CODE_SHOWN_MS, INBOX_PAGE, accountName, callItem, looksLikeCode, pageCursor, textItem } from "../src/capabilities/hosting/app-company-inbox";
 import { storeInboxMessages, type InboxMessage } from "../src/capabilities/social/inbox";
 import { registerInboxProvider, InboxError } from "../src/capabilities/social/inbox-providers";
 import { CARD_TABLE_SQL } from "../src/platform/cards";
@@ -822,7 +822,9 @@ await test("social: the inbox as it is kept, page by page, with what was answere
   assert.match(one.messages[1].can.reply, /isn't connected any more/);
   assert.equal(one.messages[2].can.reply, true);
   assert.match(one.messages[2].can.dm, /aren't available here/);
-  assert.deepEqual(one.accounts.map((a: any) => a.key), ["tk"]);
+  assert.deepEqual(one.accounts, [{ key: "tk", network: "testnet", label: "Testnet", name: "@acme" }]);
+  const named = (network: string, handle: string | null, name: string | null) => accountName({ network, handle, name } as any);
+  assert.deepEqual([named("x", "@acme", "Acme"), named("facebook", null, "Acme Page"), named("whatsapp", "+14155550100", "Acme Shop"), named("unipile_whatsapp", "+14155550100", null), named("linkedin", null, null)], ["@acme", "Acme Page", "Acme Shop", null, null]);
   const two = (await press("social", [one.cursor], { method: "GET" })).data;
   const ids = [...one.messages, ...two.messages].map((m: any) => m.id);
   assert.deepEqual([ids.length, new Set(ids).size, two.cursor], [INBOX_PAGE + 7, INBOX_PAGE + 7, null]);
@@ -918,9 +920,9 @@ await test("texts and calls as Twilio has them: who, which number, missed or ans
 
 await test("phone and deletePhone: both regions in one list, page by page; a delete goes to the phone app, the recordings, the legs and the record; Twilio down is said, never an empty list", async () => {
   resetAppCompanyBurst();
-  for (const m of ["0080_phone", "0219_phone_ireland"]) main.exec(readFileSync(`migrations/${m}.sql`, "utf8"));
+  for (const m of ["0080_phone", "0219_phone_ireland", "0226_phone_number_name"]) main.exec(readFileSync(`migrations/${m}.sql`, "utf8"));
   const AC = "AC" + "a".repeat(32);
-  assert.deepEqual((await press("phone", [], { method: "GET" })).data, { items: [], numbers: [], cursor: null }, "no phone");
+  assert.deepEqual((await press("phone", [], { method: "GET" })).data, { items: [], numbers: [], names: {}, cursor: null }, "no phone");
   main.prepare("INSERT INTO phone_account (company_id, user_id, status, account_sid, auth_token_sealed, created_at, updated_at) VALUES ('c1', 'u1', 'active', ?, ?, 'x', 'x')").run(AC, await seal(SECRET, "c1", PHONE_AUTH_NAME, "us-token"));
   main.prepare("INSERT INTO phone_region (account_sid, auth_token_sealed, created_at) VALUES (?, ?, 'x')").run(AC, await seal(SECRET, AC, "phone:ie1-auth", "ie-token"));
   main.prepare("INSERT INTO phone_number (sid, company_id, number, country, type, app, monthly_micros, paid_until, created_at, updated_at) VALUES ('PN1', 'c1', ?, 'US', 'local', 'line', 1, 'x', 'x', 'x')").run(US);
@@ -968,6 +970,9 @@ await test("phone and deletePhone: both regions in one list, page by page; a del
     const one = (await press("phone", [], { method: "GET" })).data;
     assert.equal(one.items.length, INBOX_PAGE);
     assert.deepEqual([one.items[0].id, one.items[0].status, one.items[0].with, one.numbers], [sid("CA", 1), "answered", THEM, [US]]);
+    assert.deepEqual(one.names, {}, "no name yet");
+    main.prepare("UPDATE phone_number SET name = 'Support line' WHERE sid = 'PN1'").run();
+    assert.deepEqual((await press("phone", [], { method: "GET" })).data.names, { [US]: "Support line" });
     const two = (await press("phone", [one.cursor], { method: "GET" })).data;
     const ids = [...one.items, ...two.items].map((x: any) => x.id);
     assert.deepEqual([ids.length, new Set(ids).size, two.cursor], [INBOX_PAGE + 11, INBOX_PAGE + 11, null]);

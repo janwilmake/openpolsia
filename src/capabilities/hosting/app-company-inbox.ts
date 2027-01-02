@@ -19,6 +19,7 @@ import type { McpDeps } from "../../mcp/mcp-tools";
 import type { ToolContext } from "../../mcp/tools/context";
 import { MAX_PENDING_CARDS, decideCard, markDecidedBy, pendingCardCount } from "../../platform/cards";
 import { REPLY_MODES, accountsMap, answerRefusal, ensureInboxTable, inboxAccounts, msgById, netLabel, socialReplyCardActions, type ReplyMode, type SocialMessage } from "../social/inbox";
+import type { AccountRow } from "../social/social";
 import { xAnswerCostLine } from "../social/x-price";
 import { liveNumbers, phoneAccount, subCreds, type PhoneAccountRow, type PhoneEnv } from "../phone/phone";
 import { accountPlaces } from "../phone/phone-region";
@@ -50,6 +51,15 @@ const payloadOf = (row: { payload: string }): Record<string, unknown> => {
     return {};
   }
 };
+
+/** WhatsApp, ours or through Unipile: its handle is its number */
+const onWhatsApp = (a: Pick<AccountRow, "network">) => /^(unipile_)?whatsapp$/.test(a.network);
+/** What the account is called there: its username, else its page's or
+ *  channel's name; on WhatsApp its own name. */
+export function accountName(a: Pick<AccountRow, "network" | "handle" | "name">): string | null {
+  const handle = onWhatsApp(a) ? null : a.handle?.trim();
+  return handle ? (handle.startsWith("@") ? handle : "@" + handle) : a.name?.trim() || null;
+}
 
 /** A page of the social inbox with what was answered and whether each can be. */
 export async function readSocial(ctx: ToolContext, before: PageCursor | null) {
@@ -106,7 +116,7 @@ export async function readSocial(ctx: ToolContext, before: PageCursor | null) {
   const last = page[page.length - 1];
   return {
     messages,
-    accounts: [...accounts.values()].map((a) => ({ key: a.account_key, network: a.network, label: a.label })),
+    accounts: [...accounts.values()].map((a) => ({ key: a.account_key, network: a.network, label: a.label, name: accountName(a), ...(onWhatsApp(a) ? { number: a.handle } : {}) })),
     cursor: rows.length > page.length && last ? cursorOf({ at: last.received_at, id: last.id }) : null
   };
 }
@@ -299,7 +309,7 @@ export async function readPhone(d: PhoneDeps, before: PageCursor | null, ai = fa
   let at: Awaited<ReturnType<typeof placesOf>>;
   try {
     at = await placesOf(d);
-    if (!at) return { ok: true, data: { items: [], numbers: [], cursor: null } };
+    if (!at) return { ok: true, data: { items: [], numbers: [], names: {}, cursor: null } };
     const { row, places } = at;
     const max = before ? OLDER : FIRST;
     // Twilio filters by day: up to two days after, so a call's legs past midnight are there too, whether or not it counts that day itself
@@ -335,8 +345,9 @@ export async function readPhone(d: PhoneDeps, before: PageCursor | null, ai = fa
   const sorted = [...items.values()].sort((a, b) => (after(a, b) ? 1 : -1)).filter((x) => x.at > horizon && (!before || after(x, before)));
   const page = sorted.slice(0, INBOX_PAGE);
   const last = page[page.length - 1];
-  const numbers = (await liveNumbers(d.db, d.companyId)).map((n) => n.number);
-  return { ok: true, data: { items: page, numbers, cursor: last && sorted.length > page.length ? cursorOf(last) : horizon ? cursorOf({ at: horizon, id: FROM_HERE }) : null } };
+  const lines = await liveNumbers(d.db, d.companyId);
+  const names = Object.fromEntries(lines.filter((n) => n.name).map((n) => [n.number, n.name]));
+  return { ok: true, data: { items: page, numbers: lines.map((n) => n.number), names, cursor: last && sorted.length > page.length ? cursorOf(last) : horizon ? cursorOf({ at: horizon, id: FROM_HERE }) : null } };
 }
 
 /** Delete one text or call for good: the phone app's line first, Twilio's

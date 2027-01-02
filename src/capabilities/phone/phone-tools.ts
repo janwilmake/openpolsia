@@ -4,6 +4,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import type { ToolContext } from "../../mcp/tools/context";
 import { MICROS, money } from "../payments/wallet";
+import { NAME_RULE, cleanNumberName, nameNumber } from "./phone-name";
 import { assignNumber, buyNumber, closePhone, enablePhone, phoneAccount, phoneView, rotateAppKey, searchNumbers, liveNumbers, setDailyCap, PHONE, PHONE_MARKUP_BPS, type PhoneEnv } from "./phone";
 import type { Env } from "../../platform/types";
 import { phoneAiLine } from "./phone-ai-optin";
@@ -22,6 +23,8 @@ export function phoneTools(ctx: ToolContext) {
     ctx.mcp?.userId && ctx.mcp.grantId
       ? waitForAct(db, { userId: ctx.mcp.userId, grantId: ctx.mcp.grantId, origin: ctx.mcp.origin, companyId: ctx.companyId, title, does })
       : Promise.resolve({ error: "Only the founder's own AI can ask for this." });
+  const digits = (v: unknown) => String(v ?? "").replace(/[^\d]/g, "");
+  const ownNumber = async (db: D1Database, number: unknown) => (await liveNumbers(db, ctx.companyId)).find((x) => digits(x.number) === digits(number));
   const routesOf = (app: string | undefined | null) => (app ? ctx.apps?.phoneRoutes(app, "production") ?? null : null);
   return {
     phone: tool({
@@ -109,14 +112,16 @@ export function phoneTools(ctx: ToolContext) {
         `[search] Numbers for sale with the monthly price (Twilio's + ${PHONE_MARKUP_BPS / 100}%).\n` +
         `[buy] A number phoneStatus search found; the first month comes from the wallet. Outside US local numbers, paperwork may come first (phoneStatus requirements).\n` +
         `[assign] Points a number at an app (after the app's phone paths change too).\n` +
+        `[name] Names one of the company's numbers, so everyone knows which line it is (phoneStatus and the inbox app show it; callers don't). Also to change a name.\n` +
         `[release] Gives a number back for good (no refund). Only on the founder's yes: it gives a confirm link, and only the founder confirms it, with their passkey.`,
       inputSchema: z.object({
-        action: z.enum(["search", "buy", "assign", "release"]),
+        action: z.enum(["search", "buy", "assign", "name", "release"]),
         country: z.string().optional().describe("Two letters, default US"),
         type: z.enum(["local", "mobile", "tollfree"]).optional().describe("Default local"),
         areaCode: z.string().optional().describe("search: US or Canadian area code"),
         contains: z.string().optional().describe("search: digits the number contains"),
         number: z.string().optional().describe("buy, assign, release: the number, like +14155550123"),
+        numberName: z.string().optional().describe('A short name for the number, like "Support line": ask the founder what it is for'),
         app: z.string().optional().describe("buy, assign: the app taking its calls (\"phone\" in its openpolsia.json)"),
         addressSid: z.string().optional().describe("buy: an address (setupPhone address), when the number needs one"),
         bundleSid: z.string().optional().describe("buy: an approved regulatory bundle, when the country needs one")
@@ -126,21 +131,31 @@ export function phoneTools(ctx: ToolContext) {
         if (!e?.DB) return noEnv;
         if (a.action === "search") return searchNumbers(e, ctx.companyId, a);
         if (a.action === "release") {
-          const digits = (v: unknown) => String(v ?? "").replace(/[^\d]/g, "");
-          const n = (await liveNumbers(e.DB, ctx.companyId)).find((x) => digits(x.number) === digits(a.number));
+          const n = await ownNumber(e.DB, a.number);
           if (!n) return { error: "Not one of the company's numbers (phoneStatus lists them)." };
           return ask(e.DB, `Release ${formatPhone(n.number, n.country)} of ${ctx.companyName || ctx.companySlug} for good`, { act: "phone_release", number: n.number });
+        }
+        const name = cleanNumberName(a.numberName);
+        if (a.action === "name") {
+          if (!name) return { error: NAME_RULE };
+          const n = await ownNumber(e.DB, a.number);
+          if (!n) return { error: "Not one of the company's numbers (phoneStatus lists them)." };
+          return (await nameNumber(e.DB, n, name)) ? { number: n.number, name } : { error: "The name wasn't saved. Try again in a minute." };
         }
         const app = a.app ? String(a.app).trim() : null;
         if (a.action === "assign") {
           const r = await assignNumber(e, ctx.companyId, { number: a.number, app, routes: routesOf(app) });
           return r.ok ? { number: r.number, app: r.app } : { error: r.error };
         }
+        // Before anything is paid
+        if (a.numberName && !name) return { error: `${NAME_RULE} Nothing was bought.` };
         const r = await buyNumber(e, ctx.companyId, { number: a.number, type: a.type, app, routes: routesOf(app), addressSid: a.addressSid, bundleSid: a.bundleSid, yes: ctx.mcp?.yes });
         if (!r.ok) return { error: r.error };
+        const named = !!name && (await nameNumber(e.DB, r.number, name));
         ctx.onDataChange?.("phone");
         return {
           bought: r.number.number,
+          ...(named ? { name } : name ? { nameNote: "The name wasn't saved: give it again with setupPhone name." } : {}),
           app: r.number.app,
           charged: money(r.number.monthly_micros / MICROS),
           paidUntil: r.number.paid_until.slice(0, 10),

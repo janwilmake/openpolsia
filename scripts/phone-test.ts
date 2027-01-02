@@ -43,6 +43,7 @@ import {
 } from "../src/capabilities/phone/phone";
 import { loadPhoneKey, phoneAppEnv } from "../src/capabilities/phone/phone-keys";
 import { handlePhoneHook } from "../src/capabilities/phone/phone-hook";
+import { phoneTools } from "../src/capabilities/phone/phone-tools";
 import { planPhoneMove } from "../src/capabilities/phone/phone-move";
 import { resetCompanyRegions } from "../src/platform/company-region";
 import { forgetOutsideEu, outsideEuState } from "../src/platform/outside-eu";
@@ -767,6 +768,7 @@ await test("the tools' roles: looking is for members, everything that buys, turn
   assert.equal(toolRole("phone", { action: "cap" }), "owner");
   assert.equal(toolRole("phoneNumber", { action: "search" }), "member");
   assert.equal(toolRole("phoneNumber", { action: "buy" }), "owner");
+  assert.equal(toolRole("phoneNumber", { action: "name" }), "owner");
   assert.equal(toolRole("phoneCompliance", { action: "requirements" }), "member");
   assert.equal(toolRole("phoneCompliance", { action: "status" }), "owner", "Twilio's answers may hold the representative's details");
   assert.equal(toolRole("phoneCompliance", { action: "profile" }), "owner");
@@ -1114,6 +1116,35 @@ await test("a number above the limit for one purchase: refused for the AI, bough
   const r = await buy(127);
   assert.ok(r.ok, JSON.stringify(r));
   assert.equal(bought(), 1);
+});
+
+await test("a number's name (phone-name.ts): given when it is bought or later, shown in the status; a bad name buys nothing, another company's number isn't named, and a name that isn't saved doesn't undo the purchase", async () => {
+  resetTwilio();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  assert.ok((await enablePhone(env, "c1")).ok);
+  const tool = (companyId: string) => (phoneTools({ env, companyId, companySlug: "acme", companyName: "Acme" } as any) as any).phoneNumber;
+  const nameOf = () => q(db, `SELECT name FROM phone_number`)[0]?.name;
+  const number = "+14155550100";
+  for (const numberName of [" \n ", "x".repeat(41)]) assert.match((await tool("c1").execute({ action: "buy", number, numberName })).error, /at most 40 characters.*Nothing was bought/);
+  assert.equal(callsTo(/IncomingPhoneNumbers\.json/, "POST").length, 0);
+  const r = await tool("c1").execute({ action: "buy", number, numberName: " Support\n line\u202e " });
+  assert.deepEqual([r.bought, r.name, nameOf()], [number, "Support line", "Support line"], JSON.stringify(r));
+  assert.equal(((await phoneView(env, "c1")) as any).numbers[0].name, "Support line");
+  assert.match((await tool("c2").execute({ action: "name", number, numberName: "Mine" })).error, /Not one of the company's/);
+  assert.match((await tool("c1").execute({ action: "name", number })).error, /short name/);
+  assert.equal(nameOf(), "Support line");
+  assert.deepEqual(await tool("c1").execute({ action: "name", number: "+1 415 555 0100", numberName: "Orders" }), { number, name: "Orders" });
+  assert.equal(nameOf(), "Orders");
+  // The release's migration not there yet
+  resetTwilio();
+  const old = freshDb();
+  old.db.exec("ALTER TABLE phone_number DROP COLUMN name");
+  const oldEnv = envOf(old.d1);
+  assert.ok((await enablePhone(oldEnv, "c1")).ok);
+  const o = await (phoneTools({ env: oldEnv, companyId: "c1" } as any) as any).phoneNumber.execute({ action: "buy", number, numberName: "Support line" });
+  assert.deepEqual([o.bought, o.name], [number, undefined]);
+  assert.match(o.nameNote, /wasn't saved/);
 });
 
 await test("an EU company (outside-eu.ts): its phone runs; blocked by its owner, its live number refuses calls and texts, the check suspends it (numbers kept), lifting the block resumes it, and no phone moves in", async () => {
