@@ -584,6 +584,7 @@ await test("/account: a button per company, and one for all; leaving a company e
   await disconnectTheirAccounts(env, "gamma", "ann");
   join_("gamma", "ann");
   assert.equal((await shareState()).gamma, false, "back: off until they say so again");
+  left.splice(0);
   clearShares();
   delete env.PERSONAL_INBOX_COMPANIES;
 });

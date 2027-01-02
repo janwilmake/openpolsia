@@ -1709,10 +1709,10 @@ export function socialTools(ctx: ToolContext) {
           .enum(["here", "everywhere", "stop", "stopEverywhere"])
           .optional()
           .describe("No link: the person's own (personal) connected account's comments and messages in this company's inbox, or in every company they are in; or not any more. Only for the person you work for"),
-        account: z.string().optional().describe("e.g. linkedin:3fa9c2d1e0 (socialMedia accounts)")
+        shareAccount: z.string().optional().describe("share: only this one of theirs, e.g. x:3fa9c2d1e0 (socialMedia accounts)")
       }),
-      execute: async ({ network, personal, add, inbox, share, account }) => {
-        if (share !== undefined) return shareAct(ctx.env, { userId: ctx.mcp?.userId, email: await emailOf(ctx.db, ctx.mcp?.userId), grantId: ctx.mcp?.grantId, companyId: ctx.companyId, network, account, share });
+      execute: async ({ network, personal, add, inbox, share, shareAccount }) => {
+        if (share !== undefined) return shareAct(ctx.env, { userId: ctx.mcp?.userId, email: await emailOf(ctx.db, ctx.mcp?.userId), grantId: ctx.mcp?.grantId, companyId: ctx.companyId, network, account: shareAccount, share });
         if (inbox !== undefined) return inboxSwitch(ctx, network, inbox);
         if (!ctx.mcp) return { error: "Connect links are for connected agents (MCP) only." };
         if (!connectOpen(ctx.env, network, ctx.companyId)) {
