@@ -99,7 +99,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { open, seal } from "../../platform/secrets";
 import { capDay, releaseDailyAmount, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
-import { TIKTOK_PRIVACY_LABEL, channelNetwork, isAccountChannel, postNetworksOf, postPaths, threadOf, wrapUntrusted, type PostPublisher, type ReplyMode } from "../../platform/cards";
+import { TIKTOK_PRIVACY_LABEL, channelNetwork, isAccountChannel, mayBeOut, postNetworksOf, postPaths, threadOf, wrapUntrusted, type PostPublisher, type ReplyMode } from "../../platform/cards";
 import { FilesError, ScopedFiles, parseFilesTarget } from "../files/files";
 import { companyTier } from "../../platform/plan";
 import { siteBrandOf } from "../../platform/brand";
@@ -1196,8 +1196,9 @@ export function postTooLong(network: SocialNetwork, text: string, xMax?: number)
   return own ? own(text, xMax) : tooLongLine(NETWORK_LABEL[network], text.length, 3000, "characters");
 }
 
-/** linked: X only, whether X made a link of something in the text (left out: not known) */
-export type Posted = { url: string; id?: string; ref?: string; note?: string; linked?: boolean } | { error: string };
+/** unsent: an earlier try is still unsure and nothing was sent now (x-landed.ts).
+ *  linked: X only, whether X made a link of something in the text (left out: not known) */
+export type Posted = { url: string; id?: string; ref?: string; note?: string; linked?: boolean } | { error: string; unsent?: true };
 /** Why a post failed, in our own words (never the network's text). */
 export function refused(network: SocialNetwork, status: number): string {
   const n = NETWORK_LABEL[network];
@@ -1355,6 +1356,8 @@ async function publishTo(env: Env, companyId: string, channel: string, text: str
   if (net.dailyCap && !(await reserveDailyCap(env.DB, net.dailyCap))) return { error: paused(network) };
   const send = () => net.publish(env, row, text, payload, docs);
   const out = await (network === "x" ? xPaid(env, companyId, { key: postKey(companyId, card?.id ?? crypto.randomUUID(), channel, 0), ...xPartCost(text, payload), what: "a post" }, send) : send());
+  // Only looked up, nothing sent: today's places back
+  if ("unsent" in out) await releasePost(env, companyId, row);
   // A person's own account: its owner sees it on their /account (personal.ts)
   if ("url" in out) await recordPersonalPost(env.DB, { scope: row.company_id, network, accountKey: row.account_key, companyId, cardId: card?.id, url: out.url, text, askedBy: card?.proposed_by, approvedBy: card?.decided_by });
   return out;
@@ -1389,6 +1392,10 @@ async function reservePost(env: Env, companyId: string, row: AccountRow): Promis
     return `${per * COMPANY_POSTS_FACTOR} posts on ${NETWORK_LABEL[n]} today for the company (all its accounts), the most a day (UTC). Approve again tomorrow.`;
   }
   return null;
+}
+
+async function releasePost(env: Env, companyId: string, row: AccountRow): Promise<void> {
+  for (const key of [accountPostsKey(row.company_id, row), companyPostsKey(companyId, row.network)]) await releaseDailyAmount(env.DB, key, 1, capDay());
 }
 
 // ---------- Replies: a post's thread and its first comment ----------
@@ -1495,7 +1502,7 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
     if ("error" in m) return m;
     try {
       const out = await send(m.env, { ...payloadFor(postAdapter(network) ?? { network }, payload), ...(video ? { _video: video } : {}) }, m.docs);
-      return "error" in out && (await m.changed()) ? { error: mediaChanged(paths) } : out;
+      return "error" in out && !mayBeOut(out.error) && (await m.changed()) ? { error: mediaChanged(paths) } : out;
     } catch (e) {
       if (await m.changed()) return { error: mediaChanged(paths) };
       throw e;

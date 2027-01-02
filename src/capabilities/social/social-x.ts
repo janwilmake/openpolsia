@@ -11,6 +11,8 @@ import { H264, MOV, MP4, WEBM, part, passing, withToken, type SendContext, type 
 import { X_MEDIA, X_MEDIA_RECONNECT, postImagesOf, readImages, uploadXImage, type PostImages } from "./social-images";
 import { NETWORK_LABEL, X_API, X_HANDLE, accessToken, call, hasScope, markReconnect, reconnectLine, refused, type AccountRow, type Posted } from "./social";
 import { parentsOf, xPostUrl } from "./post-parent";
+import { SETTLE_MS, landedIn, sinceTry, xLandedDeps } from "./x-landed";
+import type { PostLook, PostTry } from "../../platform/cards";
 import { replyRef, textAndImages, tooLongLine, type PostAdapter, type PostCheck } from "./post-adapters";
 
 /** X's length: links count 23, most scripts 1 per character, the rest 2. */
@@ -132,7 +134,41 @@ function replyRefused(json: any): string | null {
   return null;
 }
 
-async function postX(env: Env, row: AccountRow, text: string, retried = false, replyTo?: string, media?: PostImages, video?: string): Promise<Posted> {
+/** A post on X as our answer. linked: its text has a link (its images or
+ *  video may be one of them: then not known) */
+function outOnX(row: AccountRow, id: string, said: unknown, media: boolean): Posted {
+  const links = typeof said === "string" ? said.split("https://t.co/").length - 1 : null;
+  const linked = links === null || (links === 1 && media) ? undefined : links > 0;
+  return { url: row.handle && X_HANDLE.test(row.handle) ? `https://x.com/${row.handle}/status/${id}` : `https://x.com/i/status/${id}`, ref: id, ...(linked === undefined ? {} : { linked }) };
+}
+
+/** Is a post of an earlier try up (x-landed.ts)? null: no; "unknown": X doesn't say, or one may be it */
+async function landedOnX(env: Env, row: AccountRow, t: PostTry, taken: PostLook["taken"] | undefined, replyTo: string | undefined, media: boolean, renewed = false): Promise<Posted | null | "unknown"> {
+  const token = await accessToken(env, row, renewed);
+  if (typeof token !== "string") return token;
+  const r = await call(`${X_API.tweets.replace(/\/tweets$/, "")}/users/${encodeURIComponent(row.account_id)}/tweets?${sinceTry(t)}`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
+  if (r.status === 401 && !renewed) return landedOnX(env, row, t, taken, replyTo, media, true);
+  if (r.status === 401) {
+    await markReconnect(env.DB, row);
+    return { error: reconnectLine("x") };
+  }
+  // (an empty list has no data, but its meta says 0)
+  if (r.status !== 200 || (!Array.isArray(r.json?.data) && r.json?.meta?.result_count !== 0)) return "unknown";
+  const it = landedIn(r.json.data ?? [], t, taken?.() ?? [], replyTo);
+  return it === "unknown" ? it : it ? outOnX(row, it.id, it.text, media) : r.json.meta?.next_token ? "unknown" : null;
+}
+const X_UNSURE = "X didn't answer: it may have posted anyway. We don't see it on the account yet. Approve again in a minute: we look there first and post it only if it isn't up.";
+const X_NO_WORD = "We can't tell whether this post is up on X: an earlier try got no answer, so it may have posted anyway. Nothing was sent now. Look at the account, or approve again in a few minutes.";
+
+async function postX(env: Env, row: AccountRow, text: string, retried = false, replyTo?: string, media?: PostImages, video?: string, look?: PostLook): Promise<Posted> {
+  const tried = retried ? undefined : look?.tried;
+  if (tried) {
+    const up = await landedOnX(env, row, tried, look?.taken, replyTo, !!(media?.paths.length || video));
+    if (up === "unknown") return { error: X_NO_WORD, unsent: true };
+    if (up) return "error" in up ? { ...up, unsent: true } : up;
+    if (Date.now() - Date.parse(tried.last) < SETTLE_MS) return { error: X_UNSURE, unsent: true };
+  }
+  const since = new Date().toISOString();
   if (media?.paths.length && !xMediaAllowed(row)) return { error: X_MEDIA_RECONNECT };
   const imgs = media?.paths.length && !video ? await readImages(env, usedIn(row), "x", media.paths, media.alt, media.docs) : [];
   if ("error" in imgs) return imgs;
@@ -142,7 +178,7 @@ async function postX(env: Env, row: AccountRow, text: string, retried = false, r
   for (const img of imgs) {
     const u = await uploadXImage(token, img);
     if ("status" in u) {
-      if (u.status === 401 && !retried) return postX(env, row, text, true, replyTo, media, video);
+      if (u.status === 401 && !retried) return postX(env, row, text, true, replyTo, media, video, look);
       if (u.status === 401) {
         await markReconnect(env.DB, row);
         return { error: reconnectLine("x") };
@@ -159,7 +195,7 @@ async function postX(env: Env, row: AccountRow, text: string, retried = false, r
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ text, ...(ids.length ? { media: { media_ids: ids } } : {}), ...(replyTo ? { reply: { in_reply_to_tweet_id: replyTo } } : {}) })
   });
-  if (r.status === 401 && !retried) return postX(env, row, text, true, replyTo, media, video);
+  if (r.status === 401 && !retried) return postX(env, row, text, true, replyTo, media, video, look);
   if (r.status === 401) {
     await markReconnect(env.DB, row);
     return { error: reconnectLine("x") };
@@ -167,21 +203,30 @@ async function postX(env: Env, row: AccountRow, text: string, retried = false, r
   const id = r.json?.data?.id;
   if (r.status !== 201 || typeof id !== "string" || !/^\d{1,25}$/.test(id)) {
     console.log("x post failed", r.status);
+    // No answer, or one that doesn't say it was refused: it may be up. Looked at twice, a moment later
+    if ([0, 201, 408].includes(r.status) || r.status >= 500) {
+      for (const ms of [2000, 5000]) {
+        await xLandedDeps.sleep(ms);
+        const up = await landedOnX(env, row, { at: since, last: since, texts: [text] }, look?.taken, replyTo, ids.length > 0);
+        if (up && up !== "unknown" && !("error" in up)) return up;
+      }
+      return { error: X_UNSURE };
+    }
     const why = replyTo && [400, 403, 404].includes(r.status) ? replyRefused(r.json) : null;
     if (why) return { error: why };
     if (video && r.status === 403) return { error: "X refused the post with this video (403): the account may not post a video this long. Use a shorter video, or X Premium, then approve again." };
-    return { error: refused("x", r.status === 201 ? 0 : r.status) };
+    return { error: refused("x", r.status) };
   }
-  const said = r.json.data.text;
-  const links = typeof said === "string" ? said.split("https://t.co/").length - 1 : null;
-  // (its images or video may be one of them)
-  const linked = links === null || (links === 1 && ids.length) ? undefined : links > 0;
-  return { url: row.handle && X_HANDLE.test(row.handle) ? `https://x.com/${row.handle}/status/${id}` : `https://x.com/i/status/${id}`, ref: id, ...(linked === undefined ? {} : { linked }) };
+  return outOnX(row, id, r.json.data.text, ids.length > 0);
 }
 
 /** A reply on X from the account (the social inbox: inbox-x.ts). The
  *  caller took the x_post cap's place. */
-export const xReplyPost = (env: Env, row: AccountRow, text: string, replyTo: string) => postX(env, row, text, false, replyTo);
+export const xReplyPost = async (env: Env, row: AccountRow, text: string, replyTo: string): Promise<Posted> => {
+  const out = await postX(env, row, text, false, replyTo);
+  // (no try is kept of an answer, so the next yes doesn't look first: a person does)
+  return "error" in out && out.error === X_UNSURE ? { error: refused("x", 0) } : out;
+};
 
 const xTooLong = (text: string, max = X_MAX) => tooLongLine(NETWORK_LABEL.x, xLength(text), max, "characters (a link counts 23)");
 /** The text, with the account's own limit when it is over 280 */
@@ -211,7 +256,7 @@ async function xProblem(card: PostCheck): Promise<string | null> {
 /** One post on X with its own images or video: a card's, one of its thread's,
  *  or an answer to an earlier post (replyTo: the post right before it) */
 const sendPost = (env: Env, row: AccountRow, text: string, payload: Record<string, unknown>, docs?: PostImages["docs"], replyTo?: string) =>
-  postX(env, row, text + quoteLine(payload), false, replyTo, postImagesOf(payload, docs), sentVideo(payload)?.id);
+  postX(env, row, text + quoteLine(payload), false, replyTo, postImagesOf(payload, docs), sentVideo(payload)?.id, payload._look as PostLook | undefined);
 
 export const xPost: PostAdapter = {
   network: "x",

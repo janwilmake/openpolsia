@@ -28,7 +28,7 @@ import {
   trafficDays,
   trafficKeptFrom
 } from "../capabilities/analytics/analytics";
-import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, tellOutreachCards, cardActionOf, POST_UPLOAD_SQL, nextMailAt, nextScheduledPostAt, nextUploadAt, postDueScheduled, stepUploads, type SiteRef } from "./cards";
+import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, tellOutreachCards, cardActionOf, POST_UPLOAD_SQL, mayBeOut, nextMailAt, nextScheduledPostAt, nextUploadAt, postDueScheduled, stepUploads, type SiteRef } from "./cards";
 import { MAIL_RECORD_SQL, addReplyCounts, clearMailRecord, copyMailRecord, mailCopyAt, mailRecordOf, recordEvent, recordReplied, recordUnsubscribed } from "../capabilities/email/mail-record";
 import { MAILBOX_COMPANY, sendPlatformEmail, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
@@ -2132,7 +2132,7 @@ export class CompanyDO extends DurableObject<Env> {
   private async tellScheduledFailed(failures: { id: string; title: string; error: string }[]): Promise<void> {
     if (!failures.length) return;
     const sql = this.ctx.storage.sql;
-    mcpNote({ sql, onDataChange: (type) => this.onTaskData(type) }, `couldn't post ${failures.length === 1 ? "a scheduled post" : `${failures.length} scheduled posts`}: ${failures.map((f) => `\`${f.title.slice(0, 60)}\``).join(", ")} (back in your approvals)`.slice(0, 300));
+    mcpNote({ sql, onDataChange: (type) => this.onTaskData(type) }, `${failures.every((f) => mayBeOut(f.error)) ? "isn't sure it posted" : "couldn't post"} ${failures.length === 1 ? "a scheduled post" : `${failures.length} scheduled posts`}: ${failures.map((f) => `\`${f.title.slice(0, 60)}\``).join(", ")} (back in your approvals)`.slice(0, 300));
     const to = (await this.ctx.storage.get("userEmail")) as string;
     const id = ((await this.ctx.storage.get("companyId")) as string) || "";
     if (!to || !id || !this.env.RESEND_API_KEY || (await this.isEvalCompany().catch(() => false))) return;
@@ -2140,11 +2140,12 @@ export class CompanyDO extends DurableObject<Env> {
     if (!(await reserveDailyCap(this.env.DB, "social_email"))) return;
     const one = failures.length === 1;
     const shown = failures.slice(0, 10);
-    const subject = (one ? `Your scheduled post didn't go out: ${failures[0].title}` : `${failures.length} scheduled posts didn't go out`).slice(0, 150);
+    const unsure = one && mayBeOut(failures[0].error) && !/^Not posted:/m.test(failures[0].error);
+    const subject = (unsure ? `Did your scheduled post go out? ${failures[0].title}` : one ? `Your scheduled post didn't go out: ${failures[0].title}` : `${failures.length} scheduled posts didn't go out`).slice(0, 150);
     const text = [
       "Hi,",
       "",
-      one ? `Your scheduled post "${failures[0].title}" didn't go out (or not everywhere):` : `${failures.length} of your scheduled posts didn't go out (or not everywhere):`,
+      unsure ? `We're not sure your scheduled post "${failures[0].title}" went out everywhere:` : one ? `Your scheduled post "${failures[0].title}" didn't go out (or not everywhere):` : `${failures.length} of your scheduled posts didn't go out (or not everywhere):`,
       "",
       ...shown.flatMap((f) => [...(one ? [] : [`- ${f.title}`]), f.error, ""]),
       ...(failures.length > shown.length ? [`And ${failures.length - shown.length} more.`, ""] : []),

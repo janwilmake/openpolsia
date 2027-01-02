@@ -20,6 +20,7 @@ X bills every request of our app (https://docs.x.com/x-api/getting-started/prici
 | ... who wrote it (also a DM), for the name in the inbox | $0.010, once a UTC day a person | $0.011, only a name the company doesn't know yet | our hourly cron |
 | A DM event for the inbox | $0.010 | $0.011 | our hourly cron |
 | The look at a newly connected account; its X Premium, for a long text or a video (`GET /2/users/me`) | $0.010 a profile on the list; the console billed none of 13 (28 December 2026) | nothing | us |
+| Is a post up that X didn't answer for (`x-landed.ts`, `GET /2/users/:id/tweets`: the account's own posts since that try, usually 0 to 2) | $0.005 a post | nothing | us |
 | Deleting a post | $0.005 or $0.010 (the list has both kinds) | nothing | the founder |
 | Uploading images and video | not on the list; the console billed none | nothing | with the post |
 

@@ -71,6 +71,7 @@ import {
   MAX_POST_TEXT,
   postSchedule,
   channelNetwork,
+  mayBeOut,
   networksOf,
   postPaths,
   threadFiles,
@@ -1472,7 +1473,9 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   if (decision === "approve" && card.kind === "post") {
     const rule = await postRuleOf(x.env.DB, company.id);
     const mine = rule && ownersOwnAI(x) && rule.userId === x.userId ? rule : null;
-    const gap = mine ? ruleGap(mine, postsTo, await ruleChannels(x.env.DB, company.id, mine.userId)) : null;
+    // One that may be up: on X we look before sending it again; elsewhere only a person can
+    const unsure = postsTo.some((ch) => channelNetwork(ch) !== "x" && mayBeOut((card.payload as any)?._errors?.[ch]));
+    const gap = mine ? ruleGap(mine, postsTo, await ruleChannels(x.env.DB, company.id, mine.userId)) ?? (unsure ? "it may be up already from the last try: the founder looks at the account first" : null) : null;
     if (mine && !gap && (!postsTo.length || (await usePostRule(x.env.DB, company.id, mine)))) underRule = true;
     else {
       const why = !rule
