@@ -32,7 +32,11 @@ import type { Env } from "../../platform/types";
 import type { AppEnv } from "./app-serve";
 import type { CompanyApps } from "./apps";
 import type { ToolContext } from "../../mcp/tools/context";
+import { MAILBOX_COMPANY } from "../email/mail";
+import { readyThreads } from "../email/mailbox";
+import { CARD_TABLE_SQL } from "../../platform/cards";
 import { companyDo } from "../../platform/company-region";
+import { answerSocial, deletePhone, pageCursor, readPhone, readSocial } from "./app-company-inbox";
 
 /** The calls, and whether each writes. */
 export const APP_COMPANY_OPS = {
@@ -46,6 +50,10 @@ export const APP_COMPANY_OPS = {
   members: false,
   usage: false,
   mail: false,
+  social: false,
+  phone: false,
+  answerSocial: true,
+  deletePhone: true,
   writeFile: true,
   editFile: true,
   uploadFile: true,
@@ -160,6 +168,10 @@ export const APP_COMPANY_TOOL: Record<AppCompanyOp, string> = {
   members: "members",
   usage: "appUsage",
   mail: "listMail",
+  social: "socialInbox",
+  phone: "phone",
+  answerSocial: "replySocial",
+  deletePhone: "phone",
   writeFile: "writeFile",
   editFile: "editFile",
   uploadFile: "uploadFiles",
@@ -171,7 +183,7 @@ export const APP_COMPANY_TOOL: Record<AppCompanyOp, string> = {
  *  own company, and only its live version: any member can deploy a preview,
  *  and its code would read what the owner who opens it may see. Reading only:
  *  an app sends through its own email. */
-export const APP_COMPANY_MAIL = { company: "firmkit", app: "mail", page: 50, bodyChars: 200_000, pageChars: 2_000_000 } as const;
+export const APP_COMPANY_MAIL = { company: MAILBOX_COMPANY, app: "mail", page: 50, bodyChars: 200_000, pageChars: 2_000_000 } as const;
 
 /** The request comes from the app's own origin: Sec-Fetch-Site, else its
  *  Origin against its Host (the helper's fromThisSite). */
@@ -179,6 +191,10 @@ export function sameOrigin(c: AppCompanyCreds): boolean {
   if (c.site) return c.site === "same-origin";
   return !!c.origin && !!c.host && (c.origin === `https://${c.host}` || c.origin === `http://${c.host}`);
 }
+
+/** The inbox's ops, all behind APP_COMPANY_MAIL's gate: the emails, and the
+ *  social messages, texts and calls (app-company-inbox.ts) */
+export const APP_COMPANY_INBOX: readonly AppCompanyOp[] = ["mail", "social", "phone", "answerSocial", "deletePhone"];
 
 /** Who the app's request is: a pass the platform made for this app
  *  environment (a sign-in's, or callApp's for this method), under the
@@ -281,13 +297,14 @@ export async function runAppCompany(
   if (!person) return fail(`${who.email} isn't in this company's team.`, 403);
   const tool = APP_COMPANY_TOOL[op];
   const write = APP_COMPANY_OPS[op];
-  const path = write || op === "readFile" || op === "fileLink" ? cleanPath(args[0]) : null;
+  const inbox = APP_COMPANY_INBOX.includes(op);
+  const path = (write && !inbox) || op === "readFile" || op === "fileLink" ? cleanPath(args[0]) : null;
   const audit = (ok: boolean) =>
     write
-      ? recordAudit(deps.db, { companyId: deps.companyId, kind: "user", actorId: person.userId, label: who.email, via: `app ${app}`.slice(0, 64), signedIn: "app sign-in", action: tool === "uploadFiles" ? "uploadFile" : tool, detail: path ? `path: ${path}` : null, ok })
+      ? recordAudit(deps.db, { companyId: deps.companyId, kind: "user", actorId: person.userId, label: who.email, via: `app ${app}`.slice(0, 64), signedIn: "app sign-in", action: inbox ? op : tool === "uploadFiles" ? "uploadFile" : tool, detail: path ? `path: ${path}` : inbox && /^(sm_[0-9a-f]{20}|(SM|MM|CA)[0-9a-f]{32})$/.test(String(args[0])) ? `id: ${args[0]}` : null, ok })
       : Promise.resolve();
-  if (op === "mail" && (deps.companySlug !== APP_COMPANY_MAIL.company || app !== APP_COMPANY_MAIL.app || env !== "production")) return fail("env.COMPANY has no mail for this app.", 404);
-  const need = op === "mail" ? "owner" : toolRole(tool, {});
+  if (inbox && (deps.companySlug !== APP_COMPANY_MAIL.company || app !== APP_COMPANY_MAIL.app || env !== "production")) return fail(`env.COMPANY has no ${op} for this app.`, 404);
+  const need = inbox ? "owner" : toolRole(tool, {});
   const role: Role = need === "member" || need === "admin" || need === "owner" ? need : "owner";
   if (!atLeast(person.role, role)) {
     await audit(false);
@@ -296,7 +313,12 @@ export async function runAppCompany(
   // Other sites' pages (other apps on the apps domain are same-site) can't write
   if (write && !who.sameOrigin) {
     await audit(false);
-    return fail("Writes to the company's files only from this app's own pages (a form or fetch on this site).", 403);
+    return fail(inbox ? `${op} only from this app's own pages (a form or fetch on this site).` : "Writes to the company's files only from this app's own pages (a form or fetch on this site).", 403);
+  }
+  // Answering and deleting here are the owner's own press: no AI's (callApp's pass), which has replySocial and its approval
+  if (write && inbox && who.agent) {
+    await audit(false);
+    return fail(`${op} is only the owner's own press in the app. To answer a social message as their AI: replySocial, which the owner approves.`, 403);
   }
   if (op === "me") return { ok: true, data: { email: who.email, name: person.name, role: person.role } };
 
@@ -386,9 +408,22 @@ export async function runAppCompany(
       const first = args[0] === undefined || args[0] === null;
       const cursor = first ? null : /^([0-9TZ:.-]{10,30})\|([\w-]{1,64})$/.exec(str(args[0], 100) ?? "");
       if (!first && !cursor) return fail("mail(cursor): the cursor of the page before, or nothing for the newest.", 400);
-      out = { ok: true, data: readMail(sql, cursor ? { at: cursor[1], id: cursor[2] } : null) };
+      out = { ok: true, data: cursor ? readMail(sql, { at: cursor[1], id: cursor[2] }) : { ...readMail(sql, null), waiting: waitingReplies(sql) } };
       break;
     }
+    case "social":
+    case "phone": {
+      const cursor = args[0] === undefined || args[0] === null ? null : pageCursor(args[0]);
+      if (cursor === undefined) return fail(`${op}(cursor): the cursor of the page before, or nothing for the newest.`, 400);
+      out = op === "social" ? { ok: true, data: await readSocial(ctx, cursor) } : await readPhone(deps, cursor, who.agent);
+      break;
+    }
+    case "answerSocial":
+      out = await answerSocial(ctx, { id: args[0], text: args[1], opts: args[2] }, { by: who.email, app, draft: (input) => runTool(ctx, "replySocial", input) });
+      break;
+    case "deletePhone":
+      out = await deletePhone(deps, args[0]);
+      break;
     case "writeFile": {
       const content = str(args[1], Number.MAX_SAFE_INTEGER);
       if (!path || content === null) return (await audit(false), fail("writeFile(path, text): a document's path and its whole text.", 400));
@@ -418,6 +453,19 @@ export async function runAppCompany(
   return out;
 }
 
+/** The drafted replies that wait for the founder in Approvals (draftReply),
+ *  newest first. Approved, one is sent under the same id (cards.ts); one
+ *  that was sent though its card waits again (a restart) is left out. To
+ *  show only: it is changed, sent or rejected in Approvals. */
+function waitingReplies(sql: any): Record<string, unknown>[] {
+  sql.exec(CARD_TABLE_SQL);
+  return [...sql.exec(
+    `SELECT id, payload ->> '$.to' AS "to", coalesce(payload ->> '$.subject', '') AS subject, substr(coalesce(payload ->> '$.body', ''), 1, ?) AS body, payload ->> '$.inReplyToEmailId' AS inReplyTo, created_at AS at
+     FROM card WHERE kind = 'email_reply' AND status = 'pending' AND CASE WHEN json_valid(payload) THEN payload ->> '$.to' END IS NOT NULL AND id NOT IN (SELECT id FROM email) ORDER BY created_at DESC LIMIT 100`,
+    APP_COMPANY_MAIL.bodyChars
+  )];
+}
+
 /** The company's emails, newest first, a page at a time. As they are
  *  stored: someone else's words. The app shows them as text, never as HTML,
  *  and marks them itself when it hands them to an AI. Not the copies of a colleague's own mailbox
@@ -427,9 +475,10 @@ function readMail(sql: any, before: { at: string; id: string } | null): { emails
   let chars = 0;
   let last: Record<string, any> | null = null;
   let more = false;
+  readyThreads(sql);
   for (const e of sql.exec(
-    `SELECT id, subject, body, from_addr, to_addr, reply_to, origin, created_at FROM email
-     WHERE copy_of IS NULL ${before ? "AND (created_at, id) < (?, ?)" : ""} ORDER BY created_at DESC, id DESC LIMIT ?`,
+    `SELECT email.id, subject, body, from_addr, to_addr, reply_to, origin, created_at, thread FROM email LEFT JOIN email_more ON email_more.id = email.id
+     WHERE copy_of IS NULL ${before ? "AND (created_at, email.id) < (?, ?)" : ""} ORDER BY created_at DESC, email.id DESC LIMIT ?`,
     ...(before ? [before.at, before.id] : []),
     APP_COMPANY_MAIL.page + 1
   ) as Iterable<Record<string, any>>) {
@@ -442,6 +491,8 @@ function readMail(sql: any, before: { at: string; id: string } | null): { emails
     last = e;
     emails.push({
       id: String(e.id),
+      // Its conversation: the id of the first email in it (mailbox.ts)
+      thread: String(e.thread ?? e.id),
       sent: e.origin === "sent",
       from: String(e.from_addr),
       to: String(e.to_addr),
@@ -598,9 +649,25 @@ export class AppCompanySession extends RpcTarget {
   usage() {
     return sessionCall(this, "usage", []);
   }
-  /** The company's emails, newest first: { emails: [{ id, sent, from, to, replyTo, subject, body, cut, at }], cursor }; cursor: the next page, or null. Only our own company's mail app (APP_COMPANY_MAIL) */
+  /** The company's emails, newest first: { emails: [{ id, sent, from, to, replyTo, subject, body, cut, at }], cursor }; cursor: the next page, or null; the first page also has waiting: [{ id, to, subject, body, inReplyTo, at }], the drafted replies that wait in Approvals (sent, one keeps its id). Only our own company's mail app (APP_COMPANY_MAIL) */
   mail(cursor?: string) {
     return sessionCall(this, "mail", [cursor]);
+  }
+  /** The social inbox, newest first: { messages, accounts, cursor } (app-company-inbox.ts readSocial). Only our own company's mail app, as mail() */
+  social(cursor?: string) {
+    return sessionCall(this, "social", [cursor]);
+  }
+  /** Answer one social message now, as the owner's own press: opts { mode: "reply" | "dm" | "private_reply", repliedAt: the message's repliedAt as the page showed it, again: true to send although an earlier answer may have gone out (unsure) }; { sent, result } */
+  answerSocial(id: string, text: string, opts: unknown) {
+    return sessionCall(this, "answerSocial", [id, text, opts]);
+  }
+  /** The texts and calls of the company's numbers, newest first: { items, numbers, cursor } (app-company-inbox.ts readPhone) */
+  phone(cursor?: string) {
+    return sessionCall(this, "phone", [cursor]);
+  }
+  /** Delete one text or call for good: { deleted, app: whether the phone app deleted its line too } */
+  deletePhone(id: string) {
+    return sessionCall(this, "deletePhone", [id]);
   }
   /** Write a whole document (its earlier version goes to the trash) */
   writeFile(path: string, content: string) {
