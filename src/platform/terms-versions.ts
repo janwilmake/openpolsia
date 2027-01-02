@@ -109,7 +109,7 @@ export const SOCIAL_LOOKUP_TERMS = { id: "2027-02-01-l", effectiveAt: "2027-01-0
 
 /** The version whose privacy page says who reads the messages of a person's
  *  own social account in a company's inbox (social/inbox-share.ts; Jan, 2 Jan
- *  2027). In force before PERSONAL_INBOX_COMPANIES opens it. Its date is the
+ *  2027). That opens in the same release. Its date is the
  *  release day, in UTC, also in the two files' "in force from" line. */
 export const SHARED_INBOX_TERMS = { id: "2027-02-01-m", effectiveAt: "2027-01-02T12:00:00Z" };
 

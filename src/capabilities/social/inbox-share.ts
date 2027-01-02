@@ -16,7 +16,8 @@
 //   person's (x-costs.ts).
 // - An answer from it is sent only on its person's own yes (inbox.ts).
 //   Posting from it isn't this switch's: personal.ts.
-// - Closed until the privacy text is checked: PERSONAL_INBOX_COMPANIES.
+// - Open to everyone since terms version 2027-02-01-m, whose privacy page says
+//   it; PERSONAL_INBOX_COMPANIES "none" closes it.
 import type { Env } from "../../platform/types";
 import { recordAudit, recordGrantAudit } from "../../platform/audit";
 import { USABLE_SCOPES, personalScope, userOfScope } from "./personal";
@@ -29,11 +30,11 @@ import { xSharePriceLine } from "./x-price";
 export const SHARE_NETWORKS = ["x", "bluesky", "mastodon"] as const;
 const NETS = SHARE_NETWORKS.map((n) => `'${n}'`).join(", ");
 
-/** The companies it is open for: undefined none, null every one, else a JSON list */
+/** The companies it is open for: undefined none ("none"), null every one (unset), else a JSON list */
 function openFor(env: Partial<Env> | undefined): string | null | undefined {
   const v = env?.PERSONAL_INBOX_COMPANIES?.trim();
-  if (!v) return undefined;
-  return v === "all" ? null : JSON.stringify(v.split(",").map((s) => s.trim()).filter(Boolean));
+  if (v === "none") return undefined;
+  return !v || v === "all" ? null : JSON.stringify(v.split(",").map((s) => s.trim()).filter(Boolean));
 }
 /** Whether the offer to share is made for this network now */
 export const sharingOpen = (env: Partial<Env> | undefined, network: string) => openFor(env) !== undefined && (SHARE_NETWORKS as readonly string[]).includes(network);

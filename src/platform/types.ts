@@ -415,10 +415,9 @@ export interface Env {
    *  connectOpen). Empty: none. Delete it to open it to every company. */
   GBP_TEST_COMPANIES?: string;
   /** Members' own social accounts in a company's inbox
-   *  (social/inbox-share.ts): "all", or the company ids (comma-separated)
-   *  it is open for. Unset: none (it waits for the privacy text). Unset
-   *  again: nothing new is read, and what came stays until it is 29 days
-   *  old or its person turns it off. */
+   *  (social/inbox-share.ts). Unset or "all": open to everyone; company ids
+   *  (comma-separated): only those; "none": closed (nothing new is read, and
+   *  what came stays until it is 29 days old or its person turns it off). */
   PERSONAL_INBOX_COMPANIES?: string;
   /** Until the MCP store approvals: the company ids (comma-separated) that
    *  may sign up for WhatsApp through /mcp and /claude/mcp (whatsapp.ts

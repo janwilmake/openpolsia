@@ -17,7 +17,7 @@
 //   over touches nobody's account.
 // - The posting rule covers them, never TikTok. A company's inbox has their
 //   messages only where their person shares them (inbox-share.ts), read once,
-//   answered on that person's own yes; closed while PERSONAL_INBOX_COMPANIES is unset.
+//   answered on that person's own yes; closed while PERSONAL_INBOX_COMPANIES is "none".
 // - A post on somebody's own TikTok: only they approve it, on every path, and
 //   checked again on the account it goes out on (social.ts tiktokOwnYes).
 import { X_CHARGED } from "../src/capabilities/social/x-price";
@@ -132,6 +132,8 @@ const notes: string[] = [];
 const left: string[] = [];
 const storeDown = new Set<string>();
 const env: any = {
+  // Closed but for its own tests below
+  PERSONAL_INBOX_COMPANIES: "none",
   DB,
   BETTER_AUTH_URL: ORIGIN,
   BETTER_AUTH_SECRET: SECRET,
@@ -420,7 +422,7 @@ await test("the posting rule covers the members' own accounts, in full, and neve
   main.prepare("DELETE FROM social_account WHERE network = 'tiktok'").run();
 });
 
-await test("closed (PERSONAL_INBOX_COMPANIES unset): its comments and DMs aren't read: no DM permission asked at X (which would open its chats with our key), nothing polled, and the inbox says nothing of it", async () => {
+await test("closed (PERSONAL_INBOX_COMPANIES none): its comments and DMs aren't read: no DM permission asked at X (which would open its chats with our key), nothing polled, and the inbox says nothing of it", async () => {
   const keys = { X_CHAT_KEYS: "A".repeat(86) + "==", X_CHAT_KEY_VERSION: "1", X_CHAT_OWNER_ID: "1", X_CHAT_APP_ID: "2" };
   Object.assign(env, keys);
   const scope = async (answer: "mine" | "company") => new URL((await post((await tool("ann", "acme", "connectSocial", { network: "x" })).json.url, "ann", `whose=${answer}`)).headers.get("location")!).searchParams.get("scope")!;
@@ -451,7 +453,7 @@ const mentions: any[] = [];
 const mention = (id: string, minutesAgo: number) => mentions.unshift({ id, text: "@ann hello " + id, author_id: "555", conversation_id: id, created_at: new Date(Date.now() - minutesAgo * 60_000).toISOString(), entities: { mentions: [{ username: "ann", id: "1001" }] } });
 
 await test("shared: alone in a company it is by itself, with others not until its person says so; only X, Bluesky and Mastodon", async () => {
-  env.PERSONAL_INBOX_COMPANIES = "all";
+  delete env.PERSONAL_INBOX_COMPANIES;
   clearShares();
   const s = await shareState();
   assert.equal(s.acme, true);
@@ -500,7 +502,7 @@ await test("shared: one company's object that is down holds up no other; all dow
   await setShares(env, { id: "ann" }, { company: "beta" }, true, "test");
   assert.equal(place(), null);
   await setShares(env, { id: "ann" }, {}, false, "test");
-  delete env.PERSONAL_INBOX_COMPANIES;
+  env.PERSONAL_INBOX_COMPANIES = "none";
   await setShares(env, { id: "ann" }, { company: "beta" }, true, "test");
   storeInboxMessages(cos.beta.sql, [{ network: "x", accountKey: key("ann", "x"), kind: "mention", externalId: "70000009", authorId: "555", body: "left", receivedAt: new Date().toISOString() }]);
   assert.deepEqual(await shareState(), {}, "closed: nothing turns on");
@@ -586,7 +588,7 @@ await test("/account: a button per company, and one for all; leaving a company e
   assert.equal((await shareState()).gamma, false, "back: off until they say so again");
   left.splice(0);
   clearShares();
-  delete env.PERSONAL_INBOX_COMPANIES;
+  env.PERSONAL_INBOX_COMPANIES = "none";
 });
 
 // ---------- Leaving, disconnecting, deleting ----------
