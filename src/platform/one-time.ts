@@ -18,7 +18,7 @@
 import { b64url, sha256Hex } from "./encode";
 
 /** Each kind is also its hash's prefix (the same hash the old tables kept). */
-export type OneTimeKind = "wallet-link" | "account-delete" | "mcp-token" | "ads-oauth";
+export type OneTimeKind = "wallet-link" | "account-delete" | "mcp-token" | "ads-oauth" | "calendar-oauth";
 
 export interface OneTime<P = Record<string, unknown>> {
   hash: string;

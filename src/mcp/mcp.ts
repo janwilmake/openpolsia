@@ -56,6 +56,8 @@ import { microsoftOn } from "../platform/types";
 import { grantForAccessToken, isBoundGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { AUTO_ACCOUNT_TOOLS, autoConnectHolds, autoInstructions, autoRefusal, autoRefusesCall, isAutoGrant, ownerHere } from "./auto-connect";
 import { heldLine, heldSocials } from "../capabilities/social/join-share";
+import { calendarNudge, calendarNudgeLine } from "../capabilities/calendar/calendar-share";
+import { nudgeLine, shareNudge } from "../capabilities/social/inbox-share";
 import { autoConnectForUser } from "../platform/claude-org";
 import { bashSummary } from "./tools/bash";
 import { RESEARCH_READS } from "../capabilities/research/catalog";
@@ -422,6 +424,9 @@ const MASKED_ARGS: Record<string, string[]> = {
   computer: ["command"],
   // Whose page was looked at: may be a person's (capabilities/research; and LOGGED_ARGS)
   research: ["find", "args", "only"],
+  // What an appointment says, and with whom (capabilities/calendar; and LOGGED_ARGS)
+  calendar: ["person"],
+  changeCalendar: ["person", "title", "location", "notes", "appointment", "start", "end"],
   // The company's details: a person's name, contact and address (company-identity.ts)
   // parent: the caller's own structure (company-tree.ts), not for the activity
   updateCompany: ["identity", "postalAddress", "parent"],
@@ -447,7 +452,9 @@ const LOGGED_ARGS: Record<string, string[]> = {
   saveFounderIntro: ["skip"],
   founderIntro: [],
   // Also an argument beside args, where a handle doesn't belong
-  research: ["read", "maxUsd", "company"]
+  research: ["read", "maxUsd", "company"],
+  calendar: ["from", "to", "company"],
+  changeCalendar: ["action", "kind", "level", "everywhere", "company"]
 };
 /** Tools whose path's query is masked: a Stripe path (stripeRequest: the
  *  old name), an app's (callApp) */
@@ -967,10 +974,10 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // A tool taken out (REMOVED_TOOLS): a short error, no call
       if (removed) return done({ content: [{ type: "text", text: removed }], isError: true });
       // Not in this connection's edition (editions.ts): a short error, no call
-      // (by the tool that does the work: adCampaign's pause and stop are ads')
-      // ... also as it was called: an action's key and a renamed argument
-      // are only there (tool-surface.ts resolveCall; unreleased.ts)
-      const notHere = editions.refusal(issuer, name, args, sentArgs) ?? editions.listedRefusal(issuer, called, calledArgs as Record<string, unknown>);
+      // As it was called first: that is the name to say, and an action's key
+      // and a renamed argument are only there (tool-surface.ts resolveCall)
+      // ... and by the tool that does the work: adCampaign's pause and stop are ads'
+      const notHere = editions.listedRefusal(issuer, called, calledArgs as Record<string, unknown>) ?? editions.refusal(issuer, name, args, sentArgs);
       if (notHere) return done({ content: [{ type: "text", text: notHere }], isError: true });
       // Not offered (unipile.ts UNIPILE_CONNECT), also to a chat's cached list
       if (name === "connectUnipile" && !unipileConnectOn(env)) return done({ content: [{ type: "text", text: UNIPILE_OFF }], isError: true });
@@ -1215,6 +1222,21 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         if (held.length && !(await inRun(env.DB, grant.id))) {
           answer = withLine(answer, "yourSocials", heldLine(state.company, held, issuer));
           await recordFunnel(env.DB, grant.user_id, "socials_held", { feature: companyId, companyId });
+        }
+      }
+      // Their own accounts in this company's inbox (social/inbox-share.ts): asked once, where others are in it
+      if (latest && ok && name === "whoami" && companyId && worked && !auto && !run && !fromView) {
+        const ask = await shareNudge(env, grant.user_id, companyId);
+        if (ask.length && !(await inRun(env.DB, grant.id))) {
+          answer = withLine(answer, "shareSocials", nudgeLine(ask));
+          await recordFunnel(env.DB, grant.user_id, "socials_share", { feature: companyId, companyId });
+        } else if (!ask.length) {
+          // ... else their calendar (calendar/calendar-share.ts)
+          const calendar = await calendarNudge(env.DB, grant.user_id, companyId);
+          if (calendar && !(await inRun(env.DB, grant.id))) {
+            answer = withLine(answer, "shareCalendar", calendarNudgeLine(calendar));
+            await recordFunnel(env.DB, grant.user_id, "calendar_share", { feature: companyId, companyId });
+          }
         }
       }
       // The tick for a company that holds customer data ends in days: said

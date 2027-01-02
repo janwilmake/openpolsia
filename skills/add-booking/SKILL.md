@@ -5,7 +5,7 @@ description: "Add a booking page to the founder's OpenPolsia company: free times
 
 # Add booking
 
-You are the founder's own Claude, working through the OpenPolsia connector. Here you give a service business a booking page: the app "book", from a tested template in this skill. template.md (config.js, openpolsia.json, page.js), template-server.md (index.js) and template-lib.md (lib.js) are its five files. Copy them exactly; change config.js, and the texts in page.js when the site isn't in English. Don't rewrite the rest: it keeps each time booked once (checked and saved in one database transaction), holds a paid time while the visitor pays and frees it when the payment expires.
+You are the founder's own Claude, working through the OpenPolsia connector. Here you give a service business a booking page: the app "book", from a tested template in this skill. template.md (config.js, openpolsia.json, page.js), template-server.md (index.js), template-calendar.md (calendar.js) and template-lib.md (lib.js) are its six files. Copy them exactly; change config.js, and the texts in page.js when the site isn't in English. Don't rewrite the rest: it keeps each time booked once (checked and saved in one database transaction), holds a paid time while the visitor pays and frees it when the payment expires.
 
 Rules:
 
@@ -19,7 +19,7 @@ Ask in one message, with the template's defaults as suggestions: what is booked 
 
 ## 2. Build and test
 
-1. Write the five files to apps/book/ (`writeFile` each, or `uploadLink` and your shell) and fill in config.js; its `brand` is the company's "Brand" document's line (colors, font, logo). No "Brand" document yet: write it first from the company's own website (its real colors, font and logo address) or ask the founder (start-my-business skill, "Every app in the company's brand"). Free bookings: `price: null`, and take "stripe" out of openpolsia.json. Paid: `price: { amount: 5000, currency: "eur" }` (cents), keep "stripe".
+1. Write the six files to apps/book/ (`writeFile` each, or `uploadLink` and your shell) and fill in config.js; its `brand` is the company's "Brand" document's line (colors, font, logo). No "Brand" document yet: write it first from the company's own website (its real colors, font and logo address) or ask the founder (start-my-business skill, "Every app in the company's brand"). Free bookings: `price: null`, and take "stripe" out of openpolsia.json. Paid: `price: { amount: 5000, currency: "eur" }` (cents), keep "stripe".
 2. Email: add "email": true to openpolsia.json, so the app gets env.RESEND_KEY and sends the confirmation with the invite attached (.ics), the cancellation, a reminder the day before and a copy to the founder. The preview emails real addresses too (an example.com one is logged, not sent); `appLogs emails` env preview shows them. Without "email" bookings work the same: the booking's own page has the invite (.ics) and an "Add to Google Calendar" button.
 3. `deployApp` "book". `testApp` "/" and "/api/slots" (the free times). `testAppWrite` POST /book with contentType application/x-www-form-urlencoded and body `start=<a time from /api/slots>&name=Test&email=test%40example.com`: a 303 to the booking's page (free) or to checkout.stripe.com (paid). The same time again answers 409. `appLogs` when something fails.
 4. Paid: pay once in the preview with card 4242 4242 4242 4242, or after a test POST /book send `testAppWrite` with type checkout.session.completed. `queryAppDb` (below) shows the booking "confirmed".
@@ -27,15 +27,19 @@ Ask in one message, with the template's defaults as suggestions: what is booked 
 
 Paid bookings take real money only once `stripeStatus` says live payments are ready; until then the live checkout fails with a clear error. If they aren't ready, follow the launch skill (`setupPayments`) first, or start free.
 
-## Busy times from the founder's calendar
+## The founder's own calendar
 
-Optional: times in their own calendar aren't offered. It needs the calendar's secret iCal address (Google Calendar: the calendar's settings, "Secret address in iCal format"; Outlook: publish the calendar, the ICS link; Apple: a public link of a shared calendar). It's a key: get it with `uploadSecretLink` named BUSY_ICAL_URL, never in chat; its `instructions` say where their calendar shows the address. Then add "secrets": ["BUSY_ICAL_URL"] to openpolsia.json, deploy, and check /api/slots again. The app reads it every 10 minutes; `appLogs` says "busy times not read" when the address doesn't work.
+Offer it: times taken in their calendars aren't offered, and each confirmed booking goes into the calendar they chose (a cancelled one leaves it). `calendar` says whether one is connected; if not, `changeCalendar` connect gives the link (Google, Outlook, Apple, Fastmail or another CalDAV server). Then in config.js `calendar: true` (the company owner's; someone else's: their email), deploy, and check /api/slots: no times at all means it couldn't be read ("busy times not read" in `appLogs` says why): the page offers nothing when its last look is over an hour old. In a company with more people a calendar only shares free or busy until its person turns on adding for this company: ask them, and with their yes `changeCalendar` share, level on. Without it the page works, and they add bookings from the email. A preview reads their real busy times and adds nothing. Skip the two sections below then: the feed would show each booking twice.
+
+## Busy times by a secret address
+
+Without a connected calendar: times in it aren't offered either. It needs the calendar's secret iCal address (Google Calendar: the calendar's settings, "Secret address in iCal format"; Outlook: publish the calendar, the ICS link; Apple: a public link of a shared calendar). It's a key: get it with `uploadSecretLink` named BUSY_ICAL_URL, never in chat; its `instructions` say where their calendar shows the address. Then add "secrets": ["BUSY_ICAL_URL"] to openpolsia.json, deploy, and check /api/slots again. The app reads it every 10 minutes; `appLogs` says "busy times not read" when the address doesn't work.
 
 ## A video room per booking
 
 Optional, once the meet app is live (the add-meetings skill): in config.js `meet: { url: "<the meet app's live address>" }`, and "meet": true in openpolsia.json. Each confirmed booking gets its own meeting: its link (<address>/r/<meeting id>) is in the invite, the emails and the booking's page, and the visitor waits until the founder, signed in to the meet app, lets them in. Set `location` to "Video call (the link is in your invite)". A preview booking makes a preview meeting, which only the meet app's preview opens: point `url` at that preview address to try it, and at the live address before `promoteApp`. When a room can't be made the booking stands without one (`appLogs`: "no room for booking").
 
-## The founder's calendar
+## A feed of the bookings
 
 Every confirmed booking also lands in the founder's calendar through a private feed: `queryAppDb` env production, `SELECT value FROM meta WHERE key = 'feed_token'`, and the address is <live address>/calendar/<value>.ics. They subscribe once (Google Calendar: Other calendars, From URL; Apple Calendar: New Calendar Subscription). Give it only to the founder.
 

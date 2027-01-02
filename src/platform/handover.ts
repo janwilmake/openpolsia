@@ -343,6 +343,8 @@ async function handOverAny(db: D1Database, way: HandoverWay, v: Parameters<typeo
   // check, if they lack the gate too (outside the batch: before migration
   // 0109 there is no such table)
   if (done) await db.prepare(`DELETE FROM mail_domain_pause WHERE company_id = ?`).bind(v.companyId).run().catch(() => null);
+  // An owner who left: what they shared of their calendars with it (calendar-share.ts)
+  if (done && !v.stays) await db.prepare(`DELETE FROM calendar_share WHERE company_id = ? AND user_id = ?`).bind(v.companyId, done.fromUser).run().catch(() => null);
   // The old owner's card and billing details for it (read by owner already: a second lock)
   if (done) await forgetCompanyCard(db, v.companyId).catch((e) => console.log("company card forget on handover failed", String(e).slice(0, 120)));
   // The old owner's daily ideas about it (they are by owner already: a

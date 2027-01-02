@@ -19,7 +19,7 @@
 import { escapeHtml } from "../../../platform/types";
 import { page } from "../../../mcp/pages/mcp-secret";
 import { SHARED_ENDS, SHARED_WITH } from "../personal";
-import { xPriceLine } from "../x-price";
+import { xPriceLine, xSharePriceLine } from "../x-price";
 
 /** "Connect X to Acme": the network and the company the account goes to
  *  (null: the person's own) */
@@ -135,13 +135,16 @@ export function connectSignInHTML(v: { label: string; companyName: string | null
  *  "@handle" or the account's name (the network's words: escaped); again:
  *  it was connected there already (its sign-in renewed); companyName null:
  *  to their own account; then the rest of the line. */
-export function connectedHTML(v: { label: string; companyName: string | null; who: string; again: boolean; rest: string }): string {
+export function connectedHTML(v: { label: string; companyName: string | null; who: string; again: boolean; rest: string; /** Their own account's key, when some company of theirs hasn't its comments and messages (inbox-share.ts) */ share?: string }): string {
   const account = v.who ? `<b>${escapeHtml(v.who)}</b> (${escapeHtml(v.label)})` : escapeHtml(v.label);
   const company = v.companyName === null ? "your account" : `<b>${escapeHtml(v.companyName)}</b>`;
   const title = v.again ? "Already connected" : "Connected";
   return page(
     `${title} to ${v.companyName ?? "your account"}`,
     `<h1>${title}</h1>
-<p class="can">${v.again ? `${account} was connected to ${company} already. Its sign-in is renewed.` : `Connected ${account} to ${company}.`} ${escapeHtml(v.rest)}</p>`
+<p class="can">${v.again ? `${account} was connected to ${company} already. Its sign-in is renewed.` : `Connected ${account} to ${company}.`} ${escapeHtml(v.rest)}</p>${v.share ? `
+<form method="post" action="/api/account/socials"><input type="hidden" name="key" value="${escapeHtml(v.share)}"><input type="hidden" name="company" value="all">
+<p class="can">Want its comments and messages in the inbox of all your companies? Everyone in them, and their AIs, can read them then. An answer goes out only on your own yes, as an admin or the owner there.${v.label === "X" ? ` ${xSharePriceLine()}` : ""}</p>
+<p><button type="submit" name="share" value="on">Share with all my companies</button></p></form>` : ""}`
   );
 }

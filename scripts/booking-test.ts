@@ -59,10 +59,23 @@ let refuseAttachments = false;
 let ics = "";
 let icsStatus = 200;
 const icsFetches: string[] = [];
+const own = { asks: [] as any[], busy: [] as { start: string; end: string }[], booked: new Map<string, { start: string; end: string }>(), canBook: true, fails: "" };
 
 globalThis.fetch = (async (input: any, init?: any) => {
   const req = new Request(input, init);
   const u = new URL(req.url);
+  // The platform's door to the founder's calendars (app-calendar.ts; its own test: calendars-test.ts)
+  if (u.hostname === "firmkit.ai" && u.pathname === "/_calendar") {
+    const ask = (await req.json()) as any;
+    own.asks.push(ask);
+    if (own.fails) return Response.json({ error: "A calendar has to be connected again.", reason: own.fails }, { status: 503 });
+    if (ask.do === "busy") return Response.json({ timeZone: "Europe/Amsterdam", canBook: own.canBook, busy: [...own.busy, ...own.booked.values()] });
+    if (ask.do === "book") {
+      own.booked.set(ask.key, { start: ask.start, end: ask.end });
+      return Response.json({ booking: "bk_" + ask.key });
+    }
+    return own.booked.delete(ask.booking.slice(3)) ? Response.json({ cancelled: true }) : Response.json({ error: "gone", reason: "gone" }, { status: 404 });
+  }
   if (u.hostname === "cal.example") {
     icsFetches.push(req.url);
     return new Response(ics, { status: icsStatus });
@@ -107,7 +120,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
 
 function templateFiles(): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const f of ["template.md", "template-server.md", "template-lib.md"]) {
+  for (const f of ["template.md", "template-server.md", "template-calendar.md", "template-lib.md"]) {
     const md = readFileSync(join(SKILL, f), "utf8");
     for (const m of md.matchAll(/^## apps\/book\/(\S+)\n\n```[a-z]*\n([\s\S]*?)\n```$/gm)) {
       assert.ok(!(m[1] in out), `${m[1]} once`);
@@ -119,7 +132,7 @@ function templateFiles(): Record<string, string> {
 const TEMPLATE = templateFiles();
 
 /** config.js with test values (each replacement must find its line) */
-function config(o: { hours?: string; price?: string; owner?: string; cancelNote?: string; meet?: string } = {}) {
+function config(o: { hours?: string; price?: string; owner?: string; cancelNote?: string; meet?: string; calendar?: string } = {}) {
   let c = TEMPLATE["config.js"];
   const swap = (re: RegExp, to: string) => {
     assert.match(c, re, `config.js has ${re}`);
@@ -129,6 +142,7 @@ function config(o: { hours?: string; price?: string; owner?: string; cancelNote?
   if (o.price) swap(/price: null,/, `price: ${o.price},`);
   if (o.owner) swap(/ownerEmail: "",/, `ownerEmail: ${JSON.stringify(o.owner)},`);
   if (o.cancelNote) swap(/cancelNote: ""/, `cancelNote: ${JSON.stringify(o.cancelNote)}`);
+  if (o.calendar) swap(/calendar: null/, `calendar: ${o.calendar}`);
   if (o.meet) swap(/meet: null/, `meet: { url: ${JSON.stringify(o.meet)} }`);
   return c;
 }
@@ -214,14 +228,14 @@ const PRICE = '{ amount: 4500, currency: "eur" }';
 
 // =====================================================================
 
-await test("the skill serves the template's five files, and its settings pass deployApp's checks", () => {
-  assert.deepEqual(Object.keys(TEMPLATE).sort(), ["config.js", "index.js", "lib.js", "openpolsia.json", "page.js"]);
+await test("the skill serves the template's six files, and its settings pass deployApp's checks", () => {
+  assert.deepEqual(Object.keys(TEMPLATE).sort(), ["calendar.js", "config.js", "index.js", "lib.js", "openpolsia.json", "page.js"]);
   const settings = parseAppSettings(TEMPLATE["openpolsia.json"]);
   assert.ok(!("error" in settings), JSON.stringify(settings));
   assert.deepEqual((settings as any).stripe, { webhook: "/stripe/webhook", events: ["checkout.session.*"] });
   assert.deepEqual((settings as any).crons, [{ name: "bookings", schedule: "0 * * * *" }]);
   const skill = readFileSync(join(SKILL, "SKILL.md"), "utf8");
-  for (const f of ["config.js", "openpolsia.json", "page.js", "index.js", "lib.js", "template.md", "template-server.md", "template-lib.md"]) assert.ok(skill.includes(f), `SKILL.md names ${f}`);
+  for (const f of ["config.js", "openpolsia.json", "page.js", "index.js", "calendar.js", "lib.js", "template.md", "template-server.md", "template-calendar.md", "template-lib.md"]) assert.ok(skill.includes(f), `SKILL.md names ${f}`);
   // Visitors never get the server's code or the settings
   assert.match(TEMPLATE["config.js"], /^export default/m);
 });
@@ -518,6 +532,73 @@ await test("busy times from the founder's iCal feed: zones, all-day, weekly with
   } finally {
     icsStatus = 200;
     clock = Date.parse("2027-03-26T08:00:00Z");
+    t.c.cleanup();
+  }
+});
+
+await test("the founder's own calendar: its busy times as they are now, the booking in it and out again, each tried again by the cron; only busy times when adding is off", async () => {
+  const settings = { ...JSON.parse(TEMPLATE["openpolsia.json"]), email: true };
+  delete settings.stripe;
+  const at = "2027-03-30T08:00:00.000Z";
+  own.busy = [{ start: "2027-03-30T12:00:00Z", end: "2027-03-30T13:00:00Z" }];
+  const t = await setup({ config: config({ owner: "founder@acme.example", calendar: "true" }), settings });
+  const cron = () => t.c.apps.runCronNow({ app: "book", name: "bookings", env: "preview" });
+  const book = async (start: string) => new URL(((await (await t.bookJson(start)).json()) as any).url);
+  const cancel = (u: URL) => t.req(u.pathname + "/cancel", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: `t=${u.searchParams.get("t")}` });
+  try {
+    const free = await t.slots();
+    assert.ok(free.includes(at) && !free.includes("2027-03-30T12:00:00.000Z"));
+    // Taken a moment ago: seen at the booking, not after 10 minutes
+    own.busy.push({ start: "2027-03-31T08:00:00Z", end: "2027-03-31T09:00:00Z" });
+    assert.equal((await t.bookJson("2027-03-31T08:00:00.000Z")).status, 409);
+    emails.length = 0;
+    const link = await book(at);
+    const id = idOf(link);
+    const ask = own.asks.find((a) => a.do === "book");
+    assert.deepEqual([ask.key, ask.start, ask.end, ask.overlap, ask.person], [id, at, "2027-03-30T08:30:00.000Z", true, undefined]);
+    assert.match(ask.title, /^Bo Visitor \(/);
+    assert.equal((await t.booking(id)).calendar_id, "bk_" + id);
+    // The visitor has the invite; the founder has it in their calendar already
+    assert.deepEqual(emails.map((m) => [m.to[0], !!m.attachments]), [["bo@example.com", true], ["founder@acme.example", false]]);
+    assert.ok(!(await t.slots()).includes(at));
+    await cancel(link);
+    assert.equal(own.booked.size, 0);
+    assert.equal((await t.booking(id)).calendar_id, null);
+    assert.ok((await t.slots()).includes(at), "free again at once");
+    // Not reachable: booked all the same, told once, and in it at the next cron
+    own.fails = "reconnect";
+    emails.length = 0;
+    const second = idOf(await book(at));
+    await cron();
+    assert.equal(emails.filter((m) => /can't read your calendar/.test(m.subject)).length, 1);
+    assert.equal((await t.booking(second)).calendar_id, null);
+    own.fails = "";
+    await cron();
+    assert.equal((await t.booking(second)).calendar_id, "bk_" + second);
+    // An hour without an answer: nothing is offered or booked, and it comes back by itself
+    own.fails = "away";
+    clock += 61 * MIN;
+    assert.deepEqual(await t.slots(), []);
+    assert.equal((await t.bookJson("2027-04-01T09:00:00.000Z")).status, 409);
+    own.fails = "";
+    clock += 2 * MIN;
+    assert.ok((await t.slots()).length > 0);
+    // Guests were added to it there: not ours to cancel, and not asked for ever
+    const kept = await book("2027-04-02T08:00:00.000Z");
+    own.fails = "no";
+    await cancel(kept);
+    own.fails = "";
+    const asked = own.asks.length;
+    await cron();
+    assert.equal(own.asks.slice(asked).filter((a) => a.do === "cancel").length, 0);
+    // Adding off: only the busy times
+    own.canBook = false;
+    clock += 11 * MIN;
+    const third = idOf(await book("2027-04-01T08:00:00.000Z"));
+    assert.ok(!own.booked.has(third));
+  } finally {
+    clock = Date.parse("2027-03-26T08:00:00Z");
+    Object.assign(own, { asks: [], busy: [], booked: new Map(), canBook: true, fails: "" });
     t.c.cleanup();
   }
 });
@@ -899,7 +980,7 @@ await test("meet: a room that can't be made leaves the booking as it is (logged)
 });
 
 await test("meet: an install from before the room and the ref keeps its bookings (the columns are added once, on the next start)", async () => {
-  const MIGRATION = /\n {4}\/\/ Added later[^\n]*\n[^\n]*PRAGMA table_info\(booking\)[^\n]*\n[^\n]*for \(const c of \["meeting_id", "ref"\]\)[^\n]*ALTER TABLE booking ADD COLUMN \$\{c\} TEXT`\);/;
+  const MIGRATION = /\n {4}\/\/ Added later[^\n]*\n[^\n]*PRAGMA table_info\(booking\)[^\n]*\n[^\n]*for \(const c of \["meeting_id", "ref", "calendar_id"\]\)[^\n]*ALTER TABLE booking ADD COLUMN \$\{c\} TEXT`\);/;
   assert.match(TEMPLATE["index.js"], MIGRATION);
   const t = await setup({ index: TEMPLATE["index.js"].replace(MIGRATION, "") });
   try {

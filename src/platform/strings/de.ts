@@ -167,7 +167,7 @@ export const de: Strings = {
     titleNoName: "Du bist zu {company} eingeladen",
     what: "Arbeitet auf {brand} gemeinsam an {company}, jeder mit der eigenen KI.",
     sees: "Du und deine KI sehen und ändern die Dokumente, Apps, E-Mails und Daten.",
-    socials: "{company} kann die Social-Media-Konten nutzen, die du mit deinem Konto verbindest.",
+    socials: "{company} kann die Social-Media-Konten nutzen, die du mit deinem Konto verbindest, und sieht, wann du frei oder beschäftigt bist, wenn du deinen Kalender verbindest.",
     free: "Mitmachen ist kostenlos.",
     join: "Bei {company} mitmachen",
     other: "Anderes Konto verwenden",

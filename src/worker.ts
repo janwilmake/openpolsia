@@ -37,6 +37,10 @@ import { tellJoined } from "./mcp/auto-connect-mail";
 import { sweepSocialForgets } from "./capabilities/social/social-retention";
 import { handleTelegramWebhook, TELEGRAM_HOOK_PATH } from "./capabilities/social/inbox-telegram";
 import { heldSocials, shareSocials } from "./capabilities/social/join-share";
+import { handleCalendarConnect } from "./capabilities/calendar/calendar-connect";
+import { calendarsIn, calendarsNow } from "./capabilities/calendar/calendar-share";
+import { accountsOf, openKinds } from "./capabilities/calendar/calendars";
+import { ownLabel, sharedNow, sharesOf } from "./capabilities/social/inbox-share";
 import { FOLLOW_PATH, STOP_PATH, handleOwnerMailFollow, handleOwnerMailStop, ownerMail, replyTagOf, setOwnerMail } from "./capabilities/email/owner-mail";
 import { handleOwnerReply } from "./capabilities/email/owner-reply";
 import { NEXT_PATH as SIGNUP_NEXT_PATH, STOP_PATH as SIGNUP_STOP_PATH, handleSignupNext, handleSignupStop } from "./platform/signup-mail";
@@ -854,6 +858,9 @@ const worker = {
     // ... connectSocial's one-time links and the networks' callbacks (the
     // founder signed in as the owner; social-connect.ts)
     if (url.pathname.startsWith(SOCIAL_CONNECT_PATH)) {
+      // ... a person's own calendar first (calendar-connect.ts)
+      const calendar = await handleCalendarConnect(request, env, url, auth);
+      if (calendar) return calendar;
       const social = await handleSocialConnect(request, env, ctx, url, auth);
       if (social) return social;
     }
@@ -1435,6 +1442,13 @@ const worker = {
         // Their Claude team, in by itself (claude-org.ts): admins and the owner;
         // also while it is off, when "Only our organisation's AI" (ai-access.ts) is on: its switch is there
         const autoConnect = company.role !== "member" && (autoConnectFor(env, company.id) || (await hasTrust(env.DB, company.id)) || (await aiManaged(env.DB, company.id).catch(() => false))) ? await autoConnectView(env, company.id).catch(() => null) : null;
+        // Members' own accounts in its inbox (social/inbox-share.ts): who joins reads them; the viewer's own, not asked yet
+        if (team) team.reads = (await sharedNow(env, company.id, session.user.id))?.names ?? null;
+        // ... and whose calendars it can use (calendar/calendar-share.ts)
+        const calendars = await calendarsIn(env.DB, { companyId: company.id });
+        if (team && calendars.length) team.calendars = { rows: calendars, me: session.user.id, seen: (await calendarsNow(env.DB, company.id, session.user.id))?.names ?? null };
+        const calendarAsk = calendars.find((r) => r.userId === session.user.id && r.others && !r.chosen && r.level !== "on") ?? null;
+        const shareAsk = [...new Set((await sharesOf(env, { userId: session.user.id })).filter((s) => s.company === company.id && s.others && !s.chosen && !s.on).map((s) => ownLabel(s.account)))];
         // Joined by auto-connect: their own social accounts that wait for their yes (social/join-share.ts)
         const heldSocial = company.role === "owner" ? [] : await heldSocials(env.DB, session.user.id, company.id);
         // The DPA accepted for it (company-dpa.ts): the form for admins and the owner, the state for
@@ -1445,7 +1459,7 @@ const worker = {
         // Its one next step (founder-step.ts) and its setup plan (setup-plan.ts), for the owner: the
         // Setup card, with the Next line above it for a step that guards the plan, in the AI they used last
         const [step, clients, setup] = company.role === "owner" ? await Promise.all([dashboardStep(env, session.user.id, Date.now(), company.id), connectedClients(env.DB, session.user.id).catch(() => []), planFor(env, { companyId: company.id, object: true, waitMs: PLAN_WAIT_MS })]) : [null, [], null];
-        return html(companyPageHTML({ ...page, notice: movedNotice(url.searchParams), company, step, setup, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, confirmAI, heldSocial, outsideEu, forward, forwardRules: rules, revenue, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
+        return html(companyPageHTML({ ...page, notice: movedNotice(url.searchParams), company, step, setup, routines: { clients, lang: langOf(request), phone: isPhone(request) }, secrets, team, autoConnect, autoConnectDocs: autoConnectForAll(env), pay, customerData, confirmAI, heldSocial, shareAsk, calendarAsk, outsideEu, forward, forwardRules: rules, revenue, dpa, ownerEmail: company.role === "owner" ? session.user.email : null, mail: mailNumbersLine(await mailNumbers(env.DB, company.id)) }));
       }
       const [companies, loose, clients, ideas, last, founder, country, money, confirmAI] = await Promise.all([
         accountOverview(env.DB, session.user.id, page.brand.siteDomain),
@@ -1545,6 +1559,11 @@ const worker = {
         // Their own social accounts (account-socials.ts): our database only
         socials: await personalSocials(env, session.user.id).catch((e) => {
           console.error("personal socials not read", String(e).slice(0, 120));
+          return null;
+        }),
+        // Their calendars (calendar/calendars.ts): our database only
+        calendars: await Promise.all([accountsOf(env.DB, session.user.id), calendarsIn(env.DB, { userId: session.user.id })]).then(([accounts, companies]) => ({ open: openKinds(env, session.user.id), accounts, companies })).catch((e) => {
+          console.error("calendars not read", String(e).slice(0, 120));
           return null;
         }),
         // Agents buying in other apps (agent-mandate.ts): their one mandate, this month per company

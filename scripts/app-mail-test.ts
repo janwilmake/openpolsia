@@ -1519,7 +1519,7 @@ await test("attachments go out (previews too), billed by size; the booking templ
   const b = setup();
   try {
     const files: Record<string, string> = {};
-    for (const f of ["template.md", "template-server.md", "template-lib.md"]) {
+    for (const f of ["template.md", "template-server.md", "template-calendar.md", "template-lib.md"]) {
       const md = readFileSync(join(ROOT, "skills/add-booking", f), "utf8");
       for (const m of md.matchAll(/^## apps\/book\/(\S+)\n\n```[a-z]*\n([\s\S]*?)\n```$/gm)) files[m[1]] = m[2] + "\n";
     }

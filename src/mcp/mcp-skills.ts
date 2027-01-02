@@ -67,6 +67,7 @@ import launchShopApp from "../../skills/launch/shop-app.md";
 import bookingSkill from "../../skills/add-booking/SKILL.md";
 import bookingTemplate from "../../skills/add-booking/template.md";
 import bookingServer from "../../skills/add-booking/template-server.md";
+import bookingCalendar from "../../skills/add-booking/template-calendar.md";
 import bookingLib from "../../skills/add-booking/template-lib.md";
 import meetingsSkill from "../../skills/add-meetings/SKILL.md";
 import meetingsTemplate from "../../skills/add-meetings/template.md";
@@ -124,7 +125,7 @@ export const SKILL_SOURCES: Record<SkillName, Record<string, string>> = {
   grow: { "SKILL.md": growSkill, "list.md": growList, "short-links.md": growShortLinks, "survey.md": growSurvey, "waitlist.md": growWaitlist, "customers.md": growCustomers, "customers-app.md": growCustomersApp, "pipeline.md": growPipeline, "pipeline-app.md": growPipelineApp, "pipeline-views.md": growPipelineViews, "pipeline-api.md": growPipelineApi, "social.md": growSocial },
   "answer-email": { "SKILL.md": emailSkill },
   launch: { "SKILL.md": launchSkill, "payments.md": launchPayments, "invoices.md": launchInvoices, "legal.md": launchLegal, "launch-day.md": launchDay, "local-orders.md": launchLocalOrders, "downloads.md": launchDownloads, "shop.md": launchShop, "shop-app.md": launchShopApp },
-  "add-booking": { "SKILL.md": bookingSkill, "template.md": bookingTemplate, "template-server.md": bookingServer, "template-lib.md": bookingLib },
+  "add-booking": { "SKILL.md": bookingSkill, "template.md": bookingTemplate, "template-server.md": bookingServer, "template-calendar.md": bookingCalendar, "template-lib.md": bookingLib },
   "add-meetings": { "SKILL.md": meetingsSkill, "template.md": meetingsTemplate, "template-server.md": meetingsServer },
   "add-phone": { "SKILL.md": phoneSkill, "template.md": phoneTemplate, "template-recordings.md": phoneRecordings, "template-log.md": phoneLog, "template-texts.md": phoneTexts, "ai.md": phoneAi, "template-ai.md": phoneAiApp, "template-browser.md": phoneBrowser, "template-browser-page.md": phoneBrowserPage },
   "add-support": { "SKILL.md": supportSkill, "template.md": supportTemplate },

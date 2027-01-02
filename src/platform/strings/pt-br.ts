@@ -167,7 +167,7 @@ export const ptBr: Strings = {
     titleNoName: "Você recebeu um convite para {company}",
     what: "Trabalhem juntos em {company} no {brand}, cada um com sua própria IA.",
     sees: "Você e sua IA veem e alteram os documentos, apps, e-mails e dados.",
-    socials: "{company} pode usar as redes sociais que você conectar à sua conta.",
+    socials: "{company} pode usar as redes sociais que você conectar à sua conta, e ver quando você está livre ou ocupado se você conectar sua agenda.",
     free: "Entrar é grátis.",
     join: "Entrar em {company}",
     other: "Usar outra conta",

@@ -357,6 +357,8 @@ export async function deleteMember(db: D1Database, companyId: string, userId: st
     db.prepare(`DELETE FROM company_transfer WHERE company_id = ? AND to_user = ?`).bind(companyId, userId),
     closeLinksOf(db, companyId, allLinks ? null : userId)
   ]);
+  // What they shared of their calendars (calendar-share.ts; ignored anyway while they are out)
+  await db.prepare(`DELETE FROM calendar_share WHERE company_id = ? AND user_id = ?`).bind(companyId, userId).run().catch(() => null);
   return Number(gone?.meta?.changes) > 0;
 }
 
@@ -371,6 +373,8 @@ export async function forgetMembers(db: D1Database, companyId: string): Promise<
       ]),
     () => []
   );
+  // What its people shared of their calendars with it (calendar-share.ts)
+  await db.prepare(`DELETE FROM calendar_share WHERE company_id = ?`).bind(companyId).run().catch(() => {});
 }
 
 export interface TransferRow {

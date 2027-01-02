@@ -24,6 +24,7 @@
 // without saying which check failed, in the log for us. access_denied, only
 // once the assertion proved genuine, says why in a few words: Claude shows
 // that to the organisation's admin who tests the connection.
+import { keepShares } from "../capabilities/social/inbox-share";
 import { decodeJwt, decodeProtectedHeader, importJWK, jwtVerify, type JWK, type JWTPayload } from "jose";
 import { CLAUDE_CLIENT_ID } from "./client-ids";
 import { AUTO_CLIENT_ID, autoConnectHolds, autoConnectOn, blockKeys, cleanIssuer, isAutoGrant, isBlocked, issuerKnown, issuerShort, trustsOf, type TrustOf } from "../platform/claude-org";
@@ -292,6 +293,7 @@ async function personIn(env: Env, t: Company, email: string, brandId: string): P
     userId = made ? id : ((await userByEmail(db, email))?.id ?? null);
     if (!userId) throw new Error("no user");
   }
+  await keepShares(env, t.company_id);
   // Their own social accounts wait for their yes: they see no page (social/join-share.ts).
   // One statement: still trusted, still not blocked, a seat free, once
   const joined = await db
@@ -446,8 +448,10 @@ export const AUTO_COMPANY_TOOLS: ReadonlySet<string> = new Set([
  *  connection (a repo's push link), or are the owner's
  *  money. useApp reaches other companies' apps and may top up there with
  *  the payer's card (Agents buying); its own-app part is callApp, open.
- *  computer and research spend the wallet too. */
-export const AUTO_CLOSED_TOOLS: ReadonlySet<string> = new Set(["socialLink", "socialAccountsApp", "repoPushLink", "setupPayments", "adBalance", "useApp", "computer", "research"]);
+ *  computer and research spend the wallet too. calendar and changeCalendar
+ *  are the person's own, and who came in this way shares theirs only by
+ *  their own hand (calendar-share.ts). */
+export const AUTO_CLOSED_TOOLS: ReadonlySet<string> = new Set(["socialLink", "socialAccountsApp", "repoPushLink", "setupPayments", "adBalance", "useApp", "computer", "research", "calendar", "changeCalendar"]);
 /** A company tool, or these arguments of one, that it doesn't get */
 export function autoRefusesCall(name: string, args: Record<string, unknown> = {}): boolean {
   // (the person's own list of companies; their account's secrets)

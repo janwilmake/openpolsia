@@ -65,7 +65,7 @@ await test("the table: every tool it names does the work, every old name became 
   }
   // As /mcp/latest lists them: one that took another's place (LATEST_UNLISTED) counts once
   const atLatest = listed.filter((t) => !Object.hasOwn(LATEST_UNLISTED, t.name)).length;
-  assert.ok(atLatest <= 90, `${atLatest} tools`);
+  assert.ok(atLatest <= 91, `${atLatest} tools`);
   assert.equal(LISTED.size, listed.length, "each once");
 });
 

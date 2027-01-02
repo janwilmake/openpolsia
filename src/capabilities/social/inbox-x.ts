@@ -27,6 +27,7 @@ import { xchatConfig } from "./xchat-config";
 import { inboxState, metaOf, setInboxNote, type InboxMessage, type SocialMessage } from "./inbox";
 import { X_API, X_HANDLE, accessToken, call, markReconnect, type AccountRow } from "./social";
 import { xReplyPost } from "./social-x";
+import { usedIn } from "./personal";
 import { X_INBOX_MONTH_FULL, X_INBOX_NO_MONEY, X_INBOX_NO_NAMES, bookPostReads, xInboxRoom } from "./x-costs";
 import { keptSince } from "./social-retention";
 import type { XName } from "./x-known";
@@ -122,10 +123,10 @@ async function nameAuthors(env: Env, row: AccountRow, msgs: InboxMessage[]): Pro
   const oldest = keptSince();
   const ids = [...new Set(newest.filter((m) => !m.authorHandle && Date.parse(m.receivedAt) >= Date.parse(oldest)).map((m) => m.authorId))].slice(0, 100);
   if (!ids.length) return false;
-  // The company's own (x-known.ts), tried twice (a deploy resets the object)
+  // The company's own (x-known.ts; a person's own account: one of the companies it is shared with), tried twice (a deploy resets the object)
   const names = async (people: string[], bought?: { names: XName[]; accountKey: string }): Promise<XName[]> => {
     if (!env.COMPANY_DO) return [];
-    const ask = () => (companyDo(env, row.company_id) as unknown as { socialXNames(ids: string[], bought?: { names: XName[]; accountKey: string }): Promise<XName[]> }).socialXNames(people, bought);
+    const ask = () => (companyDo(env, usedIn(row)) as unknown as { socialXNames(ids: string[], bought?: { names: XName[]; accountKey: string }): Promise<XName[]> }).socialXNames(people, bought);
     return ask().catch(ask);
   };
   const failed = (what: string) => (e: unknown) => console.log(`x names not ${what}`, String((e as Error)?.name || "error").slice(0, 60));
@@ -234,7 +235,8 @@ export const xInbox: InboxProvider = {
       if (!resumed) break;
       resumed = false;
     }
-    const chat = xchatConfig(env);
+    // (a person's own sign-in is never asked for their DMs)
+    const chat = row.owner_kind === "user" ? null : xchatConfig(env);
     const out: InboxMessage[] = [];
     // The oldest first (an id's length, then its digits)
     const idOf = (t: any) => String(t?.id || "");

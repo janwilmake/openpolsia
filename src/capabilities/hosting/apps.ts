@@ -1009,8 +1009,9 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     const read = platformRead(request.url, request.method);
     const blocked = read ? null : platformRead(request.url, "GET") ? "only GET and HEAD requests reach OpenPolsia's own addresses" : outboundBlockReason(request.url);
     // The phone app asks for a token to call in the browser (phone-browser.ts):
-    // whose app asks is what this sandbox was started with, never its word
-    if (blocked && props.companyId && props.app && request.url.endsWith("/_browser")) {
+    // whose app asks is what this sandbox was started with, never its word.
+    // Or for its people's calendars (calendar/app-calendar.ts)
+    if (blocked && props.companyId && props.app && /\/_(browser|calendar)$/.test(request.url)) {
       const full = props.tier === "paid" ? await this.takeFetch(props) : FREE_OUTBOUND_BLOCKED;
       const res = full ? Response.json({ error: full }, { status: 429 }) : await (await late()).browserToken(request, this.env, props);
       log(`phone:${res.status}`);

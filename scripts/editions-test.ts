@@ -152,7 +152,7 @@ await test("the stable edition puts back what /mcp had: a tool's text, the instr
 await test("the directory: exactly these tools less, nothing else", () => {
   const names = dir.map((t) => t.name);
   assert.deepEqual(all.map((t) => t.name).filter((n) => !names.includes(n)).sort(), DIRECTORY_LISTED_OUT.filter((n) => n !== "connectUnipile").sort());
-  assert.equal(names.length, all.length - 11, "(useApp and research: /mcp/latest only, out of the directory too)");
+  assert.equal(names.length, all.length - 13, "(useApp, research and the calendars: /mcp/latest only, out of the directory too)");
   assert.ok(names.includes("decideApproval"), "approving by voice stays (Jan, 19 Dec 2026)");
   const decisions = dir.find((t) => t.name === "decideApproval")!.inputSchema.properties.decision.enum;
   assert.deepEqual(decisions, ["approve", "reject", "edit", "stopAllowing", "allowAgain"]);

@@ -167,7 +167,7 @@ export const es: Strings = {
     titleNoName: "Tienes una invitación a {company}",
     what: "Trabajad juntos en {company} con {brand}, cada uno con su propia IA.",
     sees: "Tú y tu IA veis y cambiáis sus documentos, apps, correo y datos.",
-    socials: "{company} puede usar las redes sociales que conectes a tu cuenta.",
+    socials: "{company} puede usar las redes sociales que conectes a tu cuenta, y ver cuándo estás libre u ocupado si conectas tu calendario.",
     free: "Unirse es gratis.",
     join: "Unirme a {company}",
     other: "Usar otra cuenta",

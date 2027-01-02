@@ -512,7 +512,7 @@ await test("invite page: Join makes them a member, once; the log says so", async
   const page = await call(ORIGIN + path, { headers: { cookie } });
   assert.equal(page.status, 200);
   const html = await page.text();
-  assert.match(html, /Join Acme\?[\s\S]*Acme can use the social accounts you connect to your account\.[\s\S]*<button/);
+  assert.match(html, /Join Acme\?[\s\S]*Acme can use the social accounts you connect to your account, and see when you're free or busy if you connect your calendar\.[\s\S]*<button/);
   assert.match(html, /owner@example\.com invited you, bob@example\.com, as a member\./);
   assert.match(html, /<form method="post" action="\/invite\/opiv_/);
   const join = await call(ORIGIN + path, { method: "POST", headers: sameSite(cookie) });
@@ -1199,7 +1199,7 @@ await test("transfer: the click moves it: owner, roles, wallet, Stripe onboardin
   const page = await (await call(ORIGIN + path, { headers: { cookie } })).text();
   assert.match(page, /Take over Acme\?/);
   assert.match(page, /Companies are free\. From now on you pay for what it uses/);
-  assert.match(page, /Acme can use the social accounts you connect to your account\.[\s\S]*<button type="submit" class="primary">Take over Acme<\/button>/);
+  assert.match(page, /Acme can use the social accounts you connect to your account, and see when you're free or busy if you connect your calendar\.[\s\S]*<button type="submit" class="primary">Take over Acme<\/button>/);
   mails.length = 0;
   walletFinals.length = 0;
   const done = await takeOver(path, cookie);
@@ -1946,7 +1946,7 @@ await test("email link: opening it (a mail scanner too) only shows a button; ano
     const html = await page.text();
     assert.match(html, /Join Echo\?/);
     assert.match(html, /Sign in as erin@example\.net to join Echo\.</);
-    assert.match(html, /Echo can use the social accounts you connect to your account\./);
+    assert.match(html, /Echo can use the social accounts you connect to your account, and see when you're free or busy if you connect your calendar\./);
     const raw = new URL(erinLink).searchParams.get("link")!;
     assert.match(html, new RegExp(`<form method="post" action="${erinInvite}"><input type="hidden" name="link" value="${raw}"><div class="actions"><button type="submit" class="primary" name="intent" value="email-signin">Sign in and join Echo</button>`));
     assert.equal(page.headers.get("referrer-policy"), "no-referrer");

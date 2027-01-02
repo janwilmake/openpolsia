@@ -20,6 +20,7 @@ export default {
   bufferMinutes: 10, // kept free before and after every booking and busy time
   minNoticeHours: 12, // no bookings sooner than this
   daysAhead: 21,
+  calendar: null, // true: the owner's own calendars (connected on their account page) block times and get each booking; someone else's: their email
   // Weekly hours in the founder's time zone; a day left out takes no bookings
   hours: {
     mon: ["09:00-12:00", "13:00-17:00"],

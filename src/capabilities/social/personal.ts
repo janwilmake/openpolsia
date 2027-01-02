@@ -19,7 +19,8 @@
 //   row in hand, says which company uses it now: its files, its log.
 // - The same account also connected as a company's own: that company uses its
 //   own connection while it works and lists it once (onePerAccount).
-// - Its comments and DMs aren't read (inbox.ts reads companies' own rows).
+// - Its comments and messages come into a company's inbox only where its
+//   person shares them, per account and company (inbox-share.ts).
 // - A person who leaves: their scheduled posts there are cancelled
 //   (personalLeft); the account stays theirs. Disconnected, or their account
 //   deleted: gone everywhere, its tokens revoked (social.ts).
@@ -65,7 +66,7 @@ export const SHARED_WITH = sharedWith("it");
 export const ALL_SHARED_WITH = sharedWith("them");
 export const SHARED_ENDS = "To stop: disconnect the account, or leave the company.";
 /** Said before somebody joins a company (the invite's page and its emailed sign-in) */
-export const JOIN_SHARES = (company: string) => `${company} can use the social accounts you connect to your account.`;
+export const JOIN_SHARES = (company: string) => `${company} can use the social accounts you connect to your account, and see when you're free or busy if you connect your calendar.`;
 
 /** The companies a user owns or is in now */
 export async function companiesOf(db: D1Database, userId: string): Promise<string[]> {

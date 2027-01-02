@@ -567,7 +567,7 @@ async function actsOf(db: D1Database, tool: string, args: Record<string, any>, a
   const error = String(v.error || "");
   if (tool === "phoneNumber") {
     const over = args.action === "buy" ? error.match(OVER_PURCHASE_LIMIT) : null;
-    const keep = ["number", "type", "app", "addressSid", "bundleSid"].filter((k) => typeof args[k] === "string" && args[k]);
+    const keep = ["number", "numberName", "type", "app", "addressSid", "bundleSid"].filter((k) => typeof args[k] === "string" && args[k]);
     return over ? [{ k: "phone", company, args: Object.fromEntries(keep.map((k) => [k, args[k].trim()])), cents: cents(over[1]) }] : [];
   }
   const repo = args.public === true ? error.match(/^(\S+) holds all of the company's documents:/) : null;

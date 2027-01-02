@@ -167,7 +167,7 @@ export const nl: Strings = {
     titleNoName: "Je bent uitgenodigd voor {company}",
     what: "Werk samen aan {company} op {brand}, ieder met je eigen AI.",
     sees: "Jij en je AI zien en wijzigen de documenten, apps, e-mail en gegevens.",
-    socials: "{company} kan de socials gebruiken die je aan je account koppelt.",
+    socials: "{company} kan de socials gebruiken die je aan je account koppelt, en ziet wanneer je vrij of bezet bent als je je agenda koppelt.",
     free: "Meedoen is gratis.",
     join: "Doe mee met {company}",
     other: "Gebruik een ander account",

@@ -90,7 +90,7 @@ export async function expandPaywall(
 
 // ---------- The funnel's events ----------
 
-export type FunnelKind = "site_live" | "paywall" | "start_ai" | "start_install" | "start_socials" | "socials_held" | "stuck" | "voice" | "interview_ai" | "ai_missing" | "interview_connect" | "first_plan" | "start_fetched" | "first_post" | "orders_read" | "dm_links";
+export type FunnelKind = "site_live" | "paywall" | "start_ai" | "start_install" | "start_socials" | "socials_held" | "socials_share" | "calendar_share" | "stuck" | "voice" | "interview_ai" | "ai_missing" | "interview_connect" | "first_plan" | "start_fetched" | "first_post" | "orders_read" | "dm_links";
 
 /** One funnel step for a founder (funnel_event: first and last time, and
  *  how often). The old plan's kinds (checkout, trial_started, paid,
