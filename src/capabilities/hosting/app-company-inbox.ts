@@ -123,9 +123,10 @@ export async function readSocial(ctx: ToolContext, before: PageCursor | null) {
   const own = new Set([...accounts.values()].map((a) => `${a.network}:${a.account_id}`));
   const personal = (await usableAccounts(ctx.db, ctx.companyId)).filter((a) => a.owner_kind === "user" && !own.has(`${a.network}:${a.account_id}`));
   const shownAs = (a: AccountRow & { label: string }) => ({ key: a.account_key, network: a.network, label: a.label, name: accountName(a), ...whatsappNumber(a.network, a.account_key, a) });
+  const theirs = (a: AccountRow & { label: string }, read: boolean) => ({ ...shownAs(a), read, personal: true });
   return {
     messages,
-    accounts: [...[...accounts.values()].map((a) => (a.owner_kind === "user" ? { ...shownAs(a), personal: true, read: true } : shownAs(a))), ...[...accountsMap(personal).values()].map((a) => ({ ...shownAs(a), personal: true, read: false }))],
+    accounts: [...[...accounts.values()].map((a) => (a.owner_kind === "user" ? theirs(a, true) : shownAs(a))), ...[...accountsMap(personal).values()].map((a) => theirs(a, false))],
     cursor: rows.length > page.length && last ? cursorOf({ at: last.received_at, id: last.id }) : null
   };
 }
