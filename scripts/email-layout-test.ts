@@ -271,7 +271,8 @@ await test("preheader, why and button text are escaped; none without them", () =
 
 /** Email by another door than sendPlatformEmail, and why its HTML isn't in our look */
 const OTHER_DOORS: Record<string, string> = {
-  "src/capabilities/email/mail.ts": "the doors themselves; a company's own mail (sendMail, reply cards) is text",
+  "src/capabilities/email/mail.ts": "the doors themselves",
+  "src/capabilities/email/company-send.ts": "a company's own mail (sendMail, reply cards, our mail app) is text",
   "src/capabilities/email/app-mail.ts": "an app's own mail to its visitors, in the app's look",
   "src/capabilities/email/inbound-mail.ts": "a company's received mail forwarded to its founder, as text",
   "src/capabilities/email/mail-test.ts": "setupEmail test: one plain test mail from the company's own address to our test inbox (the mail in goes by sendPlatformEmail)",

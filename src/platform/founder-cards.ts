@@ -9,7 +9,7 @@
 // asking: a live grant of the owner over MCP.
 import { decideCard, editCard, type Card, type CardActions, type CardEdits, type PostPublisher, type SiteRef } from "./cards";
 import type { MailSender } from "../capabilities/email/mail";
-import { DRAFT_CHANGED, draftVersion } from "../capabilities/email/mail-draft";
+import { DRAFT_CHANGED, MORE_UNSEEN, draftVersion, needsCard } from "../capabilities/email/mail-draft";
 
 export interface FounderCardDeps {
   /** The company's mail sender (an approved email_reply is sent with it) */
@@ -60,6 +60,10 @@ export async function founderCard(d: FounderCardDeps, id: string, op: "decide" |
   if (typeof b.seen === "string") {
     const row = [...d.sender.sql.exec("SELECT payload FROM card WHERE id = ? AND status = 'pending'", id)][0] as { payload: string } | undefined;
     if (row && draftVersion(JSON.parse(row.payload || "{}")) !== b.seen) return { status: 400, body: { error: DRAFT_CHANGED } };
+  } else if (b.action === "approve") {
+    // ... and without that proof, nobody and no file the founder may not have seen (mcp-apps.ts decide says it first)
+    const row = [...d.sender.sql.exec("SELECT origin, payload FROM card WHERE id = ? AND kind = 'email_reply'", id)][0] as { origin: string; payload: string } | undefined;
+    if (row && needsCard(row.origin, JSON.parse(row.payload || "{}"))) return { status: 400, body: { error: MORE_UNSEEN } };
   }
   const out = await decideCard(
     d.sender,

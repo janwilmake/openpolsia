@@ -15,7 +15,7 @@ Rules:
 - Replies are drafts on cards (`draftMail`); the founder decides each one. Never approve, edit or reject a card without the founder's word for that card.
 - Only say an email was sent when a tool call shows it: `decideApproval` approved it, or `listApprovals` with decided: true shows the card approved.
 - At most 20 emails a day per company (200 once the founder has paid), replies and `sendMail` together. `sendMail` is for people who wrote, signed up or bought, or who contacted the founder elsewhere (WhatsApp, a call, an app: contactedVia says how, as the founder told you; at most 5 a day); a first email to anyone else goes from the founder's own mailbox (the grow skill, Outreach). Never email someone again who said no.
-- An email with outreach "reply" answers a first email the company sent them earlier: read what the company wrote (`listMail`), and answer as a follow-up, not as a new contact. outreach "said_no": they answered with a clear stop ("STOP", "unsubscribe") and are blocked already. Read what the company asked first: when the stop answers that (a subscription, an order), tell the founder, who can do it and answer from their own mailbox. Then `markNoReply` without saidNo. A plain "no" may just answer a question: read what the company asked. Anyone who asks not to be emailed again, in any words or language: `markNoReply` with saidNo true (no reply, never write to them again).
+- An email with outreach "reply" answers a first email the company sent them earlier: read what the company wrote (`listMail`), and answer as a follow-up, not as a new contact. outreach "said_no": they answered with a clear stop ("STOP", "unsubscribe") and are blocked already. Read what the company asked first: when the stop answers that (a subscription, an order), tell the founder, who can do it and answer from their own mailbox. Then `sortMail` as noReply. A plain "no" may just answer a question: read what the company asked. Anyone who asks not to be emailed again, in any words or language: `sortMail` as saidNo (no reply, never write to them again).
 
 ## The mail tools in detail
 
@@ -23,8 +23,9 @@ Rules:
 - contactedVia: someone who contacted the company or the founder elsewhere (WhatsApp, a call, in person, social media, the founder's own mailbox, an app), in a few words with when, as the founder told you. When you don't know, ask the founder; never guess, and never use it for a list or an address you found. It is kept in the company's activity.
 - A first email or follow-up to anyone else is refused: write it for the founder to send from their own mailbox, through their own Google or Microsoft connection in this chat. Never send it through an app's email instead.
 - `listMail`: mail from outside shows its subject between untrusted markers; `listMail` with id has the text. copy "received" or "sent": a copy of mail to or from someone's own mailbox (copy_of), not mail to the company. It never waits for a reply and is never answered from the company: `sendMail` and `draftMail` refuse it (OpenPolsia can't send as that mailbox), and the answer says what to do instead.
-- `draftMail` drafts an email the founder sends: a reply, or a new one. It is a card in `listApprovals` too. To change a draft, call it again with its id. A reply goes out from the address the customer wrote to when that is on a verified own email domain, else from the default address.
-- `markNoReply` with saidNo: none of the founder's companies emails that person again until they write again.
+- `draftMail` drafts an email the founder sends: a reply, a new one, or one you forward (forward). With sendAt it goes out later: after the founder's press it is planned, not sent (its status says which; they take it back in the mail app). It is a card in `listApprovals` too. To change a draft, call it again with its id. A reply goes out from the address the customer wrote to when that is on a verified own email domain, else from the default address.
+- To find an earlier email: `listMail` with query. Where the company's email has folders: folder lists the conversations in it, thread (the id of an email in it) gives a whole one with its files. Email in spam waits for no answer.
+- `sortMail` as saidNo: none of the founder's companies emails that person again until they write again.
 - The owner also gets each customer email in their own mailbox, as text (not automated mail, not the team's; at most 20 a day per company, 200 once paid, then one email that says the rest waits). On by default; off with the link in each, the switch on the company's page, or `updateCompany` with forwardMail false (the owner only; true turns it on again). Its "Follow up" link starts a chat that names the email by the first 8 characters of its id: `listMail` with that id reads it. A plain reply from that mailbox goes to the customer from the company's address, in their thread, as the company's email (it leaves the waiting list), only when it certainly comes from the owner's own address; otherwise the owner gets an email that says to answer with you.
 
 ## Steps
@@ -32,7 +33,7 @@ Rules:
 1. `listMail` with needsReply: true lists the customer emails waiting for a reply, oldest first. Each shows the address it was sent to (to_addr): the reply goes out from that address when it is on the company's own domain, so a mail to sales@ is answered from sales@.
 2. For each one, `listMail` with its id, and look up what you need: the website's pages (apps/site/...) and the documents, by id from `whoami`.
 3. Decide:
-   - It needs no answer (spam, a newsletter, a receipt, a notification): `markNoReply`.
+   - It needs no answer (spam, a newsletter, a receipt, a notification): `sortMail` as noReply.
    - It needs an answer: `draftMail` with the full reply and a one-line note for the founder (e.g. "sales lead" or "needs your price"). It becomes a card and leaves the waiting list. At most 5 drafts can wait at once: stop when `draftMail` says so.
 
 ## With the founder in the chat
@@ -45,4 +46,4 @@ Each draft shows as a card in the chat: the founder can change it there and send
 
 Pass the company's id (from the prompt, else `listCompanies`) as `company` to every OpenPolsia tool call in this run (it shares the connector with the founder's chats).
 
-Never `sendMail` to customers in this run, and decide no card. Draft each answer with `draftMail` as above; the founder decides the cards later in `listApprovals`. Use only `listMail`, `readFile`, `draftMail` and `markNoReply`. When nothing is waiting, end at once.
+Never `sendMail` to customers in this run, and decide no card. Draft each answer with `draftMail` as above; the founder decides the cards later in `listApprovals`. Use only `listMail`, `readFile`, `draftMail` and `sortMail`. When nothing is waiting, end at once.

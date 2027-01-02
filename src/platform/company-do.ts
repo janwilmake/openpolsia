@@ -28,7 +28,7 @@ import {
   trafficDays,
   trafficKeptFrom
 } from "../capabilities/analytics/analytics";
-import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, tellOutreachCards, cardActionOf, POST_UPLOAD_SQL, nextScheduledPostAt, nextUploadAt, postDueScheduled, stepUploads, type SiteRef } from "./cards";
+import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, tellOutreachCards, cardActionOf, POST_UPLOAD_SQL, nextMailAt, nextScheduledPostAt, nextUploadAt, postDueScheduled, stepUploads, type SiteRef } from "./cards";
 import { MAIL_RECORD_SQL, addReplyCounts, clearMailRecord, copyMailRecord, mailCopyAt, mailRecordOf, recordEvent, recordReplied, recordUnsubscribed } from "../capabilities/email/mail-record";
 import { MAILBOX_COMPANY, sendPlatformEmail, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
@@ -852,7 +852,10 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) return { error: "This company has no apps.", status: 404 };
     const { runAppCompany } = await late();
     const deps = await this.mcpDeps();
-    return runAppCompany({ ...deps, apps: this.apps }, { app: String(app), env: this.envOf(env), creds: creds && typeof creds === "object" ? creds : { pass: null, agentPass: null, method: "GET", upgrade: null, origin: null, host: null, site: null, mode: null }, op: String(op), args: Array.isArray(args) ? args : [] });
+    const out = await runAppCompany({ ...deps, apps: this.apps }, { app: String(app), env: this.envOf(env), creds: creds && typeof creds === "object" ? creds : { pass: null, agentPass: null, method: "GET", upgrade: null, origin: null, host: null, site: null, mode: null }, op: String(op), args: Array.isArray(args) ? args : [] });
+    // (an email to send later)
+    if (op === "sendMail") await this.ensureAlarm();
+    return out;
   }
 
   // --- Email from the apps (app-mail.ts): AppGateway, the Resend webhook,
@@ -1439,6 +1442,7 @@ export class CompanyDO extends DurableObject<Env> {
     const { adsCardActions, docImage, postRuleCardActions, repoCardActions, socialPublisher, socialReplyCardActions, stripeCardActions } = await late();
     const sql = this.ctx.storage.sql;
     const companyId = async () => request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || null;
+    const id = (await companyId()) || undefined;
     return {
       sender: {
         sql,
@@ -1447,9 +1451,10 @@ export class CompanyDO extends DurableObject<Env> {
         companyName: request.headers.get("x-company-name") || ((await this.ctx.storage.get("companyName")) as string) || "Open Polsia",
         mailDryRun: await this.isEvalCompany(),
         db: this.env.DB,
-        companyId: (await companyId()) || undefined,
+        companyId: id,
         userEmail: ((await this.ctx.storage.get("userEmail")) as string) || undefined,
-        env: this.env
+        env: this.env,
+        ...(id ? { files: { env: this.env, sql, companyId: id, onSize: (d: number) => this.apps.noteFilesDelta(d), later: (work: Promise<void>) => this.ctx.waitUntil(work) } } : {})
       },
       site: () => this.site(request),
       // Approving a post card posts it from the company's connected accounts (social.ts)
@@ -2067,13 +2072,15 @@ export class CompanyDO extends DurableObject<Env> {
    *  the posts are still due, and the alarm would come back every second */
   private postsWaitUntil = 0;
 
-  /** When the next scheduled post is due, or the next step of a video that
+  /** When the next scheduled post or planned email is due, or the next step of a video that
    *  goes ahead of its post (ms), or null. */
   private nextPostAt(): number | null {
     const at = nextScheduledPostAt(this.ctx.storage.sql);
-    const next = Math.min(at === null ? Infinity : Math.max(at, this.postsWaitUntil), this.uploadAt() ?? Infinity);
+    const next = Math.min(at === null ? Infinity : Math.max(at, this.postsWaitUntil), this.uploadAt() ?? Infinity, this.mailAt());
     return next < Infinity ? next : null;
   }
+  private mailWaitUntil = 0;
+  private mailAt = () => Math.max(nextMailAt(this.ctx.storage.sql) ?? Infinity, this.mailWaitUntil);
   private uploadsWaitUntil = 0;
   private uploadAt(): number | null {
     const at = nextUploadAt(this.ctx.storage.sql);
@@ -2457,7 +2464,9 @@ export class CompanyDO extends DurableObject<Env> {
 
     // POST /emails — insert an inbound email (mailbox.ts)
     if (url.pathname === "/emails" && request.method === "POST") {
-      const { answer, block, heard } = (await late()).storeInbound(sql, await request.json());
+      const { storeInbound, keepFiles } = await late();
+      const { answer, block, heard, files } = storeInbound(sql, await request.json());
+      if (files) this.ctx.waitUntil(this.companyIdNow().then((companyId) => keepFiles({ env: this.env, companyId, sql, onSize: (d) => this.apps.noteFilesDelta(d) }, answer.id)));
       if (block) await this.blockForFounder(block.address, block.reason).catch((e) => console.error("outreach reply check failed", String(e).slice(0, 200)));
       if (heard) this.countReply(heard);
       return Response.json(answer);
@@ -2928,6 +2937,13 @@ export class CompanyDO extends DurableObject<Env> {
     } catch (e) {
       this.postsWaitUntil = Date.now() + POSTS_RETRY_MS;
       console.error("scheduled posts failed", String(e).slice(0, 200));
+    }
+    // The mail app's planned emails (mailbox-send.ts)
+    try {
+      if (this.mailAt() <= Date.now()) await (await late()).sendPlannedMail(await this.mcpDeps(), this.apps);
+    } catch (e) {
+      this.mailWaitUntil = Date.now() + POSTS_RETRY_MS;
+      console.error("planned emails failed", String(e).slice(0, 200));
     }
     const nextPost = this.nextPostAt();
     if (nextPost !== null) {

@@ -29,6 +29,8 @@ import { handleMcpFileLink, makeFileLink, FILE_LINK_PATH } from "../src/mcp/mcp-
 import type { McpDeps } from "../src/mcp/mcp-tools";
 import { readFileSync } from "node:fs";
 import { fileObjects } from "./file-index-fakes";
+import { threadMail } from "../src/capabilities/email/mailbox";
+import { noteFiles } from "../src/capabilities/email/mail-files";
 import { APP_COMPANY_TOOL } from "../src/capabilities/hosting/app-company-run";
 import { toolRole } from "../src/platform/tool-roles";
 import { forgetSwitch } from "../src/platform/subprocessors";
@@ -623,7 +625,7 @@ await test("mail: our own company's mail app reads the company's emails for the 
   f.write(`apps/${APP_COMPANY_MAIL.app}/openpolsia.json`, `{"auth": true}`);
   const deployed: any = await f.apps.deploy({ name: APP_COMPANY_MAIL.app, goLive: true }, APP_COMPANY_MAIL.company);
   assert.equal(deployed.error, undefined);
-  f.sql.exec("CREATE TABLE IF NOT EXISTS email (id TEXT PRIMARY KEY, subject TEXT NOT NULL, body TEXT NOT NULL, from_addr TEXT NOT NULL, to_addr TEXT NOT NULL, reply_to TEXT, origin TEXT, created_at TEXT NOT NULL, copy_of TEXT)");
+  f.sql.exec("CREATE TABLE IF NOT EXISTS email (id TEXT PRIMARY KEY, subject TEXT NOT NULL, body TEXT NOT NULL, from_addr TEXT NOT NULL, to_addr TEXT NOT NULL, reply_to TEXT, origin TEXT, created_at TEXT NOT NULL, copy_of TEXT, auth TEXT, needs_reply INTEGER NOT NULL DEFAULT 0)");
   const put = (id: string, at: string, o: Record<string, string> = {}) =>
     f.sql.exec("INSERT INTO email (id, subject, body, from_addr, to_addr, reply_to, origin, created_at, copy_of) VALUES (?, 'Hello', ?, ?, 'hi@firm.example', ?, ?, ?, ?)", id, o.body ?? `text ${id}`, o.from ?? "Ann <ann@x.example>", o.replyTo ?? null, o.origin ?? "external", at, o.copyOf ?? null);
   // (Two at one moment, over the page's edge)
@@ -647,9 +649,13 @@ await test("mail: our own company's mail app reads the company's emails for the 
   card("w3", "email_reply", "rejected", reply);
   card("w4", "decision", "pending", reply);
   card("w5", "email_reply", "pending", "not json");
+  card("w6", "email_reply", "pending", JSON.stringify({ to: "ann@x.example", subject: "S", body: "B", cc: ["bob@y.example"], bcc: ["eve@z.example"], attachments: [{ path: "reports/q3.pdf", name: "q3.pdf", size: 6, v: "r2:1:e" }, null] }));
   // Sent, but a restart put its card back
   card("s1", "email_reply", "pending", reply);
-  assert.deepEqual((await call(OWNER)).data.waiting, [{ id: "w1", to: "ann@x.example", subject: "Re: Hello", body: "Hi Ann", inReplyTo: "long", at: "2026-12-05T10:00:00.000Z" }]);
+  const waiting = (await call(OWNER)).data.waiting;
+  assert.deepEqual(waiting.find((w: any) => w.id === "w1"), { id: "w1", to: "ann@x.example", subject: "Re: Hello", body: "Hi Ann", inReplyTo: "long", at: "2026-12-05T10:00:00.000Z", cc: [], bcc: [], files: [] });
+  assert.deepEqual(waiting.find((w: any) => w.id === "w6"), { id: "w6", to: "ann@x.example", subject: "S", body: "B", inReplyTo: null, at: "2026-12-05T10:00:00.000Z", cc: ["bob@y.example"], bcc: ["eve@z.example"], files: [{ name: "q3.pdf", size: 6 }] });
+  assert.equal(waiting.length, 2);
   const ids = [...one.emails, ...two.emails].map((e: any) => e.id);
   assert.equal(ids.length, APP_COMPANY_MAIL.page + 12);
   assert.equal(new Set(ids).size, ids.length, "each once");
@@ -691,6 +697,69 @@ await test("mail: our own company's mail app reads the company's emails for the 
   // Through the app itself, as the owner
   const shown = await ask("mail", [], { co: f, app: APP_COMPANY_MAIL.app, pass: await passFor(OWNER, { co: f, app: APP_COMPANY_MAIL.app }) });
   assert.equal(shown.data.emails[0].id, "z");
+  // Its files: a download link under the name it came with, for the same person, app and version as mail()
+  noteFiles(f.sql, "z", "r1", [{ id: "a1", name: "Price list.pdf", size: 4 }]);
+  f.sql.exec("UPDATE email_file SET kept = 1");
+  const r2 = new FakeR2();
+  const index = fileObjects(DB);
+  await r2.put("c1/files/mail/z/1.pdf", "%PDF", { httpMetadata: { contentType: "application/pdf" } });
+  const had = f.deps.env;
+  f.deps.env = { ...had, FILES: r2, COMPANY_DO: index.ns } as any;
+  try {
+    assert.deepEqual((await call(OWNER)).data.emails[0].files, [{ n: 1, name: "Price list.pdf", path: "mail/z/1.pdf", size: 4, type: "application/pdf" }]);
+    const file = async (email: string, args: unknown[], app: string = APP_COMPANY_MAIL.app, env: "preview" | "production" = "production") =>
+      (await runAppCompany(f.deps, { app, env, creds: credsOf(new Headers({ cookie: `${COMPANY_PASS.cookie}=${await passFor(email, { co: f, app, env })}`, "sec-fetch-site": "same-origin" }), "GET"), op: "mailFile", args })) as any;
+    const link = (await file(OWNER, ["z", 1])).data;
+    const got = await handleMcpFileLink(new Request(link.url), { BETTER_AUTH_SECRET: SECRET, DB, FILES: r2, COMPANY_DO: index.ns } as any, new URL(link.url));
+    assert.equal(await got.text(), "%PDF");
+    assert.match(got.headers.get("content-disposition")!, /^attachment; filename="Price list\.pdf"/);
+    assert.match(got.headers.get("content-security-policy")!, /sandbox/);
+    for (const who of [ADMIN, MEMBER]) assert.match((await file(who, ["z", 1])).error, /mailFile needs the owner/);
+    for (const [args, status] of [[["z", 2], 404], [["nothing", 1], 404], [["z", "x"], 400], [[], 400]] as const) assert.equal((await file(OWNER, [...args])).status, status);
+    assert.equal((await file(OWNER, ["z", 1], "admin")).status, 404);
+    assert.equal((await file(OWNER, ["z", 1], APP_COMPANY_MAIL.app, "preview")).status, 404);
+    // Not by the calls every member's app has
+    for (const [op, a] of [["listFiles", "mail/"], ["listFiles", "/mail/z/"], ["readFile", "mail/z/1.pdf"], ["fileLink", "mail/z/1.pdf"], ["deleteFile", "mail/z/1.pdf"]]) assert.match((await ask(op, [a], { co: f, app: APP_COMPANY_MAIL.app, pass: await passFor(MEMBER, { co: f, app: APP_COMPANY_MAIL.app }) })).error, /aren't open to apps/, `${op} ${a}`);
+    // Send: the signed-in owner, by a POST from the app's own page; no member, other app, preview, other site, or AI
+    const press = async (email: string, o: { app?: string; env?: "preview" | "production"; method?: string; site?: string; ai?: boolean; op?: string } = {}) => {
+      const t = { co: f, app: o.app ?? APP_COMPANY_MAIL.app, env: o.env };
+      const creds = o.ai
+        ? credsOf(new Headers({ "x-openpolsia-pass": await passFor(email, { ...t, kind: "a", method: "POST" }) }), "POST")
+        : credsOf(new Headers({ cookie: `${COMPANY_PASS.cookie}=${await passFor(email, t)}`, "sec-fetch-site": o.site ?? "same-origin" }), o.method ?? "POST");
+      return (await runAppCompany(f.deps, { app: t.app, env: o.env ?? "production", creds, op: o.op ?? "sendMail", args: [o.op ? "z" : { id: "new1", to: [] }] })) as any;
+    };
+    for (const who of [ADMIN, MEMBER]) assert.match((await press(who)).error, /sendMail needs the owner/);
+    assert.match((await press(OWNER, { ai: true })).error, /only the owner's own press/);
+    assert.equal((await press(OWNER, { method: "GET" })).status, 403);
+    assert.equal((await press(OWNER, { site: "same-site" })).status, 401);
+    assert.equal((await press(OWNER, { app: "admin" })).status, 404);
+    assert.equal((await press(OWNER, { env: "preview" })).status, 404);
+    assert.match((await press(OWNER)).error, /subject/, "the owner: as far as the email itself");
+    // Taking a planned one back: the same; the formatted version: the owner, no AI
+    for (const op of ["cancelMail", "mailHtml"]) {
+      assert.match((await press(ADMIN, { op })).error, /needs the owner/);
+      assert.match((await press(OWNER, { op, ai: true })).error, /only the owner|isn't for an AI/);
+      assert.equal((await press(OWNER, { op, app: "admin" })).status, 404);
+      assert.match((await press(OWNER, { op })).error, /isn't planned|no formatted version/);
+    }
+    assert.match((await press(OWNER, { op: "cancelMail", method: "GET" })).error, /only the owner/);
+    // (stored the way mail is: with its thread)
+    threadMail(f.sql, "z", {});
+    // Moving and read: the owner, in the live mail app
+    const move = async (email: string, args: unknown[], op = "moveMail", app: string = APP_COMPANY_MAIL.app) =>
+      (await runAppCompany(f.deps, { app, env: "production", creds: credsOf(new Headers({ cookie: `${COMPANY_PASS.cookie}=${await passFor(email, { co: f, app })}`, "sec-fetch-site": "same-origin" }), "POST"), op, args })) as any;
+    for (const who of [ADMIN, MEMBER]) assert.match((await move(who, [["z"], "trash"])).error, /moveMail needs the owner/);
+    assert.equal((await move(OWNER, [["z"], "trash"], "moveMail", "admin")).status, 404);
+    for (const bad of [[], [[], "trash"], [["z"], "gone"], [[5], "trash"]]) assert.equal((await move(OWNER, bad)).status, 400);
+    assert.deepEqual((await move(OWNER, [["z"], "archive"])).data, { emails: 1 });
+    await move(OWNER, [["z"]], "markSeen");
+    const moved = (await call(OWNER, [undefined, 1])).data;
+    assert.deepEqual([moved.emails[0].folder, moved.emails[0].seen, moved.changed.map((m: any) => [m.id, m.folder, m.seen])], ["archive", true, [["z", "archive", true]]]);
+    await r2.delete("c1/files/mail/z/1.pdf");
+    assert.match((await file(OWNER, ["z", 1])).error, /was deleted/);
+  } finally {
+    f.deps.env = had;
+  }
 });
 
 // ---------- The inbox app: social messages, texts and calls (app-company-inbox.ts) ----------

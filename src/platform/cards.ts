@@ -4,7 +4,9 @@
 // rejects it on the dashboard, in chat or by email.
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { late } from "../late";
 import { sendCompanyEmail, singleAddress, addressIn, shortHash, replyFromFor, type MailSender } from "../capabilities/email/mail";
+import type { Attached } from "../capabilities/email/mail-attach";
 import { SITES_DOMAIN, SITES_DOMAINS, companyAddress, siteHostOf } from "./hosts";
 import { COLD_MAIL_REFUSAL } from "../capabilities/email/outreach";
 import { copyMarker, copyRefusal, repliedCopy } from "../capabilities/email/copied-mail";
@@ -447,7 +449,11 @@ function normalizePayload(
         subject,
         body,
         ...(inReplyToEmailId ? { inReplyToEmailId } : {}),
-        ...(toOptions.length > 1 ? { toOptions } : {})
+        ...(toOptions.length > 1 ? { toOptions } : {}),
+        // Only on a stored card: draftMail sets them (mail-draft.ts), after its checks; proposeCard can't
+        ...(keepPosted ? Object.fromEntries(["cc", "bcc", "attachments"].filter((k) => Array.isArray(p[k]) && (p[k] as unknown[]).length).map((k) => [k, p[k]])) : {}),
+        ...(keepPosted && p.formatted === true ? { formatted: true } : {}),
+        ...(keepPosted ? Object.fromEntries(["sendAt", "forwardOf"].filter((k) => typeof p[k] === "string" && p[k]).map((k) => [k, p[k]])) : {})
       }
     };
   }
@@ -807,7 +813,7 @@ function applyEdits(sql: any, row: any, edits?: CardEdits): { body: string; payl
     // Keys starting with "_" (like _action) are set by code only
     const allowed = Object.fromEntries(Object.entries(edits.payload).filter(([k]) => !k.startsWith("_")));
     // A call's follow-up goes to its guest only (outreach.ts callGuest)
-    if (row.origin === "meeting" && allowed.to !== undefined && singleAddress(String(allowed.to)) !== payload.to) {
+    if (row.origin === "meeting" && ((allowed.to !== undefined && singleAddress(String(allowed.to)) !== payload.to) || allowed.cc || allowed.bcc)) {
       return { error: "This email goes only to the guest of the call. Write to someone else with a new email." };
     }
     // The founder approves an answer to this very post
@@ -984,19 +990,27 @@ export async function decideCard(
 
   if (row.kind === "email_reply" && action === "approve") {
     if (!move("pending", "sending", null)) return raced();
-    const p = next.payload as { to: string; subject: string; body: string; inReplyToEmailId?: unknown };
+    const p = next.payload as { to: string; subject: string; body: string; inReplyToEmailId?: unknown; cc?: string[]; bcc?: string[]; attachments?: Attached[]; formatted?: boolean; sendAt?: string };
+    const more = { ...(p.cc ? { cc: p.cc } : {}), ...(p.bcc ? { bcc: p.bcc } : {}), ...(p.attachments ? { attached: p.attachments } : {}), ...(p.formatted ? { formatted: true } : {}) };
+    if (p.sendAt) {
+      // Later (draftMail sendAt): it waits with the mail app's planned emails
+      const plan = await late().then((l) => l.planCard(sender, id, { ...p, sendAt: p.sendAt! })).catch((e) => (console.error("card not planned", String(e).slice(0, 200)), { error: "Not sent: something went wrong. Try again in a minute." }));
+      if ("error" in plan) move("sending", "pending", plan.error.slice(0, 1000));
+      else move("sending", "done", `Planned for ${plan.planned}`);
+      return "error" in plan ? { error: plan.error, card: card() } : { card: card() };
+    }
     let sent;
     try {
       // Same card and same text: Resend sends it once, even when it is approved
       // again after a restart. An edited text is a new email.
-      const key = `card-${id}-${await shortHash(`${p.to}\n${p.subject}\n${p.body}`)}`;
+      const key = `card-${id}-${await shortHash(`${p.to}\n${p.subject}\n${p.body}${Object.keys(more).length ? `\n${JSON.stringify(more)}` : ""}`)}`;
       // From the address the customer wrote to, when it is on one of the
       // company's verified own domains; else the default address
       const original = p.inReplyToEmailId ? ([...sql.exec("SELECT to_addr FROM email WHERE id = ?", String(p.inReplyToEmailId))][0] as { to_addr?: string } | undefined) : undefined;
       const from = replyFromFor(original?.to_addr);
       sent = await sendCompanyEmail(
         sender,
-        { to: p.to, subject: p.subject, body: p.body, ...(from ? { from } : {}) },
+        { to: p.to, subject: p.subject, body: p.body, ...more, ...(from ? { from } : {}) },
         { idempotencyKey: key, emailId: id, fromFallback: true, callGuest: row.origin === "meeting", ...(p.inReplyToEmailId ? { inReplyToEmailId: String(p.inReplyToEmailId) } : {}) }
       );
     } catch (e) {
@@ -1513,6 +1527,15 @@ export function nextUploadAt(sql: any): number | null {
   try {
     const r = [...sql.exec("SELECT MIN(next_at) AS at FROM post_upload")][0] as { at: number | null } | undefined;
     return typeof r?.at === "number" ? r.at : null;
+  } catch {
+    return null;
+  }
+}
+/** When the mail app's next planned email goes out (mailbox-send.ts
+ *  sendPlanned), or null */
+export function nextMailAt(sql: any): number | null {
+  try {
+    return ([...sql.exec("SELECT MIN(at) AS at FROM email_plan")][0] as { at: number | null }).at;
   } catch {
     return null;
   }

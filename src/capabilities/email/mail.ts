@@ -45,20 +45,17 @@
 // A reply to a copy of someone's own mailbox (copied-mail.ts) is refused:
 // its recipient and subject answer a received copy, or its card's
 // inReplyToEmailId is a copy.
+import type { Attached } from "./mail-attach";
+import type { FilesAt } from "./mail-files";
 import { late } from "../../late";
-import { requireResend } from "../../platform/dpa-waits";
 import { sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
 import { GATE_GRACE_DAYS } from "../../platform/pricing";
-import { isPaidCompany, paidCeiling, payLifts } from "../../platform/paid-limits";
-import { recordDomain, recordRefused, recordSent } from "./mail-record";
-import { COMPANY_MAIL_KIND, countCompanyMailSent, optOutExtras, recipientGate } from "./outreach";
 
 import { companyAddress, companyAddresses, PLATFORM_DOMAINS, SITES_DOMAINS } from "../../platform/hosts";
 import { DEFAULT_BRAND, brandMail, brandText, companyBrand, type Brand } from "../../platform/brand";
 import type { LaidOutHtml, Look } from "../../platform/email-layout";
 import { firstAddress, singleAddress } from "./address";
-import { copyRefusal, repliedCopy } from "./copied-mail";
 
 /** Max emails a day per company (AI email and approved replies), to protect
  *  deliverability for all. */
@@ -89,7 +86,9 @@ export interface MailSender {
    *  when needed */
   userEmail?: string;
   /** outreach.ts: the opt-out link's secret, the lists' hash key */
-  env?: Partial<Pick<Env, "BETTER_AUTH_SECRET" | "OUTREACH_HASH_KEY">>;
+  env?: Partial<Pick<Env, "BETTER_AUTH_SECRET" | "OUTREACH_HASH_KEY" | "FILES">>;
+  /** Where a card's files are kept beside the email that took them (keepSent) */
+  files?: FilesAt & { later: (work: Promise<void>) => void };
 }
 
 /** The company's own email domain as mail_domain stores it (mail-domain.ts). */
@@ -313,7 +312,8 @@ export function replyFromFor(toAddr: unknown): string | undefined {
 
 export type SendResult =
   | { sent: true; resend_id: string; email_id: string; dryRun?: true; note?: string }
-  | { error: string; details?: string };
+  /** unsure: no clear answer, it may have gone out: again only with the same key and mail */
+  | { error: string; details?: string; unsure?: true };
 
 // ---------- Replies also to the sender's own mailbox ----------
 //
@@ -475,7 +475,7 @@ export function releaseDailyCount(sql: any, kind: string) {
 
 /** Take one place of today's email budget (and drop rows older than a
  *  week); false when it is used up. */
-function reserveMailQuota(sql: any, limit: number): boolean {
+export function reserveMailQuota(sql: any, limit: number): boolean {
   sql.exec("DELETE FROM mail_quota WHERE day < ?", new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10));
   return reserveDailyCount(sql, "mail", limit);
 }
@@ -501,136 +501,38 @@ export async function shortHash(text: string): Promise<string> {
  *  kept in threads, and only its answers name the email they answer */
 export const MAILBOX_COMPANY = "firmkit";
 
-/** Send one email from the company. mail.from: the address to send from
- *  (resolveFrom), refused when the company may not use it; with
- *  opts.fromFallback (a reply) the default address instead. Refused to
- *  someone who never wrote or signed up (outreach.ts recipientGate);
- *  opts.callGuest: the follow-up card of a call; opts.contactedVia: how
- *  they contacted the company or founder elsewhere (sendMail); opts.emailId:
- *  the id it is stored under (a reply card's own, so a draft keeps its id
- *  once it is sent), unless an email has it already. */
-export async function sendCompanyEmail(
-  from: MailSender,
-  mail: { to: string; subject: string; body: string; from?: string },
-  opts: { headers?: Record<string, string>; idempotencyKey?: string; fromFallback?: boolean; inReplyToEmailId?: string; callGuest?: boolean; contactedVia?: string; emailId?: string } = {}
-): Promise<SendResult> {
-  const sql = from.sql;
-  // A company that holds customer data: Resend only with a DPA (subprocessors.ts)
-  const noDpa = from.db && from.companyId ? await requireResend(from.db, from.companyId) : null;
-  if (noDpa) return { error: `Not sent: ${noDpa}` };
-  const rows = await verifiedMailDomains(from.db, from.companyId);
-  const brand = from.brand || (await companyBrand(from.db, from.companyId));
-  let identity = resolveFrom(from.companySlug, rows, mail.from, brand);
-  if ("error" in identity && opts.fromFallback) identity = resolveFrom(from.companySlug, rows, undefined, brand);
-  if ("error" in identity) return { error: `Not sent: ${identity.error}` };
-  let fromAddr = identity.address;
-  if (identity.custom) await recordSentFrom(from.db, from.companyId, fromAddr);
+/** One company email: to one person, or from our own mail app to several
+ *  (to a list, cc, bcc) with files; subject, text, and the address to send
+ *  from (resolveFrom) */
+export interface CompanyMail {
+  to: string | string[];
+  cc?: string[];
+  bcc?: string[];
+  subject: string;
+  body: string;
+  from?: string;
+  files?: { name: string; data: Uint8Array }[];
+  /** A card's files, read when it goes (mail-attach.ts) */
+  attached?: Attached[];
+  /** body is the small Markdown (newsletter.ts): out formatted, and as plain text */
+  formatted?: boolean;
+}
+export interface CompanyMailOptions {
+  /** Only whether it may go to these people, from this address; nothing goes out */
+  check?: true;
+  headers?: Record<string, string>;
+  idempotencyKey?: string;
+  fromFallback?: boolean;
+  inReplyToEmailId?: string;
+  callGuest?: boolean;
+  contactedVia?: string;
+  emailId?: string;
+}
 
-  const to = singleAddress(mail.to);
-  if (!to) return { error: "Not sent: give exactly one valid recipient address." };
-  if (undeliverable(to)) return { error: "Not sent: this address can't receive email." };
-  // A reply to a copy of someone's own mailbox (copied-mail.ts): Firmkit
-  // can't send as that mailbox, and never answers it from the company's
-  const copy = repliedCopy(sql, to, mail.subject, opts.inReplyToEmailId);
-  if (copy) return { error: `Not sent: ${copyRefusal(copy, companyAddress(from.companySlug))}` };
-  const gate = await recipientGate(from, to, { callGuest: opts.callGuest === true, replyTo: opts.inReplyToEmailId, contactedVia: opts.contactedVia });
-  if ("error" in gate) return { error: gate.error };
-  const giveBack = () => {
-    releaseDailyCount(sql, "mail");
-    gate.release?.();
-  };
-  const paid = from.db ? await isPaidCompany(from.db, from.companyId) : false;
-  const limit = paidCeiling(DAILY_EMAIL_LIMIT, paid);
-  if (!reserveMailQuota(sql, limit)) {
-    gate.release?.();
-    return { error: `Not sent: this company already sent ${limit} emails today (the daily limit). Try again tomorrow.${paid ? "" : payLifts(null, false, true)}` };
-  }
-  let body = mail.body;
-  let headers = opts.headers;
-  // Every company email carries its company, so a complaint about it is
-  // known (outreach.ts: the pair is blocked)
-  const tags = from.companyId
-    ? [
-        { name: "op_company", value: from.companyId },
-        { name: "op_kind", value: COMPANY_MAIL_KIND }
-      ]
-    : undefined;
-  if (gate.optOut) {
-    const extras = await optOutExtras(from, to, mail.body);
-    body = extras.body;
-    headers = { ...(headers || {}), ...extras.headers };
-  }
-  const mailbox = from.companySlug === MAILBOX_COMPANY ? await late().catch(() => null) : null;
-  if (mailbox && opts.inReplyToEmailId) {
-    try {
-      headers = { ...headers, ...mailbox.answerHeaders(sql, opts.inReplyToEmailId) };
-    } catch (e) {
-      console.error("answer sent without its thread's headers", String(e).slice(0, 200));
-    }
-  }
-  const kind = gate.elsewhere ? "first_contact" : "reply";
-  const note = gate.optOut ? { note: "OpenPolsia added a link to stop email from the company." } : {};
-  // Replies also to the sender's own mailbox (setReplyCopy)
-  const replyTo: string | string[] | null = identity.replyTo && replyCopyOn(sql, fromAddr) ? [identity.replyTo, fromAddr] : identity.replyTo;
-  const store = async (resendId?: string) => {
-    const used = [...sql.exec("SELECT id FROM email WHERE id = ?", opts.emailId || "")].length;
-    const emailId = (!used && opts.emailId) || crypto.randomUUID();
-    sql.exec(
-      "INSERT INTO email (id, subject, body, from_addr, to_addr, origin, created_at) VALUES (?, ?, ?, ?, ?, 'sent', ?)",
-      emailId,
-      mail.subject,
-      body,
-      fromAddr,
-      to,
-      new Date().toISOString()
-    );
-    try {
-      mailbox?.threadMail(sql, emailId, { resendId, answers: opts.inReplyToEmailId, toAll: [to] });
-    } catch (e) {
-      console.error("email not put in a thread", String(e).slice(0, 200));
-    }
-    if (from.db && !from.mailDryRun) await countCompanyMailSent(from.db, from.companyId);
-    return emailId;
-  };
-
-  if (from.mailDryRun) {
-    return { sent: true, resend_id: "dry-run", email_id: await store(), dryRun: true, ...note };
-  }
-
-  const payload = (address: string, replyTo: string | string[] | null) => ({
-    from: `${from.companyName} <${address}>`,
-    to: [to],
-    subject: mail.subject,
-    text: body,
-    ...(replyTo ? { reply_to: replyTo } : {}),
-    ...(headers ? { headers } : {}),
-    ...(tags ? { tags } : {})
-  });
-  // A brand address whose mail domain isn't (any more) verified at
-  // Resend: from <slug>@openpolsia.app instead (it receives too, so no
-  // Reply-To). The same key within 24 hours is sent only once by Resend
-  const fallback = companyAddress(from.companySlug);
-  const mayFallBack = fromAddr !== fallback && companyAddresses(from.companySlug).includes(fromAddr);
-  const sent = await resendSend(from.resendApiKey, payload(fromAddr, replyTo), opts.idempotencyKey, mayFallBack ? { fallback: payload(fallback, null) } : {});
-  if (sent.fellBack) {
-    console.log(`company email: ${fromAddr.slice(fromAddr.lastIndexOf("@") + 1)} not verified at Resend, sent from ${brandMail(DEFAULT_BRAND).companyMailDomain}`);
-    fromAddr = fallback;
-  }
-  if (!sent.ok && sent.status === 0) {
-    giveBack();
-    return { error: "Failed to send email", details: sent.message };
-  }
-
-  const domain = recordDomain(from.companySlug, fromAddr);
-  if (!sent.ok) {
-    giveBack();
-    recordRefused(sql, kind, domain);
-    return { error: "Failed to send email", details: sent.message };
-  }
-
-  const resendId = sent.id;
-  recordSent(sql, { resendId, kind, domain, to });
-  return { sent: true, resend_id: resendId, email_id: await store(resendId), ...note };
+/** Send one email from the company (company-send.ts, loaded when one is sent). */
+export async function sendCompanyEmail(from: MailSender, mail: CompanyMail, opts: CompanyMailOptions = {}): Promise<SendResult> {
+  const l = await late().catch(() => null);
+  return l ? l.postCompanyEmail(from, mail, opts) : { error: "Not sent: OpenPolsia couldn't send just now. Try again in a minute." };
 }
 
 /** What Resend answered to one send (resendSend). fellBack: sent (or

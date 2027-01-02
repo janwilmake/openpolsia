@@ -14,7 +14,10 @@
 // email shows its own sender, and who may be mailed doesn't look at threads.
 import { addressIn } from "./mail";
 import { outreachInbound, recordContact, type OutreachSuppressReason } from "./outreach";
+import { keepHtml } from "./mail-html";
+import { noteFiles, type ReceivedFile } from "./mail-files";
 import { topicOf } from "./quoted-mail";
+import { arrived, spamWhy } from "./mail-folders";
 
 const MORE_SQL = `CREATE TABLE IF NOT EXISTS email_more (
   id TEXT PRIMARY KEY, -- the email's
@@ -22,7 +25,12 @@ const MORE_SQL = `CREATE TABLE IF NOT EXISTS email_more (
   refs TEXT, -- the Message-IDs it answers, oldest first
   resend_id TEXT, -- of one we sent
   to_all TEXT, -- JSON: every address it went to
-  cc TEXT -- JSON
+  cc TEXT, -- JSON
+  bcc TEXT, -- JSON: of one we sent
+  folder TEXT, -- archive, spam or trash; NULL: the inbox, or Sent (mail-folders.ts)
+  seen_at TEXT, -- read by the owner; one we sent: NULL
+  spam TEXT, -- why it came in as spam
+  changed INTEGER -- when its folder or seen_at last did
 );
 CREATE INDEX IF NOT EXISTS email_more_thread ON email_more (thread);
 CREATE INDEX IF NOT EXISTS email_more_resend ON email_more (resend_id) WHERE resend_id IS NOT NULL;`;
@@ -33,9 +41,14 @@ export interface MailMore {
   refs?: string;
   toAll?: string[];
   cc?: string[];
+  bcc?: string[];
   resendId?: string;
   /** Ours: the id of the email it answers */
   answers?: string;
+  /** The files it came with (mail-files.ts) */
+  files?: ReceivedFile[];
+  /** Its formatted version (mail-html.ts) */
+  html?: string;
 }
 
 /** Message-IDs kept of one email: a thread's first and its last ones */
@@ -102,19 +115,30 @@ const list = (v?: string[]) => (v?.length ? JSON.stringify(v.slice(0, LIST_MAX))
 function put(sql: any, e: MailRow, m: MailMore): void {
   const refs = m.answers ? answering(sql, m.answers) : refsOf(m.refs);
   sql.exec(
-    "INSERT INTO email_more (id, thread, refs, resend_id, to_all, cc) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+    "INSERT INTO email_more (id, thread, refs, resend_id, to_all, cc, bcc) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
     e.id,
     threadOf(sql, e, refs, m.answers),
     refs.join(" ") || null,
     m.resendId || null,
     list(m.toAll),
-    list(m.cc)
+    list(m.cc),
+    list(m.bcc)
   );
 }
 
 const MAIL_ROWS = "SELECT id, subject, from_addr, to_addr, reply_to, origin, created_at FROM email WHERE copy_of IS NULL";
 
-const hasThreads = (sql: any) => rows(sql, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'email_more'").length > 0;
+const hasThreads = (sql: any) => {
+  const made = rows(sql, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'email_more'")[0];
+  // (a table from before we sent to several, or kept folders)
+  const has = (c: string) => new RegExp(`\\b${c}\\b`).test(String(made.sql));
+  if (made && !has("bcc")) sql.exec("ALTER TABLE email_more ADD COLUMN bcc TEXT");
+  if (made && !has("folder")) {
+    for (const c of ["folder TEXT", "seen_at TEXT", "spam TEXT", "changed INTEGER"]) sql.exec(`ALTER TABLE email_more ADD COLUMN ${c}`);
+    sql.exec("UPDATE email_more SET seen_at = ?", new Date().toISOString());
+  }
+  return !!made;
+};
 
 /** The table, and the first time every email there is in its thread, oldest
  *  first (`but`: one that is put in after). Copies of a colleague's own
@@ -127,6 +151,8 @@ export function readyThreads(sql: any, but = ""): void {
     // (one that can't be: a thread of its own, readMail)
     try {
       put(sql, e as MailRow, {});
+      // (what was there before the mail app isn't new)
+      sql.exec("UPDATE email_more SET seen_at = ? WHERE id = ?", new Date().toISOString(), e.id);
     } catch (err) {
       console.error("email not put in a thread", String(err).slice(0, 200));
     }
@@ -188,12 +214,23 @@ export interface InboundRow {
   more?: MailMore;
 }
 
+/** (a filter that fails: the inbox) */
+function spamOr(sql: any, e: InboundRow): string {
+  try {
+    return spamWhy(sql, e);
+  } catch (err) {
+    console.error("an email not checked for spam", String(err).slice(0, 200));
+    return "";
+  }
+}
+
 /** Store an inbound email (POST /emails); block: the address that asked
- *  clearly not to be mailed, heard: the person who wrote, as proved. */
+ *  clearly not to be mailed, heard: the person who wrote, as proved, files:
+ *  it has files to copy (mail-files.ts keepFiles). */
 export function storeInbound(
   sql: any,
   body: InboundRow
-): { answer: { id: string; before?: true; copy?: { of: string; sent: boolean } }; block?: { address: string; reason: OutreachSuppressReason }; heard?: string } {
+): { answer: { id: string; before?: true; copy?: { of: string; sent: boolean } }; block?: { address: string; reason: OutreachSuppressReason }; heard?: string; files?: true } {
   const before = body.received_id && rows(sql, "SELECT id FROM email WHERE received_id = ?", body.received_id)[0];
   if (before) return { answer: { id: String(before.id), before: true } };
   const id = crypto.randomUUID();
@@ -215,27 +252,52 @@ export function storeInbound(
     messageIdOf(body.message_id),
     body.received_id || null
   );
+  let files: { files?: true } = {};
+  let spam = "";
   if (body.more) {
     try {
+      readyThreads(sql, id);
+      if (body.origin === "external" && !copy) spam = spamOr(sql, body);
       threadMail(sql, id, body.more);
+      arrived(sql, id, spam);
     } catch (e) {
       console.error("email not put in a thread", String(e).slice(0, 200));
+      // (a thread of its own: in a folder all the same)
+      try {
+        sql.exec("INSERT INTO email_more (id, thread, folder, spam) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING", id, id, spam ? "spam" : null, spam || null);
+      } catch {}
+    }
+  }
+  if (body.more?.html) {
+    try {
+      keepHtml(sql, id, body.more.html, body.more.files);
+    } catch (e) {
+      console.error("an email's formatted version not kept", String(e).slice(0, 200));
+    }
+  }
+  if (body.more?.files?.length && body.received_id) {
+    try {
+      noteFiles(sql, id, body.received_id, body.more.files);
+      files = { files: true };
+    } catch (e) {
+      console.error("files of an email not noted", String(e).slice(0, 200));
     }
   }
   const answer = { id, ...(copy ? { copy } : {}) };
   // A copy sent from the mailbox is the team's own mail to someone: no
   // contact, no answer to earlier outreach email
-  if (body.origin !== "external" || copy?.sent) return { answer };
+  if (body.origin !== "external" || copy?.sent) return { answer, ...files };
   const contact = typeof body.contact === "string" ? body.contact : "";
   let block;
   try {
     // A person who wrote, as the receiving server proved: known (outreach.ts)
-    if (contact) recordContact(sql, contact, "mail", now);
+    // (not by spam: when the owner takes it out of there, moveMail)
+    if (contact && !spam) recordContact(sql, contact, "mail", now);
     // A clear stop blocks that address for the company and the
     // founder; a reply to earlier outreach email is tagged
     block = outreachInbound(sql, { id, from_addr: body.from_addr, subject: body.subject, body: body.body, needs_reply: !!body.needs_reply }, !!contact).block;
   } catch (e) {
     console.error("outreach reply check failed", String(e).slice(0, 200));
   }
-  return { answer, ...(block ? { block } : {}), ...(contact ? { heard: contact } : {}) };
+  return { answer, ...files, ...(block ? { block } : {}), ...(contact && !spam ? { heard: contact } : {}) };
 }

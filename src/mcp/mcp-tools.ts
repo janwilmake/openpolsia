@@ -241,6 +241,7 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   draftReply: (a) => `drafted a reply to the email ${q(a.emailId, 40)} (a card for you)`,
   // (only its id: the card looked at it again)
   draftMail: (a, out) => (a.emailId ? `drafted a reply to the email ${q(a.emailId, 40)} (a card for you)` : !a.id ? `drafted an email to ${q(out?.to)} (a card for you)` : [a.to, a.subject, a.body, a.note].some((v) => v !== undefined) ? `changed the draft to ${q(out?.to)}` : null),
+  sortMail: (a, out) => (out?.emails ? `sorted ${Number(out.emails)} email${Number(out.emails) === 1 ? "" : "s"}: ${q(a.as, 20)}` : null),
   markNoReply: (a) => `marked the email ${q(a.emailId, 40)} as needing no reply`,
   // Only the name (uploadSecretLink is noted when the value arrives)
   deleteSecret: (a, out) => (out?.deleted ? `deleted the secret ${q(String(a.name ?? "").trim().toUpperCase())}${out.level ? ` (${short(out.level, 40)})` : ""}` : null),

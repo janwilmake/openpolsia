@@ -1,4 +1,4 @@
-// Who a company's email may go to (sendCompanyEmail in mail.ts: sendMail and
+// Who a company's email may go to (sendCompanyEmail, company-send.ts: sendMail and
 // approved reply cards). There is no cold email: our mail provider forbids
 // it, and one shared account sends everyone's mail. A first email or a
 // follow-up to someone who never wrote to the company, signed up or
@@ -259,7 +259,7 @@ function lastHuman(sql: any, key: string): string | null {
 
 /** The domains an address key's mail can come from. (Looked up with instr:
  *  a LIKE pattern of over 50 bytes is an error in a company's SQLite.) */
-function mailDomains(key: string): string[] {
+export function mailDomains(key: string): string[] {
   const domain = key.slice(key.lastIndexOf("@") + 1);
   return domain === "gmail.com" ? ["gmail.com", "googlemail.com"] : [domain];
 }
@@ -614,8 +614,8 @@ export async function optOutExtras(s: OutreachSender, to: string, body: string):
 
 /** A company email went out: counted in the shared breaker's
  *  numbers too (its bounces and complaints are, app-mail.ts). Never throws. */
-export function countCompanyMailSent(db: D1Database, companyId: string | undefined): Promise<unknown> {
-  return countMailStat(db, "apps", "sent", Date.now(), 1, companyId).catch((e) => console.log("company mail stat failed", String(e).slice(0, 120)));
+export function countCompanyMailSent(db: D1Database, companyId: string | undefined, people = 1): Promise<unknown> {
+  return countMailStat(db, "apps", "sent", Date.now(), people, companyId).catch((e) => console.log("company mail stat failed", String(e).slice(0, 120)));
 }
 
 /** An event of the Resend webhook for one of the company's emails

@@ -901,15 +901,34 @@ export interface AppMailEvent {
  *  never carries it (its tags are OpenPolsia's). */
 export const NEWSLETTER_KIND = "newsletter";
 
-/** Our tags on an event (op_company, op_app, op_env): Resend sends them as
- *  an object, or as [{name, value}]. */
-export function eventTags(tags: unknown): { companyId: string; app: string; env: AppEnv; newsletter?: true } | null {
+/** Whose mailbox an event is about, or "". Of an email to several people
+ *  (the tag op_many, company-send.ts manyTag) Resend's `to` is documented as
+ *  the affected address, but may be the email's own `to`: then it isn't
+ *  known, and nobody is blocked for it (Resend itself keeps its list, so the
+ *  next email to them alone says it). */
+async function bouncedOf(d: { to?: unknown; tags?: unknown }): Promise<string> {
+  const list = Array.isArray(d.to) ? d.to : [d.to];
+  const to = singleAddress(String(list[0] || ""));
+  const [, n, first] = /^(\d+)-(\w+)$/.exec(tagMap(d.tags).op_many || "") ?? [];
+  if (!n || !to) return to;
+  return list.length === 1 && (Number(n) > 1 || (await shortHash(to.toLowerCase())) !== first) ? to : "";
+}
+
+/** An email's tags as Resend's webhook gives them: a list, or an object */
+function tagMap(tags: unknown): Record<string, string> {
   const map: Record<string, string> = {};
   if (Array.isArray(tags)) {
     for (const t of tags) if (t && typeof t.name === "string" && typeof t.value === "string") map[t.name] = t.value;
   } else if (tags && typeof tags === "object") {
     for (const [k, v] of Object.entries(tags)) if (typeof v === "string") map[k] = v;
   }
+  return map;
+}
+
+/** Our tags on an event (op_company, op_app, op_env): Resend sends them as
+ *  an object, or as [{name, value}]. */
+export function eventTags(tags: unknown): { companyId: string; app: string; env: AppEnv; newsletter?: true } | null {
+  const map = tagMap(tags);
   const companyId = map.op_company || "";
   const app = map.op_app || "";
   const env = map.op_env;
@@ -920,35 +939,20 @@ export function eventTags(tags: unknown): { companyId: string; app: string; env:
 /** The company of a forwarded inbound email (tags op_company and op_kind
  *  forward, mail-routes.ts), or null. */
 export function forwardTag(tags: unknown): string | null {
-  const map: Record<string, string> = {};
-  if (Array.isArray(tags)) {
-    for (const t of tags) if (t && typeof t.name === "string" && typeof t.value === "string") map[t.name] = t.value;
-  } else if (tags && typeof tags === "object") {
-    for (const [k, v] of Object.entries(tags)) if (typeof v === "string") map[k] = v;
-  }
+  const map = tagMap(tags);
   return map.op_kind === FORWARD_KIND && /^[A-Za-z0-9-]{1,64}$/.test(map.op_company || "") ? map.op_company : null;
 }
 
 /** The company of a forward to its owner (owner-mail.ts OWNER_MAIL_KIND), or null */
 export function ownerMailTag(tags: unknown): string | null {
-  const map: Record<string, string> = {};
-  if (Array.isArray(tags)) {
-    for (const t of tags) if (t && typeof t.name === "string" && typeof t.value === "string") map[t.name] = t.value;
-  } else if (tags && typeof tags === "object") {
-    for (const [k, v] of Object.entries(tags)) if (typeof v === "string") map[k] = v;
-  }
+  const map = tagMap(tags);
   return map.op_kind === "owner_mail" && /^[A-Za-z0-9-]{1,64}$/.test(map.op_company || "") ? map.op_company : null;
 }
 
 /** The company of a company email (tags op_company and op_kind mail, or
  *  outreach: earlier outreach email, outreach.ts), or null. */
 export function companyMailTag(tags: unknown): string | null {
-  const map: Record<string, string> = {};
-  if (Array.isArray(tags)) {
-    for (const t of tags) if (t && typeof t.name === "string" && typeof t.value === "string") map[t.name] = t.value;
-  } else if (tags && typeof tags === "object") {
-    for (const [k, v] of Object.entries(tags)) if (typeof v === "string") map[k] = v;
-  }
+  const map = tagMap(tags);
   return (map.op_kind === COMPANY_MAIL_KIND || map.op_kind === OUTREACH_KIND) && /^[A-Za-z0-9-]{1,64}$/.test(map.op_company || "") ? map.op_company : null;
 }
 
@@ -1005,10 +1009,10 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
   // suppression and complaint of the shared account, and a company's email
   // goes to its DO: the pair is blocked
   if (hardBounce || complaint || type === "email.suppressed") {
-    const to = singleAddress(String((Array.isArray(d.to) ? d.to[0] : d.to) || ""));
+    const to = await bouncedOf(d);
     if (to && !(complaint && ownerMailOf)) await platformSuppress(env, to, complaint ? "complained" : type === "email.suppressed" || !countedBounce ? "suppressed" : "bounced");
     const company = companyMailTag(d.tags);
-    if (company) {
+    if (company && to) {
       try {
         await outreachDoor(env, company).outreachEvent({
           type: complaint ? "complained" : type === "email.suppressed" ? "suppressed" : "bounced",

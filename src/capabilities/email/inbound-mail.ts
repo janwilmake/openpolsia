@@ -84,6 +84,8 @@ import { companyBrand, type Brand } from "../../platform/brand";
 import { mailBody, textOfHtml } from "../../platform/ideas/mime";
 import { OUTBOUND_EVENT_TYPES, appMailOff, breakerTripped, handleOutboundEvent } from "./app-mail";
 import { outreachDoor } from "./outreach";
+import { receivedFiles, type ReceivedFile } from "./mail-files";
+import { HTML_CHARS } from "./mail-html";
 import { copyOf, copyRecipients, headerAddresses, type CopyInfo } from "./copied-mail";
 import { FORWARD_HEADER, forwardToOwner } from "./owner-mail";
 import { addressKey } from "./mail";
@@ -109,8 +111,15 @@ export interface InboundMail {
   /** Decoded, one line */
   subject: string;
   text: string;
-  /** The names of its attachments: the files themselves aren't kept */
+  /** The names of its attachments: the files themselves are kept only for a
+   *  company with a mail app (files) */
   attachments?: string[];
+  /** Resend: its files, also the pictures in its text (Cloudflare's route: not kept) */
+  files?: ReceivedFile[];
+  /** Resend: its formatted version, kept only for a company with a mail app */
+  html?: string;
+  /** The inbox keeps its files (mailbox.ts) */
+  filesKept?: boolean;
   headers: HeaderGetter;
   messageId: string;
   references: string;
@@ -547,6 +556,8 @@ export async function handleInboundMail(
   // an empty one (<>, a bounce) is automated
   const automated = isAutomatedEmail(mail.headers, mail.envelopeFrom ?? addressIn(mail.from), own, mail.subject);
   const body = mail.text || "(empty)";
+  // A company with a mail app (mailbox.ts)
+  const mailbox = company.slug === MAILBOX_COMPANY && !copy;
   // Our own forward to the owner, sent back here by a mailbox that copies
   // all its mail to the company: what it says is in the inbox already
   if (mail.headers.get(FORWARD_HEADER) === company.id && own.includes(addressIn(mail.from))) return { fromFounder: false, automated: true };
@@ -579,8 +590,8 @@ export async function handleInboundMail(
         ...(mail.messageId ? { message_id: mail.messageId.trim() } : {}),
         ...(mail.receivedId ? { received_id: mail.receivedId } : {}),
         // Its thread, and who else got it (mailbox.ts)
-        ...(company.slug === MAILBOX_COMPANY && !copy
-          ? { more: { refs: `${mail.references} ${mail.headers.get("in-reply-to") || ""}`, toAll: headerAddresses(mail.headers.get("to")), cc: headerAddresses(mail.headers.get("cc")) } }
+        ...(mailbox
+          ? { more: { refs: `${mail.references} ${mail.headers.get("in-reply-to") || ""}`, toAll: headerAddresses(mail.headers.get("to")), cc: headerAddresses(mail.headers.get("cc")), files: mail.files, html: mail.html } }
           : {})
       })
     })
@@ -606,7 +617,7 @@ export async function handleInboundMail(
   // off, or a rule sends this address elsewhere. It is in the inbox already:
   // what goes wrong here stops nothing
   if (!automated && !fromFounder && !fromMember && !copy && !opts.ruled && emailId && env.RESEND_API_KEY && env.BETTER_AUTH_SECRET && !(before && (await env.DB.prepare(`SELECT 1 AS x FROM mail_inbound_seen WHERE email_id = ?`).bind(did("owner")).first().catch(() => null)))) {
-    const sent = forwardToOwner({ DB: env.DB, RESEND_API_KEY: env.RESEND_API_KEY, BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET, APP_MAIL_OFF: env.APP_MAIL_OFF }, company.id, mail, emailId).then(
+    const sent = forwardToOwner({ DB: env.DB, RESEND_API_KEY: env.RESEND_API_KEY, BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET, APP_MAIL_OFF: env.APP_MAIL_OFF }, company.id, { ...mail, filesKept: mailbox && !!mail.files?.length }, emailId).then(
       async (r) => {
         console.log("mail to the owner:", r);
         if (mail.receivedId) await note("owner").catch(() => null);
@@ -738,7 +749,7 @@ export interface ResendReceivedEmail {
   headers?: Record<string, string | string[] | null | undefined> | null;
   message_id?: string | null;
   authentication?: { spf?: string | null; dkim?: string | null; dmarc?: string | null } | null;
-  attachments?: { filename?: string | null; content_id?: string | null; content_disposition?: string | null; size?: number | null }[] | null;
+  attachments?: { id?: string | null; filename?: string | null; content_id?: string | null; content_disposition?: string | null; size?: number | null }[] | null;
   /** Where the original message is, for an hour (app-email.ts) */
   raw?: { download_url?: string | null } | null;
 }
@@ -767,6 +778,8 @@ export function fromResend(e: ResendReceivedEmail, to: string): InboundMail {
     subject: decodeMimeWords(String(e.subject || headers.get("subject") || "")).replace(/[\r\n]+\s*/g, " ").trim() || "(no subject)",
     text: text.trim().slice(0, 200_000),
     ...(files.length ? { attachments: files } : {}),
+    files: receivedFiles(e.attachments),
+    ...(typeof e.html === "string" && e.html.length <= HTML_CHARS ? { html: e.html } : {}),
     headers,
     messageId: String(e.message_id || headers.get("message-id") || ""),
     references: headers.get("references") || "",

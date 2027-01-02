@@ -123,6 +123,7 @@ export const TOOL_ROLES: Record<string, Need> = {
   sendMail: "member",
   draftReply: "member",
   draftMail: "member",
+  sortMail: "member",
   markNoReply: "member",
   draftNewsletter: "member",
   sendToList: "member",

@@ -32,8 +32,14 @@ import type { Env } from "../../platform/types";
 import type { AppEnv } from "./app-serve";
 import type { CompanyApps } from "./apps";
 import type { ToolContext } from "../../mcp/tools/context";
-import { MAILBOX_COMPANY } from "../email/mail";
+import { MAILBOX_COMPANY, sendPlatformEmail } from "../email/mail";
+import { companyBrand } from "../../platform/brand";
 import { readyThreads } from "../email/mailbox";
+import { filesOf, mailFile } from "../email/mail-files";
+import { mailHtml, withHtml } from "../email/mail-html";
+import { cancelMail, plannedMail, sendFromMailApp, sendPlanned } from "../email/mailbox-send";
+import { FOLDER_IDS, addresses, mailChanges, markSeen, moveMail, type MailFolder } from "../email/mail-folders";
+import { FILE_LINK_TTL_MS, makeFileLink } from "../../mcp/mcp-files";
 import { CARD_TABLE_SQL } from "../../platform/cards";
 import { companyDo } from "../../platform/company-region";
 import { answerSocial, deletePhone, pageCursor, readPhone, readSocial } from "./app-company-inbox";
@@ -50,6 +56,12 @@ export const APP_COMPANY_OPS = {
   members: false,
   usage: false,
   mail: false,
+  mailFile: false,
+  mailHtml: false,
+  sendMail: true,
+  cancelMail: true,
+  moveMail: true,
+  markSeen: true,
   social: false,
   phone: false,
   answerSocial: true,
@@ -103,7 +115,8 @@ export async function appCompanyCall(env: Env, p: AppCompanyProps, creds: AppCom
     return await door.appCompanyCall(p.app, p.env, creds, op, args);
   } catch (e) {
     console.error("app company call failed", op, String((e as Error)?.message || e).slice(0, 200));
-    return { error: "env.COMPANY: something went wrong. Try again.", status: 503 };
+    // (no answer: an email may have gone out)
+    return { error: "env.COMPANY: something went wrong. Try again.", status: 503, ...(op === "sendMail" ? { unsure: true as const } : {}) };
   }
 }
 
@@ -168,6 +181,12 @@ export const APP_COMPANY_TOOL: Record<AppCompanyOp, string> = {
   members: "members",
   usage: "appUsage",
   mail: "listMail",
+  mailFile: "listMail",
+  mailHtml: "listMail",
+  sendMail: "sendMail",
+  cancelMail: "sendMail",
+  moveMail: "listMail",
+  markSeen: "listMail",
   social: "socialInbox",
   phone: "phone",
   answerSocial: "replySocial",
@@ -181,8 +200,9 @@ export const APP_COMPANY_TOOL: Record<AppCompanyOp, string> = {
 /** co.mail(): the company's own emails, for a mail app. Only the owner (the
  *  MCP's listMail: every member), and for now only in this one app of our
  *  own company, and only its live version: any member can deploy a preview,
- *  and its code would read what the owner who opens it may see. Reading only:
- *  an app sends through its own email. */
+ *  and its code would read what the owner who opens it may see. sendMail
+ *  sends as the company, only for the owner signed in to the app (a POST from
+ *  its own page): never for an AI that uses the app (useApp). */
 export const APP_COMPANY_MAIL = { company: MAILBOX_COMPANY, app: "mail", page: 50, bodyChars: 200_000, pageChars: 2_000_000 } as const;
 
 /** The request comes from the app's own origin: Sec-Fetch-Site, else its
@@ -194,7 +214,7 @@ export function sameOrigin(c: AppCompanyCreds): boolean {
 
 /** The inbox's ops, all behind APP_COMPANY_MAIL's gate: the emails, and the
  *  social messages, texts and calls (app-company-inbox.ts) */
-export const APP_COMPANY_INBOX: readonly AppCompanyOp[] = ["mail", "social", "phone", "answerSocial", "deletePhone"];
+export const APP_COMPANY_INBOX: readonly AppCompanyOp[] = ["mail", "mailFile", "mailHtml", "sendMail", "cancelMail", "moveMail", "markSeen", "social", "phone", "answerSocial", "deletePhone"];
 
 /** Who the app's request is: a pass the platform made for this app
  *  environment (a sign-in's, or callApp's for this method), under the
@@ -299,10 +319,13 @@ export async function runAppCompany(
   const write = APP_COMPANY_OPS[op];
   const inbox = APP_COMPANY_INBOX.includes(op);
   const path = (write && !inbox) || op === "readFile" || op === "fileLink" ? cleanPath(args[0]) : null;
+  // The files of the company's emails (mail-files.ts): only by mailFile, not for a member's other app
+  const mailsOwn = deps.companySlug === MAILBOX_COMPANY && /^mail(\/|$)/.test(path ?? (op === "listFiles" ? cleanPath(args[0]) : null) ?? "");
   const audit = (ok: boolean) =>
-    write
-      ? recordAudit(deps.db, { companyId: deps.companyId, kind: "user", actorId: person.userId, label: who.email, via: `app ${app}`.slice(0, 64), signedIn: "app sign-in", action: inbox ? op : tool === "uploadFiles" ? "uploadFile" : tool, detail: path ? `path: ${path}` : inbox && /^(sm_[0-9a-f]{20}|(SM|MM|CA)[0-9a-f]{32})$/.test(String(args[0])) ? `id: ${args[0]}` : null, ok })
+    write && op !== "markSeen"
+      ? recordAudit(deps.db, { companyId: deps.companyId, kind: "user", actorId: person.userId, label: who.email, via: `app ${app}`.slice(0, 64), signedIn: "app sign-in", action: inbox ? op : tool === "uploadFiles" ? "uploadFile" : tool, detail: op === "moveMail" ? `to ${str(args[1], 20) ?? ""}: ${Array.isArray(args[0]) ? args[0].length : 0} emails` : path ? `path: ${path}` : op === "sendMail" ? `email: ${str((args[0] as { id?: unknown } | null)?.id, 64) ?? ""}` : op === "cancelMail" ? `email: ${str(args[0], 64) ?? ""}` : inbox && /^(sm_[0-9a-f]{20}|(SM|MM|CA)[0-9a-f]{32})$/.test(String(args[0])) ? `id: ${args[0]}` : null, ok })
       : Promise.resolve();
+  if (mailsOwn) return (await audit(false), fail("The files of the company's emails aren't open to apps.", 403));
   if (inbox && (deps.companySlug !== APP_COMPANY_MAIL.company || app !== APP_COMPANY_MAIL.app || env !== "production")) return fail(`env.COMPANY has no ${op} for this app.`, 404);
   const need = inbox ? "owner" : toolRole(tool, {});
   const role: Role = need === "member" || need === "admin" || need === "owner" ? need : "owner";
@@ -315,10 +338,12 @@ export async function runAppCompany(
     await audit(false);
     return fail(inbox ? `${op} only from this app's own pages (a form or fetch on this site).` : "Writes to the company's files only from this app's own pages (a form or fetch on this site).", 403);
   }
-  // Answering and deleting here are the owner's own press: no AI's (callApp's pass), which has replySocial and its approval
-  if (write && inbox && who.agent) {
+  // (its words may be hidden from a reader: an AI reads the text)
+  if (op === "mailHtml" && who.agent) return fail("The formatted version of an email isn't for an AI: read its text.", 403);
+  // Sending, moving, answering and deleting here are the owner's own press: no AI's (callApp's pass), no link's
+  if (write && inbox && (who.agent || creds.method !== "POST")) {
     await audit(false);
-    return fail(`${op} is only the owner's own press in the app. To answer a social message as their AI: replySocial, which the owner approves.`, 403);
+    return fail(`${op} is only the owner's own press in the app (a POST).${op === "answerSocial" ? " To answer a social message as their AI: replySocial, which the owner approves." : ""}`, 403);
   }
   if (op === "me") return { ok: true, data: { email: who.email, name: person.name, role: person.role } };
 
@@ -327,7 +352,7 @@ export async function runAppCompany(
     grantId: `app:${app}:${env}:${person.userId}`,
     client: `app ${app}`,
     // fileLink's links and the apps' addresses: on the company's brand's site (a D1 read: only for those)
-    origin: op === "fileLink" || op === "apps" ? await brandSiteOrigin({ DB: deps.db, BETTER_AUTH_URL: deps.env?.BETTER_AUTH_URL ?? "" }, deps.companyId).catch(() => "https://openpolsia.com") : "https://openpolsia.com",
+    origin: op === "fileLink" || op === "mailFile" || op === "apps" ? await brandSiteOrigin({ DB: deps.db, BETTER_AUTH_URL: deps.env?.BETTER_AUTH_URL ?? "" }, deps.companyId).catch(() => "https://openpolsia.com") : "https://openpolsia.com",
     role: person.role,
     actor: who.email,
     who: who.email,
@@ -408,7 +433,49 @@ export async function runAppCompany(
       const first = args[0] === undefined || args[0] === null;
       const cursor = first ? null : /^([0-9TZ:.-]{10,30})\|([\w-]{1,64})$/.exec(str(args[0], 100) ?? "");
       if (!first && !cursor) return fail("mail(cursor): the cursor of the page before, or nothing for the newest.", 400);
-      out = { ok: true, data: cursor ? readMail(sql, { at: cursor[1], id: cursor[2] }) : { ...readMail(sql, null), waiting: waitingReplies(sql) } };
+      out = { ok: true, data: cursor ? readMail(sql, { at: cursor[1], id: cursor[2] }) : { ...readMail(sql, null), waiting: waitingReplies(sql), planned: plannedMail(sql, 20_000), changed: Number(args[1]) > 0 ? mailChanges(sql, Number(args[1])) : [] } };
+      break;
+    }
+    case "mailFile": {
+      const id = str(args[0], 64);
+      const n = Number(args[1]);
+      if (!id || !Number.isInteger(n)) return fail("mailFile(id, n): an email's id and the number of its file, as mail() gives them.", 400);
+      if (!deps.env?.FILES) return fail("Files aren't available right now.", 503);
+      const f = await mailFile({ env: deps.env, companyId: deps.companyId, sql, onSize: (d) => deps.apps.noteFilesDelta(d) }, id, n);
+      if ("error" in f) return fail(f.error, f.status);
+      // (in the trash, or deleted for good: it stays so)
+      const there = await filesApi(ctx, "HEAD", apiPath(f.path));
+      if (!there.ok) return fail(there.status === 404 ? "This file was deleted from the company's files." : "This file can't be had right now. Try again in a minute.", there.status === 404 ? 404 : 503);
+      const e = Date.now() + FILE_LINK_TTL_MS;
+      out = { ok: true, data: { ...f, url: await makeFileLink(secret, String(caller.origin), { c: deps.companyId, u: person.userId, p: f.path, e, n: f.name }), expiresAt: new Date(e).toISOString() } };
+      break;
+    }
+    case "sendMail": {
+      if (!deps.env?.FILES) return fail("Files aren't available right now.", 503);
+      out = await sendFromMailApp({ ...ctx, resendApiKey: ctx.resendApiKey ?? "" }, { env: deps.env, companyId: deps.companyId, sql, onSize: (d) => deps.apps.noteFilesDelta(d) }, args[0]);
+      if ("ok" in out) deps.onDataChange?.("email");
+      break;
+    }
+    case "mailHtml": {
+      const page = mailHtml(sql, str(args[0], 64) ?? "");
+      if (!page) return fail("This email has no formatted version.", 404);
+      out = { ok: true, data: page };
+      break;
+    }
+    case "cancelMail": {
+      if (!deps.env?.FILES) return fail("Files aren't available right now.", 503);
+      out = await cancelMail({ env: deps.env, companyId: deps.companyId, sql, onSize: (d) => deps.apps.noteFilesDelta(d) }, str(args[0], 64) ?? "");
+      if ("ok" in out) deps.onDataChange?.("email");
+      break;
+    }
+    case "moveMail":
+    case "markSeen": {
+      const ids = args[0];
+      if (!Array.isArray(ids) || !ids.length || ids.length > FOLDER_IDS || !ids.every((i) => typeof i === "string" && i.length <= 64)) return (await audit(false), fail(`${op}(ids, ...): a list of 1 to ${FOLDER_IDS} emails' ids.`, 400));
+      if (op === "moveMail" && !["inbox", "archive", "spam", "trash"].includes(String(args[1]))) return (await audit(false), fail("moveMail(ids, folder): folder is inbox, archive, spam or trash.", 400));
+      const n = op === "moveMail" ? moveMail(sql, ids, args[1] as MailFolder) : markSeen(sql, ids, args[1] !== false);
+      deps.onDataChange?.("email");
+      out = { ok: true, data: { emails: n } };
       break;
     }
     case "social":
@@ -453,6 +520,17 @@ export async function runAppCompany(
   return out;
 }
 
+/** The mail app's planned emails whose time has come (the object's alarm) */
+export async function sendPlannedMail(deps: McpDeps, apps: CompanyApps): Promise<void> {
+  if (!deps.env?.FILES) throw new Error("no files");
+  const over = await sendPlanned({ ...deps, resendApiKey: deps.resendApiKey ?? "" }, { env: deps.env, companyId: deps.companyId, sql: deps.sql, onSize: (d) => apps.noteFilesDelta(d) });
+  deps.onDataChange?.("email");
+  // (given up: the owner hears it, as of a scheduled post; nobody else planned it)
+  if (!over.length || !deps.userEmail || !deps.resendApiKey || deps.mailDryRun) return;
+  const text = ["Hi,", "", `${over.length === 1 ? "An email" : `${over.length} emails`} you planned didn't go out:`, "", ...over.flatMap((o) => [`- ${o.subject}`, `  ${o.error}`, ""]), "You find it in the mail app, with what you wrote."].join("\n");
+  await sendPlatformEmail(deps.resendApiKey, { to: deps.userEmail, subject: over.length === 1 ? `Your planned email didn't go out: ${over[0].subject}`.slice(0, 150) : `${over.length} planned emails didn't go out`, text, brand: await companyBrand(deps.db, deps.companyId) }, `planned-mail-${deps.companyId}-${over.map((o) => o.id).join(",").slice(0, 100)}-${new Date().toISOString().slice(0, 13)}`).catch((e) => console.error("planned mail: owner not told", String(e).slice(0, 200)));
+}
+
 /** The drafted replies that wait for the founder in Approvals (draftReply),
  *  newest first. Approved, one is sent under the same id (cards.ts); one
  *  that was sent though its card waits again (a restart) is left out. To
@@ -460,15 +538,22 @@ export async function runAppCompany(
 function waitingReplies(sql: any): Record<string, unknown>[] {
   sql.exec(CARD_TABLE_SQL);
   return [...sql.exec(
-    `SELECT id, payload ->> '$.to' AS "to", coalesce(payload ->> '$.subject', '') AS subject, substr(coalesce(payload ->> '$.body', ''), 1, ?) AS body, payload ->> '$.inReplyToEmailId' AS inReplyTo, created_at AS at
+    `SELECT id, payload ->> '$.to' AS "to", coalesce(payload ->> '$.subject', '') AS subject, substr(coalesce(payload ->> '$.body', ''), 1, ?) AS body, payload ->> '$.inReplyToEmailId' AS inReplyTo, created_at AS at,
+            payload -> '$.cc' AS cc, payload -> '$.bcc' AS bcc, payload -> '$.attachments' AS files
      FROM card WHERE kind = 'email_reply' AND status = 'pending' AND CASE WHEN json_valid(payload) THEN payload ->> '$.to' END IS NOT NULL AND id NOT IN (SELECT id FROM email) ORDER BY created_at DESC LIMIT 100`,
     APP_COMPANY_MAIL.bodyChars
-  )];
+  )].map(({ cc, bcc, files, ...r }: Record<string, any>) => ({
+    ...r,
+    // (who else gets it and its files: normalizePayload checked them)
+    cc: addresses(cc),
+    bcc: addresses(bcc),
+    files: ((v) => (Array.isArray(v) ? v : []))(JSON.parse(files ?? "[]")).filter((f: any) => typeof f?.name === "string").map((f: { name: string; size: number }) => ({ name: f.name, size: f.size }))
+  }));
 }
 
 /** The company's emails, newest first, a page at a time. As they are
  *  stored: someone else's words. The app shows them as text, never as HTML,
- *  and marks them itself when it hands them to an AI. Not the copies of a colleague's own mailbox
+ *  and marks them itself when it hands them to an AI (the formatted version: mailHtml). Not the copies of a colleague's own mailbox
  *  (copied-mail.ts). */
 function readMail(sql: any, before: { at: string; id: string } | null): { emails: Record<string, unknown>[]; cursor: string | null } {
   const emails: Record<string, unknown>[] = [];
@@ -477,7 +562,7 @@ function readMail(sql: any, before: { at: string; id: string } | null): { emails
   let more = false;
   readyThreads(sql);
   for (const e of sql.exec(
-    `SELECT email.id, subject, body, from_addr, to_addr, reply_to, origin, created_at, thread FROM email LEFT JOIN email_more ON email_more.id = email.id
+    `SELECT email.id, subject, body, from_addr, to_addr, reply_to, origin, created_at, thread, to_all, cc, bcc, folder, seen_at, spam FROM email LEFT JOIN email_more ON email_more.id = email.id
      WHERE copy_of IS NULL ${before ? "AND (created_at, email.id) < (?, ?)" : ""} ORDER BY created_at DESC, email.id DESC LIMIT ?`,
     ...(before ? [before.at, before.id] : []),
     APP_COMPANY_MAIL.page + 1
@@ -496,12 +581,26 @@ function readMail(sql: any, before: { at: string; id: string } | null): { emails
       sent: e.origin === "sent",
       from: String(e.from_addr),
       to: String(e.to_addr),
+      // Everyone it went to, as far as is known (a list, maybe empty)
+      toAll: addresses(e.to_all),
+      cc: addresses(e.cc),
+      bcc: addresses(e.bcc),
+      // inbox (also of one we sent), archive, spam or trash; why it came in as spam
+      folder: e.folder ?? "inbox",
+      seen: e.origin === "sent" || !!e.seen_at,
+      spam: e.spam ?? null,
       replyTo: e.reply_to ?? null,
       subject: String(e.subject),
       body,
       cut: String(e.body).length > body.length,
       at: String(e.created_at)
     });
+  }
+  const files = filesOf(sql, emails.map((e) => String(e.id)));
+  const html = withHtml(sql, emails.map((e) => String(e.id)));
+  for (const e of emails) {
+    e.files = files.get(String(e.id)) ?? [];
+    e.html = html.has(String(e.id));
   }
   return { emails, cursor: more && last ? `${last.created_at}|${last.id}` : null };
 }
@@ -649,9 +748,36 @@ export class AppCompanySession extends RpcTarget {
   usage() {
     return sessionCall(this, "usage", []);
   }
-  /** The company's emails, newest first: { emails: [{ id, sent, from, to, replyTo, subject, body, cut, at }], cursor }; cursor: the next page, or null; the first page also has waiting: [{ id, to, subject, body, inReplyTo, at }], the drafted replies that wait in Approvals (sent, one keeps its id). Only our own company's mail app (APP_COMPANY_MAIL) */
-  mail(cursor?: string) {
-    return sessionCall(this, "mail", [cursor]);
+  /** The company's emails, newest first: { emails: [{ id, thread, sent, from, to, toAll, cc, bcc, folder, seen, spam, html, replyTo, subject, body, cut, at, files: [{ n, name, path, size, type, inline }] }], cursor }; cursor: the next page, or null; the first page also has waiting: [{ id, to, subject, body, inReplyTo, at }], the drafted replies that wait in Approvals (sent, one keeps its id), planned: [{ id, to, cc, bcc, from, subject, body, formatted, answers, files, sendAt, failed, retry, unsure }], what sendMail keeps until its time (failed: why it didn't go out then; retry: when it is tried again, or null), and, with since (ms), changed: [{ id, folder, seen, at }], what was moved or read since, oldest first, at most 500. Only our own company's mail app (APP_COMPANY_MAIL) */
+  mail(cursor?: string, since?: number) {
+    return sessionCall(this, "mail", [cursor, since]);
+  }
+  /** A file of an email (its id, the file's n): { url, name, size, type, expiresAt }, url a download link as fileLink's. Someone else's file: never open it on the app's own page */
+  mailFile(id: string, n: number) {
+    return sessionCall(this, "mailFile", [id, n]);
+  }
+  /** Send an email as the company, when the owner presses Send in the app (a POST from its own page; never for an AI): { id, to: [], cc: [], bcc: [], subject, body, from, answers, files: [{ name, data } | { email, n }], formatted, sendAt }. formatted: body is Markdown and goes out formatted, and as text. sendAt: an ISO time up to a year ahead; the answer is then { sent: false, planned, id }, and it goes out by itself at that time, if it still may; the same id again changes it, or without sendAt sends it now (its files: { email: id, n }). id is the app's own and the sent email's, and goes out once. { sent: true, id, note }, or { sent: false, error, unsure }; unsure: it may have gone out (again only with the same id and mail) */
+  async sendMail(mail: Record<string, unknown>) {
+    const h = held.get(this);
+    if (!h) throw new Error("env.COMPANY: this session isn't valid.");
+    const out = await appCompanyCall(h.env, h.p, h.creds, "sendMail", [mail], h.waitUntil);
+    return "error" in out ? { sent: false, error: out.error, unsure: out.unsure === true } : out.data;
+  }
+  /** Take back a planned email before it goes out, or one that didn't, with its files: { cancelled: true }; the same id can be sent again */
+  cancelMail(id: string) {
+    return sessionCall(this, "cancelMail", [id]);
+  }
+  /** The formatted version of an email (mail()'s html says it has one): { html, cids: { its content id: the file's n } }. Someone else's page, refused to an AI. Show it only through the srcdoc property of an iframe (never innerHTML, never served from the app's address) whose sandbox is allow-popups allow-popups-to-escape-sandbox and nothing more (no scripts, same origin, forms or top navigation), with this before its own html: a policy "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'" (pictures from elsewhere only when the owner asks) and <base target="_blank">. A cid: address in it is percent-encoded: decode it, look it up in cids (own keys only), and put the file in as a data: URL */
+  mailHtml(id: string) {
+    return sessionCall(this, "mailHtml", [id]);
+  }
+  /** Move emails (their ids) to inbox, archive, spam or trash: { emails }. Into spam or out of it: the next ones of their senders follow */
+  moveMail(ids: string[], folder: string) {
+    return sessionCall(this, "moveMail", [ids, folder]);
+  }
+  /** These emails are read (or, with false, not): { emails } */
+  markSeen(ids: string[], seen = true) {
+    return sessionCall(this, "markSeen", [ids, seen]);
   }
   /** The social inbox, newest first: { messages, accounts, cursor } (app-company-inbox.ts readSocial). Only our own company's mail app, as mail() */
   social(cursor?: string) {

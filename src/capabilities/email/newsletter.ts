@@ -361,12 +361,17 @@ export async function handleListPage(request: Request, env: Env, now = Date.now(
 // ---------- Rendering ----------
 
 function inline(s: string): string {
-  // s is escaped already; links only to http(s) and mailto
+  // s is escaped already; links only to http(s) and mailto. Their addresses
+  // are put aside first: a * in one is no italics. (The lengths: a long row
+  // of [ would take seconds.)
+  const hrefs: string[] = [];
   return s
-    .replace(/\[([^\]]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, (_m, text: string, href: string) => `<a href="${href}">${text}</a>`)
+    .replace(/\u0000/g, "")
+    .replace(/\[([^[\]]{1,500})\]\(((?:https?:\/\/|mailto:)[^\s)]{1,2000})\)/g, (_m, text: string, href: string) => `<a href="\u0000${hrefs.push(href) - 1}\u0000">${text}</a>`)
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>")
-    .replace(/`([^`]+)`/g, "<code>$1</code>");
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\u0000(\d+)\u0000/g, (_m, n: string) => hrefs[Number(n)]);
 }
 
 /** A small Markdown: headings, paragraphs, lists, bold, italic, code and
@@ -392,7 +397,7 @@ export function markdownToHtml(md: string): string {
   return out.join("\n");
 }
 
-const markdownText = (md: string) => String(md).replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, "$1 ($2)").replace(/\*\*([^*]+)\*\*/g, "$1").trim();
+export const markdownText = (md: string) => String(md).replace(/\[([^[\]]{1,500})\]\(([^)\s]{1,2000})\)/g, "$1 ($2)").replace(/\*\*([^*]+)\*\*/g, "$1").trim();
 
 export interface Rendered {
   subject: string;

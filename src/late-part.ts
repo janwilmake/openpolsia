@@ -39,7 +39,7 @@ export { computerDoor } from "./mcp/tools/computer";
 // A company's own skills (skill-index.ts): their index to D1, one file for skill:// over MCP
 export { skillFileText, syncSkillIndex, writeSkillIndex } from "./platform/skill-index";
 // env.COMPANY of apps with "auth" (app-company.ts): one call, in the company's object
-export { runAppCompany, appCompanyAs, mintCompanyPass, signCompanyPass } from "./capabilities/hosting/app-company-run";
+export { runAppCompany, sendPlannedMail, appCompanyAs, mintCompanyPass, signCompanyPass } from "./capabilities/hosting/app-company-run";
 export { beginDropZone, receiveUpload } from "./mcp/mcp-upload";
 export { asRefusal, confirmAppUpload, finishLargeUpload, signAppUpload, signLargeUpload } from "./mcp/mcp-upload-large";
 export { companyTrash } from "./mcp/tools/context";
@@ -61,8 +61,12 @@ export { noticeEvent, noticeTag } from "./platform/notices";
 export { ownerMailRefused } from "./capabilities/email/owner-mail";
 // The pause of a company's own email, and what a pause says (company-do.ts)
 export { COMPANY_MAIL_PAUSE, companyMailStatus, forgiveCompanyMail, pauseCompanyMail, pausedNotice } from "./capabilities/email/mail-pause";
-// The company's inbox: an inbound email stored, threads (company-do.ts, mail.ts)
-export { answerHeaders, sentMessageId, storeInbound, threadMail } from "./capabilities/email/mailbox";
+// The company's inbox: an inbound email stored, threads (company-do.ts)
+export { sentMessageId, storeInbound } from "./capabilities/email/mailbox";
+export { keepFiles } from "./capabilities/email/mail-files";
+// One email from the company (mail.ts sendCompanyEmail)
+export { postCompanyEmail } from "./capabilities/email/company-send";
+export { planCard } from "./capabilities/email/mailbox-send";
 // The owner's answer to a forward, sent from the company's object (company-do.ts ownerReply)
 export { ownerReplyInDo } from "./capabilities/email/owner-reply";
 // Our own emails and their look (mail.ts platformEmailOutcome)

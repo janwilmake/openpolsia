@@ -55,13 +55,16 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   // skills/start-my-business/move-company.md)
   moveToCompany: { tool: "move", values: { kind: ["company", "payments"] } },
   // A long inbox in parts
-  listMail: { properties: ["skip"] },
+  // ..., its search, folders and conversations (email/mail-ai.ts)
+  listMail: { properties: ["skip", "query", "folder", "address", "thread", "cursor"] },
   // Who liked and reposted an X post (x-engagement.ts; #869). Released: the
   // /social page says it too (pages/capabilities.ts: X's note, "Numbers per post")
   socialMedia: { values: { action: ["engagement"] }, tools: { postEngagement: "engagement" } },
   // An email the founder reads and sends from a card in the chat (email/mail-draft.ts),
   // and the code that card sends with
   draftMail: { whole: true },
+  // Folders, read or not, and what markNoReply does
+  sortMail: { whole: true },
   decideApproval: { tool: "decideCard", properties: ["code"] },
   // One tool for an app hosted here: an own app as the founder, or another
   // company's app with Open Access as the company (app-call.ts)
@@ -106,7 +109,9 @@ export const LATEST_UNLISTED: Readonly<Record<string, string>> = {
   // useApp does what it did (an own app as the founder)
   useAppAsFounder: "useApp",
   // draftMail drafts replies too
-  draftReply: "draftMail"
+  draftReply: "draftMail",
+  // sortMail does what it did, for several at once
+  markNoReply: "sortMail"
 };
 
 /** Whole skills not served at /mcp and /claude/mcp yet: not listed, not read,
@@ -229,9 +234,16 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
   ],
   // draftMail in place of draftReply (/mcp keeps that one: LATEST_UNLISTED), its card in the chat
   "answer-email/SKILL.md": [
-    ["- `draftMail` drafts an email the founder sends: a reply, or a new one. It is a card in `listApprovals` too. To change a draft, call it again with its id. A reply goes out from", "- `draftReply` makes an email_reply card. It goes out from"],
+    ["- `draftMail` drafts an email the founder sends: a reply, a new one, or one you forward (forward). With sendAt it goes out later: after the founder's press it is planned, not sent (its status says which; they take it back in the mail app). It is a card in `listApprovals` too. To change a draft, call it again with its id. A reply goes out from", "- `draftReply` makes an email_reply card. It goes out from"],
     ["Each draft shows as a card in the chat: the founder can change it there and sends it with its Send button. You can't send it for them, so don't try `decideApproval` approve where the card shows. In a client without cards, give who it goes to, the subject and the text: on the founder's clear word for that draft, `decideApproval` (approve, with their edits as text, or reject).", "Then `listApprovals`: the founder approves (sends), edits or rejects each draft there. Without apps it lists them as text: on the founder's clear word for a card, `decideApproval` (approve, with their edits as text, or reject)."],
-    ["`draftMail`", "`draftReply`"]
+    ["`draftMail`", "`draftReply`"],
+    // ... and sortMail in place of markNoReply; the search and the folders
+    ["- To find an earlier email: `listMail` with query. Where the company's email has folders: folder lists the conversations in it, thread (the id of an email in it) gives a whole one with its files. Email in spam waits for no answer.\n", ""],
+    ["Then `sortMail` as noReply. A plain", "Then `markNoReply` without saidNo. A plain"],
+    ["`sortMail` as saidNo (", "`markNoReply` with saidNo true ("],
+    ["`sortMail` as saidNo:", "`markNoReply` with saidNo:"],
+    ["`sortMail` as noReply.", "`markNoReply`."],
+    ["`sortMail`", "`markNoReply`"]
   ],
   // useApp in place of useAppAsFounder (/mcp keeps that one: LATEST_UNLISTED)
   "start-my-business/SKILL.md": [
@@ -280,6 +292,7 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
   "grow/SKILL.md": [
     ["Pinterest takes one JPEG or PNG or a video (`media`) and links the website.", "Pinterest takes one JPEG or PNG (`media`) and links the website."],
     ["LinkedIn JPEG, PNG or GIF.\n- Video: one per post (`media`), not on Reddit or gbp. Not here yet: open `uploadFiles` (social.md).", "LinkedIn JPEG, PNG or GIF; no video there. An X account connected before images says to connect X again."],
+    ["also `sortMail` as saidNo.", "also `markNoReply` with saidNo true."],
     ["`useApp`", "`useAppAsFounder`"]],
   "grow/pipeline.md": [
     ["you act on it with `useApp` (For Claude).", "you act on it with `useAppAsFounder` (For Claude)."],
@@ -340,7 +353,7 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
 export const UNRELEASED_VIEWS: Readonly<Record<string, { uri: string; html: string }>> = {
   // The approvals view with the look of the website's /approvals (#816).
   // Released: delete this and mcp-apps/approvals-11.html
-  // Not without #1046 (approvals-14), and the send codes (-15) only together with draftMail: before it, an older list could bring a
+  // Not without #1046 (approvals-14), and the send codes (-15) and an email's files (-16) only together with draftMail: before it, an older list could bring a
   // decided card back with its Post button
-  "ui://openpolsia/approvals-15.html": { uri: "ui://openpolsia/approvals-11.html", html: approvals11HTML }
+  "ui://openpolsia/approvals-16.html": { uri: "ui://openpolsia/approvals-11.html", html: approvals11HTML }
 };

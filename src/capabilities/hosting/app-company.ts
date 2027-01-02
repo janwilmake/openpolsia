@@ -79,11 +79,12 @@ export interface AppCompanyCreds {
 }
 
 /** The calls (app-company-run.ts APP_COMPANY_OPS says which write) */
-export type AppCompanyOp = "me" | "overview" | "listFiles" | "readFile" | "fileLink" | "apps" | "domains" | "members" | "usage" | "mail" | "social" | "phone" | "answerSocial" | "deletePhone" | "writeFile" | "editFile" | "uploadFile" | "deleteFile";
+export type AppCompanyOp = "me" | "overview" | "listFiles" | "readFile" | "fileLink" | "apps" | "domains" | "members" | "usage" | "mail" | "mailFile" | "mailHtml" | "sendMail" | "cancelMail" | "moveMail" | "markSeen" | "social" | "phone" | "answerSocial" | "deletePhone" | "writeFile" | "editFile" | "uploadFile" | "deleteFile";
 
 /** The company DO's answer to one call. status: 401 not signed in, 403 not
- *  allowed, 404 nothing there, 400 a bad argument, 503 try again. */
-export type AppCompanyAnswer = { ok: true; data: unknown } | { error: string; status: number };
+ *  allowed, 404 nothing there, 400 a bad argument, 503 try again. unsure:
+ *  an email that may have gone out. */
+export type AppCompanyAnswer = { ok: true; data: unknown } | { error: string; status: number; unsure?: true };
 
 /** The company DO's method (company-do.ts). */
 export interface AppCompanyDoor {

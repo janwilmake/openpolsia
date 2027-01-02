@@ -50,7 +50,11 @@
   input:hover, input:focus, textarea:focus { border-color: var(--line); background: var(--leaf); }
   .read { white-space: pre-wrap; overflow-wrap: anywhere; border-top: 1px solid var(--line); padding-top: 10px; margin-top: 4px; unicode-bidi: plaintext; }
   .ok { color: var(--forest); font-weight: 600; margin-top: 12px; }
+  button.link { border: 0; background: none; padding: 0; min-height: 0; color: var(--forest); text-decoration: underline; text-align: left; font: inherit; }
   .note { margin: 6px 0; font-size: 13px; }
+  .page { border-top: 1px solid var(--line); padding-top: 6px; margin-top: 4px; overflow-wrap: anywhere; unicode-bidi: plaintext; }
+  .page h1, .page h2, .page h3 { font: 600 16px/1.35 var(--sans); margin: 12px 0 4px; }
+  .page p, .page ul, .page ol { margin: 8px 0; }
 </style>
 </head>
 <body>
@@ -126,7 +130,7 @@
   // d: the draft as the server has it and as it is on screen, but for what
   // the founder typed (subject, body); its code sends exactly that version.
   // mode: wait, draft, busy (label: what runs), sent, gone, said (a line)
-  var mode = "wait", d = null, subject = "", body = "", label = "", error = "", saving = null, looks = 0;
+  var mode = "wait", d = null, subject = "", body = "", label = "", error = "", saving = null, looks = 0, typing = false;
 
   function metaOf(r) {
     var co = r && r._meta && r._meta["com.openpolsia/company"];
@@ -139,6 +143,7 @@
   function show(m) {
     d = m; subject = m.subject; body = m.body;
     if (m.error) error = m.error;
+    typing = false;
     mode = m.status === "pending" ? "draft" : m.status === "done" ? "sent" : m.status === "sending" ? "busy" : "gone";
     if (mode === "busy") { label = "Sending…"; watch(); }
     render();
@@ -170,7 +175,9 @@
     });
   }
   // Is this draft what is on screen?
-  function same(m) { return m.to === d.to && m.from === d.from && trimmed(m.subject) === trimmed(subject) && trimmed(m.body) === trimmed(body); }
+  function same(m) { return apart(m) === apart(d) && trimmed(m.subject) === trimmed(subject) && trimmed(m.body) === trimmed(body); }
+  // What the founder can't type here: who it goes to, and the files
+  function apart(m) { return JSON.stringify([m.to, m.from, m.cc || [], m.bcc || [], m.sendAt || "", !!m.html, (m.files || []).map(function (f) { return [f.path, f.name, f.v]; })]); }
   function trimmed(s) { return String(s).replace(/\r\n?/g, "\n").trim(); }
 
   // What the founder typed, kept in the draft; its answer has the new code.
@@ -187,21 +194,22 @@
       var m = metaOf(r);
       if (!m) throw { message: "Your changes weren't saved. Try again." };
       // Typed on meanwhile: the next save has it
-      if (subject !== s || body !== b) { if (m.to !== d.to || m.from !== d.from) { changedElsewhere(m); return false; } d = m; return save(); }
+      if (subject !== s || body !== b) { if (apart(m) !== apart(d)) { changedElsewhere(m); return false; } d = m; return save(); }
       if (!same(m)) { changedElsewhere(m); return false; }
       d = m; subject = m.subject; body = m.body;
+      if (mode === "draft" && d.html && !typing) render();
       return true;
     }, function (e) { saving = null; throw e; });
     return saving;
   }
-  function changedElsewhere(m) { error = ""; show(m); if (mode === "draft") { error = "This draft was changed meanwhile. Read it again, then press Send."; render(); } }
+  function changedElsewhere(m) { error = ""; show(m); if (mode === "draft") { error = "This draft was changed meanwhile. Read it again, then press the button."; render(); } }
   function autosave() { if (mode === "draft") save().catch(function (e) { if (mode === "draft") { error = e.message; render(); } }); }
-  function onScreen() { return JSON.stringify([d.to, d.from, trimmed(subject), trimmed(body)]); }
+  function onScreen() { return JSON.stringify([apart(d), trimmed(subject), trimmed(body)]); }
 
   function send(again) {
     if (mode !== "draft" && !again) return;
     if (!trimmed(subject) || !trimmed(body)) { error = "An email needs a subject and a text."; return render(); }
-    mode = "busy"; label = "Sending…"; error = ""; render(); say(label);
+    mode = "busy"; label = d.sendAt ? "Planning…" : "Sending…"; error = ""; render(); say(label);
     var pressed = onScreen();
     save().then(function (asShown) {
       if (!asShown) return;
@@ -210,8 +218,8 @@
       return callTool("decideApproval", { id: d.id, decision: "approve", code: d.code }).then(function (r) {
         // Sent before, from the approvals: as it went out
         if (r.structuredContent && r.structuredContent.already) return look(d.id).then(show);
-        mode = "sent"; render(); say("Sent");
-        tell("the founder sent the email to " + d.to + " (draft " + d.id + ").");
+        mode = "sent"; if (d.sendAt) d.later = "planned"; render(); say(d.sendAt ? "Planned" : "Sent");
+        tell("the founder " + (d.sendAt ? "planned the email to " + d.to + " for " + d.sendAt : "sent the email to " + d.to) + " (draft " + d.id + ").");
       });
     }).catch(function (e) {
       // The draft as it is now: sent after all, changed, or still waiting
@@ -241,8 +249,38 @@
   }
 
   // ---------- View (DOM nodes, never HTML from data) ----------
+  // What became of one that was planned (sent: as any other)
+  var SENT = { planned: "Planned", failed: "Not sent", unsure: "Maybe sent", cancelled: "Cancelled" };
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function row(rows, k, v) { var r = el("div", "row"); r.appendChild(el("span", "k", k)); var c = el("bdi", "v"); if (typeof v === "string") c.textContent = v; else c.appendChild(v); r.appendChild(c); rows.appendChild(r); }
+  // A file's name (and where it is, when that says more), its size, and its page to read it first
+  function fileNode(f) {
+    var n = el("span");
+    if (f.url) { var b = el("button", "link", f.name); b.addEventListener("click", function () { request("ui/open-link", { url: f.url }).catch(function () {}); }); n.appendChild(b); } else n.appendChild(el("bdi", "", f.name));
+    n.appendChild(el("span", "fine", " " + (f.size < 1024 * 1024 ? Math.max(1, Math.round(f.size / 1024)) + " KB" : (f.size / 1024 / 1024).toFixed(1) + " MB") + (f.path !== f.name ? " · " + f.path : "")));
+    return n;
+  }
+  // A time as the founder's own clock has it, with its zone
+  function when(iso) { try { return new Date(iso).toLocaleString(undefined, { weekday: "short", year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "short" }); } catch (e) { return iso; } }
+  // The formatted email, rebuilt from these tags only; a link says where it goes
+  var TAGS = { P: 1, H1: 1, H2: 1, H3: 1, UL: 1, OL: 1, LI: 1, STRONG: 1, EM: 1, CODE: 1, BR: 1 };
+  function copy(from, to) {
+    Array.prototype.forEach.call(from.childNodes, function (n) {
+      if (n.nodeType === 3) return void to.appendChild(document.createTextNode(n.nodeValue));
+      if (n.nodeType !== 1) return;
+      if (n.tagName === "A") {
+        var href = n.getAttribute("href") || "", b = el("button", "link", n.textContent);
+        b.addEventListener("click", function () { if (/^https?:/i.test(href)) request("ui/open-link", { url: href }).catch(function () {}); });
+        // (each on its own: letters in a link's text never turn its address around)
+        to.appendChild(el("bdi")).appendChild(b);
+        if (href !== n.textContent) to.appendChild(el("bdi", "fine", " (" + href + ")"));
+        return;
+      }
+      copy(n, TAGS[n.tagName] ? to.appendChild(document.createElement(n.tagName)) : to);
+    });
+  }
+  function pageNode() { var p = el("div", "page"); copy(new DOMParser().parseFromString(d.html, "text/html").body, p); return p; }
+  function others() { var n = (d.cc || []).length + (d.bcc || []).length; return n ? " and " + n + (n > 1 ? " others" : " other") : ""; }
   function grow(t) { t.style.height = "auto"; if (t.scrollHeight) t.style.height = Math.min(t.scrollHeight + 2, 520) + "px"; sendSize(); }
   function render() {
     var main = document.getElementById("main"); main.textContent = "";
@@ -252,11 +290,15 @@
     if (mode === "said") { card.appendChild(el("div", "err", error)); return sendSize(); }
     // Only who may send it has a code
     var open = mode === "draft" || mode === "busy", may = !!d.code || d.status !== "pending", edit = mode === "draft" && may;
-    card.appendChild(el("span", "tag", mode === "sent" ? "Sent" : mode === "gone" ? "Discarded" : d.reply ? "Reply, not sent yet" : "Email, not sent yet"));
+    card.appendChild(el("span", "tag", mode === "sent" ? SENT[d.later] || "Sent" : mode === "gone" ? "Discarded" : (d.reply ? "Reply" : d.forward ? "Forward" : "Email") + ", not sent yet"));
     if (d.note && open) card.appendChild(el("div", "note", d.note));
     var rows = el("div", "rows");
     if (d.from) row(rows, "From", d.from);
     row(rows, "To", d.to);
+    if (d.cc && d.cc.length) row(rows, "Cc", d.cc.join(", "));
+    if (d.bcc && d.bcc.length) row(rows, "Bcc", d.bcc.join(", "));
+    (d.files || []).forEach(function (f, i) { row(rows, i ? "" : d.files.length > 1 ? "Files" : "File", fileNode(f)); });
+    if (d.sendAt) row(rows, "Goes out", when(d.sendAt));
     if (edit) {
       var line = el("input"); line.value = subject; line.maxLength = 200; line.setAttribute("aria-label", "Subject");
       line.addEventListener("input", function () { subject = line.value; });
@@ -264,22 +306,28 @@
       row(rows, "Subject", line);
     } else row(rows, "Subject", subject);
     card.appendChild(rows);
-    if (edit) {
+    if (edit && d.html && !typing && body === d.body) {
+      card.appendChild(pageNode());
+      var change = el("button", "link", "Edit the text");
+      change.addEventListener("click", function () { typing = true; render(); var t = document.querySelector("textarea"); if (t) t.focus(); });
+      card.appendChild(change);
+    } else if (edit) {
       box = el("textarea"); box.value = body; box.maxLength = 10000; box.setAttribute("aria-label", "Email");
       box.addEventListener("input", function () { body = box.value; grow(box); });
       box.addEventListener("change", autosave);
       card.appendChild(box);
-    } else card.appendChild(el("div", "read", body));
+      if (d.html) card.appendChild(el("div", "fine", "**bold**, *italic*, # headings, - lists and [links](https://…) go out formatted."));
+    } else card.appendChild(d.html && body === d.body ? pageNode() : el("div", "read", body));
     if (open && may) {
       var btns = el("div", "btns"), go = el("button", "go"), no = el("button", "keep", "Discard");
-      if (mode === "busy") { go.appendChild(el("span", "spin")); go.appendChild(document.createTextNode(label)); } else go.textContent = "Send";
+      if (mode === "busy") { go.appendChild(el("span", "spin")); go.appendChild(document.createTextNode(label)); } else go.textContent = d.sendAt ? "Send later" : "Send";
       go.disabled = no.disabled = mode === "busy";
       go.addEventListener("click", function () { send(); });
       no.addEventListener("click", discard);
       btns.appendChild(no); btns.appendChild(go); card.appendChild(btns);
-      if (!d.reply) card.appendChild(el("div", "fine", "Someone who only signed up also gets a link to stop."));
+      if (!d.reply) card.appendChild(el("div", "fine", "Someone who only signed up also gets a link to stop" + (d.html ? ", and the email as plain text." : ".")));
     } else if (open) card.appendChild(el("div", "fine", "An admin or the owner of the company can send this."));
-    if (mode === "sent") card.appendChild(el("div", "ok", "✓ Sent to " + d.to));
+    if (mode === "sent") card.appendChild(d.later === "unsure" ? el("div", "err", "It isn't clear whether it went out. Check with them before you send it again.") : d.later === "failed" || d.later === "cancelled" ? el("div", "fine", d.later === "failed" ? "It didn't go out. The mail app says why." : "It was taken back in the mail app.") : el("div", "ok", d.later === "planned" ? "✓ Goes to " + d.to + others() + " at that time. Take it back in the mail app." : "✓ Sent to " + d.to + others()));
     if (error && mode !== "sent") card.appendChild(el("div", "err", error));
     if (box) grow(box);
     sendSize();
