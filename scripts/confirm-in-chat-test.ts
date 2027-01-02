@@ -667,14 +667,20 @@ await test("a post: a yes in the chat is to the very account and the try they we
       plan(change);
       assert.match((await confirm(ada, d.code)).raw, /It changed since the founder was asked/, JSON.stringify(change));
     }
+    // A post that can't go out has only Reject on its page: no code, so a yes never rejects it
+    plan({ scheduledAt: new Date(Date.now() - 1000).toISOString() });
+    await assert.rejects(ask);
     // Its time passed before the code was used: nothing goes out
     plan({ scheduledAt: at });
     const gone = await ask();
     plan({ scheduledAt: new Date(Date.now() - 1000).toISOString() });
-    assert.match((await confirm(ada, gone.code)).raw, /It changed since the founder was asked/);
+    assert.match((await confirm(ada, gone.code)).raw, /isn't waiting any more \(done on its page, maybe\), or only its page can do it now/);
     assert.deepEqual(postsDecided, ["post1 approve"]);
+    // Asked again: only the newest question's code works
     plan({ scheduledAt: at });
+    const older = await ask();
     const e = await ask();
+    assert.match((await confirm(ada, older.code)).raw, /This code doesn't work/);
     assert.ok(!(await confirm(ada, e.code)).isError);
     assert.deepEqual(postsDecided, ["post1 approve", "post1 approve"]);
   } finally {
@@ -1425,7 +1431,7 @@ await test("off takes the unused codes with it, the used ones stay; a code made 
 
 await test("the account: its export has when it was on and what was asked (no codes); the cron drops old codes", async () => {
   const all = codes();
-  run(`UPDATE confirm_chat_code SET expires_at = ? WHERE rowid IN (SELECT rowid FROM confirm_chat_code LIMIT 2)`, Date.now() - 2 * 86400_000);
+  run(`UPDATE confirm_chat_code SET created_at = ? WHERE rowid IN (SELECT rowid FROM confirm_chat_code LIMIT 2)`, new Date(Date.now() - 86400_000 - 1000).toISOString());
   await pruneRetention(DB, Date.now(), ["confirm_chat_code"]);
   assert.equal(codes(), all - 2);
   const out = (await buildExport(env, "u1")) as any;

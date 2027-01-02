@@ -1734,7 +1734,8 @@ export function reschedulePost(sql: any, slug: SiteRef, id: string, at: string |
   } catch {}
   if (at === null) {
     const { scheduledAt: _s, _approvedBy: _a, _approver: _o, _upload: _u, _after: _w, ...rest } = payload;
-    const done = [...sql.exec("UPDATE card SET payload = ?, status = 'pending', decided_at = NULL, result = ? WHERE id = ? AND status = 'scheduled' RETURNING id", JSON.stringify(rest), "Unscheduled: approve it to post it now, or give it a new time.", id)].length > 0;
+    const done = [...sql.exec("UPDATE card SET payload = ?, status = 'pending', decided_at = NULL, result = ? WHERE id = ? AND status = 'scheduled' RETURNING id", JSON.stringify(rest), // (its time: a yes from before an earlier cancel never fits this one: post-approval.ts postTargets)
+      `Unscheduled (${new Date().toISOString().slice(0, 19).replace("T", " ")} UTC): approve it to post it now, or give it a new time.`, id)].length > 0;
     if (done) dropUploads(sql, id);
     return done ? { card: formatCard(getCard(sql, id)) } : { error: "This card was just handled by someone else." };
   }

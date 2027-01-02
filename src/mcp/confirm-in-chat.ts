@@ -201,9 +201,9 @@ export const tiedTo = (form: string | undefined): string => {
   return f.has("to") ? `${f.get("seen") ?? ""}.${f.get("to")}` : "";
 };
 
-/** How long a code works. A post's: a day, as its link (Jan, 2 Jan 2027): it
- *  moves no money, and the yes stays tied to the very text, media, time and
- *  accounts that were shown (tiedTo). All else: what was just asked. */
+/** How long a code works. A post's: a day, as its link (Jan, 2 Jan 2027): the
+ *  yes stays tied to the very text, media, time, accounts and costs that were
+ *  shown (shown, tiedTo). All else: what was just asked. */
 const codeMs = (a: Act, seen: Look) => (a.k === "approve" && tiedTo(seen.form) ? POST_LINK_TTL_MS : CONFIRM_MINUTES * 60_000);
 
 /** The link's page (form: null) or its click, as this user. */
@@ -254,7 +254,8 @@ async function look(x: X, a: Act): Promise<Look | null> {
     const res = await openPage(x, a, null);
     const html = res.status === 200 ? await res.text() : "";
     const form = pageForm(html);
-    return form === null ? null : { company: row.company, shown: pageText(html, who.origin), form };
+    // (a post that can't go out has only Reject: a yes never presses that)
+    return form === null || new URLSearchParams(form).get("decision") === "reject" ? null : { company: row.company, shown: pageText(html, who.origin), form };
   }
   switch (a.k) {
     case "secret": {
@@ -585,6 +586,14 @@ const codeHash = (code: string, grantId: string) => sha256Hex(`confirm-chat:${gr
 async function codeFor(x: X, a: Act, seen: Look, now = Date.now()): Promise<string | null> {
   const { who, env } = x;
   if (!(await reserveDailyLimit(env.DB, `confirm_codes${a.k === "invite" || a.k === "transfer" ? "_invites" : ""}:${who.grant.id}`, CODES_PER_DAY))) return null;
+  // A post asked about again: only the newest question's code works
+  if (isPage(a) && codeMs(a, seen) === POST_LINK_TTL_MS)
+    await env.DB.prepare(
+      `DELETE FROM confirm_chat_code WHERE user_id = ?1 AND grant_id = ?2 AND used_at IS NULL AND json_extract(action, '$.hash') IN
+         (SELECT o.token_hash FROM stripe_approval_link o JOIN stripe_approval_link l ON l.company_id = o.company_id AND l.card_id = o.card_id WHERE l.token_hash = ?3)`
+    )
+      .bind(who.id, who.grant.id, a.hash)
+      .run();
   const code = b64url(crypto.getRandomValues(new Uint8Array(6)));
   const made = await env.DB.prepare(
     `INSERT INTO confirm_chat_code (code_hash, grant_id, user_id, company_id, action, shown, created_at, expires_at)
