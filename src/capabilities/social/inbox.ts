@@ -703,7 +703,7 @@ export function replyTextProblem(network: string, text: string, dm = false): str
 
 // ---------- Sending an approved answer ----------
 
-const msgById = (sql: any, id: string) => [...sql.exec("SELECT * FROM social_message WHERE id = ?", String(id))][0] as SocialMessage | undefined;
+export const msgById = (sql: any, id: string) => [...sql.exec("SELECT * FROM social_message WHERE id = ?", String(id))][0] as SocialMessage | undefined;
 
 /** Send an approved social_reply card (its payload): once, within the
  *  caps; the message marked replied. */
@@ -829,7 +829,8 @@ export async function decideSocialReplyForColleague(
 const SAFE_HANDLE = /^@?[A-Za-z0-9_.@:-]{1,80}$/;
 const shownHandle = (h: string | null) => (h && SAFE_HANDLE.test(h) ? (h.startsWith("@") ? h : "@" + h) : null);
 
-function accountsMap(rows: AccountRow[]): Map<string, AccountRow & { label: string }> {
+/** The accounts by their key, each with how it reads */
+export function accountsMap(rows: AccountRow[]): Map<string, AccountRow & { label: string }> {
   const first = new Set<string>();
   const out = new Map<string, AccountRow & { label: string }>();
   for (const r of rows) {
