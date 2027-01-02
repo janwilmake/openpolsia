@@ -116,5 +116,12 @@ export function xPriceLine(now = Date.now()): string {
   const price = `each post on X costs ${xPrice(X_POST_MICROS)} from the company's wallet, with a link or a quote ${xPrice(X_LINK_POST_MICROS)} (X's price + 10%)`;
   return xCharged(now) ? price.replace("each", "Each") : `From ${X_FROM_LABEL} ${price}`;
 }
+/** What the inbox's own reads of X may cost a company (or a person, for
+ *  their own account) a month ($3: about 545 mentions, or 270 DMs; 181
+ *  mentions by as many new people, with their names) */
+export const X_INBOX_MONTH_MICROS = 3_000_000;
+/** What a person pays for their own X account in the inboxes they share it with (inbox-share.ts) */
+export const xSharePriceLine = (now = Date.now()): string =>
+  `${xCharged(now) ? "Reading" : `From ${X_FROM_LABEL} reading`} X costs its own person ${xPrice(X_POST_READ_MICROS)} a message and ${xPrice(X_NAME_READ_MICROS)} for each new name, from their wallet, once for all companies and at most ${xPrice(X_INBOX_MONTH_MICROS)} a month.`;
 /** ... of an answer to a message on X (inbox.ts) */
 export const xAnswerCostLine = (dm: boolean, now = Date.now()): string => said(dm ? X_DM_MICROS : X_ANSWER_MICROS, now);

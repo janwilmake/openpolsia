@@ -101,6 +101,7 @@ import { isEvalGrant } from "./mcp-oauth";
 import { closeCompanyWalletStatement } from "../capabilities/payments/wallet";
 import { disconnectTheirAccounts, theirAccounts } from "../capabilities/social/social";
 import { JOIN_SHARES } from "../capabilities/social/personal";
+import { keepShares, sharedLine } from "../capabilities/social/inbox-share";
 import { AGREED, CONSENT_HEADERS, teamPageHTML } from "./pages/mcp-consent";
 import { billingUrl } from "../platform/billing-urls";
 import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
@@ -629,6 +630,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       confirmUrl: confirmUrl(state.origin, cf.id),
       expiresAt: new Date(Date.now() + CONFIRM_TTL_MS).toISOString(),
       approvals: inbox,
+      ...(kind === "owner" || kind === "admin" ? await sharedLine(env, c.id, userId, state.origin) : {}),
       note: `Nothing ${["role", "demote", "remove"].includes(kind) ? "changed" : "sent"} yet: ${kind === "owner" || kind === "transfer" ? "handing the company over" : kind === "remove" || kind === "demote" ? "taking an admin's rights away from this connection (it came in through the Claude organisation)" : "an admin"} needs the founder's own confirmation in their browser, with their passkey. Give the founder this link and say in one line what it does: ${confirmUrl(state.origin, cf.id)} (or all that waits: ${inbox.inbox}, ${inbox.pending} now). It works ${CONFIRM_TTL_MS / 86400_000} days. You can't confirm it yourself (decideApproval can't); ${kind === "role" ? "then they are an admin" : kind === "demote" ? "then they are a member" : kind === "remove" ? "then they are out" : "then we email them the link, which you never get"}.`
     });
   };
@@ -744,10 +746,12 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       const made = await newLink(env, { companyId: c.id, by: me, few, why: said, origin: state.origin, held: !isEvalGrant(state.grant) });
       if ("error" in made) return fail(made.error);
       if ("full" in made) return fail(full());
+      const reads = await sharedLine(env, c.id, userId, state.origin);
       if ("waiting" in made)
         return answer({
           link: made.id,
           waiting: true,
+          ...reads,
           warning: SHARED_WARNING,
           note: `No link yet. Tell the founder the warning in your own words. We email ${by} the link by ourselves within 15 minutes after "${c.name}"'s own Stripe account is verified (setupPayments with own: about 5 minutes for the founder).`
         });
@@ -755,6 +759,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
         link: made.id,
         role: "member",
         ...(few ? { atMost: FEW_MAX } : {}),
+        ...reads,
         sharePage: state.origin + sharePath(made.token),
         url: state.origin + INVITE_PATH + made.token,
         expiresAt: new Date(made.expiresAt).toISOString(),
@@ -796,6 +801,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (made && billing) await db.prepare(`UPDATE company_invite SET billing = 1 WHERE id = ?`).bind(id).run();
       if (!made) return fail(full());
       await saveInviteWhy(db, id, { why, task });
+      const reads = await sharedLine(env, c.id, userId, state.origin);
       // Its live payments run on its owner's own Stripe account
       // (stripe-owner.ts): the invite waits for the company's own account
       // and goes out by itself (its link isn't given out)
@@ -806,6 +812,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
           invited: email,
           role: r,
           waiting: true,
+          ...reads,
           warning: SHARED_WARNING,
           note: `Not sent yet. Tell the founder the warning in your own words. We email ${email} by ourselves within 15 minutes after "${c.name}"'s own Stripe account is verified (setupPayments with own: about 5 minutes for the founder). revoke withdraws the invite.`
         });
@@ -816,6 +823,7 @@ export async function runMembersTool(env: Env, waitUntil: (p: Promise<unknown>) 
       return answer({
         invited: email,
         role: r,
+        ...reads,
         url,
         expiresAt: new Date(Date.now() + INVITE_TTL_MS).toISOString(),
         emailed,
@@ -990,6 +998,7 @@ async function autoConnectAction(env: Env, waitUntil: (p: Promise<unknown>) => v
     confirmUrl: url,
     expiresAt: new Date(ask.code.at + CODE_MS).toISOString(),
     approvals: await inboxLine(db, me.id, state.origin, state.grant.id, !!state.chatgpt),
+    ...(await sharedLine(env, c.id, me.id, state.origin)),
     ...(ask.code.ours ? { dns: `Done: its DNS is here, so we added the record that shows ${ask.domain} is theirs.` } : { dns: { add: codeRecord(ask.domain, ask.code), where: `At the DNS of ${ask.domain}, before they confirm; it stays there. If that DNS is at Cloudflare, the page adds it with one click.` } }),
     note: `Nothing is on yet: only the founder confirms this, in their browser with their passkey. Give them this link and say what it does: everyone in that Claude organisation with an address at ${ask.domain} joins ${c.name} as a member by themselves, and sees its documents, email and app data; admins and the founder themselves keep an admin's rights through it. ${url} You can't confirm it yourself (decideApproval can't), and a yes in the chat doesn't.`
   });
@@ -1347,7 +1356,7 @@ export async function invitePage(request: Request, env: Env, ctx: Pick<Execution
         from: r.inviter || "the owner",
         user,
         fromUser: r.invited_by,
-        complete: (stays, audit) => completeOwnerInvite(env.DB, hash, user.id, Date.now(), stays, audit),
+        complete: async (stays, audit) => (await keepShares(env, r.company_id), completeOwnerInvite(env.DB, hash, user.id, Date.now(), stays, audit)),
         detail: { invite: true },
         form,
         via: chat ? "chat" : "link",
@@ -1373,6 +1382,7 @@ export async function invitePage(request: Request, env: Env, ctx: Pick<Execution
       });
     }
     if (await isSharing(env.DB, r.company_id)) return pageOf("Not yet", `${r.name} first gets its own Stripe account (its payments run on its owner's own now). Then this link works.`, 409);
+    await keepShares(env, r.company_id);
     if (!(await acceptInvite(env.DB, hash, user))) {
       const again = await read();
       if (again?.accepted_by === user.id) return onward(user.id);

@@ -41,6 +41,7 @@
 // Two pages (pages/invite-pages.ts, in the visitor's language): the link's
 // own, and /share under it, for who made it: the phone's share sheet,
 // WhatsApp, text, email, copy. We send nothing: the person shares it.
+import { keepShares } from "../capabilities/social/inbox-share";
 import { personalSocials } from "../capabilities/social/account-socials";
 import { isSharing } from "../capabilities/payments/stripe-sharing";
 import { sendPlatformEmail as sendMail } from "../capabilities/email/mail";
@@ -320,6 +321,7 @@ async function answerLink(request: Request, env: Env, ctx: Pick<ExecutionContext
   if (await isSharing(db, row.company_id)) return say("wait", 409);
   // The answer of the database can get lost after the join went through: look
   let lost: unknown = null;
+  await keepShares(env, row.company_id);
   const took = await acceptInvite(db, hash, user).catch((e) => {
     lost = e;
     return false;

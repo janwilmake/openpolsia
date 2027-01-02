@@ -26,7 +26,7 @@ First read FIRM.md, their website and the saved details (`whoami`). Then, before
 
 1. `setupPhone` action "on". It sets up the phone account (billing, safe calling countries, the app key, a daily cap of $10; `setupPhone` action "cap" changes it).
 2. `phoneStatus` action "search" (country, type, areaCode or contains). US local numbers need no paperwork. Other countries often do: `phoneStatus` action "requirements" says what (Dutch: only mobile (+31 97), with an address and a bundle); see Paperwork below. A type isn't offered: use the one the search names.
-3. Show two or three with the monthly price. With the founder's yes: `buyPhoneNumber` action "buy" with that number (no app yet).
+3. Show two or three with the monthly price. With the founder's yes: `buyPhoneNumber` action "buy" with that number and numberName, a short name for it: ask what the line is for (no app yet).
 
 ## 3. The app
 

@@ -884,7 +884,8 @@ export const CARD_REJECTED = ":rejected";
 
 export type CardActions = Record<
   string,
-  (payload: Record<string, unknown>) => CardActionDone | CardActionFailed | Promise<CardActionDone | CardActionFailed>
+  /** approver: the user id of who approves, when known */
+  (payload: Record<string, unknown>, approver?: string) => CardActionDone | CardActionFailed | Promise<CardActionDone | CardActionFailed>
 >;
 
 /** The action of a founder-only card, or "". */
@@ -959,7 +960,7 @@ export async function decideCard(
   if (!row) return { error: "Card not found" };
   if (row.status !== "pending") return { error: `This card was already handled (${row.status}).`, card: formatCard(row) };
   const founderAction = cardActionOf(row);
-  if (founderAction) return decideActionCard(sql, slug, row, founderAction, action, actions);
+  if (founderAction) return decideActionCard(sql, slug, row, founderAction, action, actions, post?.approver);
   if (!["approve", "reject", "done"].includes(action)) return { error: "action must be approve, reject or done" };
   if (row.kind === "post" && action === "approve" && !post) {
     return { error: "A post is marked done once the founder posted it (action done), or rejected. No account is connected for it here: offer to connect one (connectSocial), then it posts from here." };
@@ -1777,7 +1778,8 @@ async function decideActionCard(
   row: any,
   name: string,
   action: string,
-  actions?: CardActions
+  actions?: CardActions,
+  approver?: string
 ): Promise<{ card: Card; reply?: Record<string, unknown> } | { error: string; card?: Card }> {
   const id = row.id as string;
   if (!actions) return { error: "Only the founder can decide this card (listApprovals, on their word)." };
@@ -1812,7 +1814,7 @@ async function decideActionCard(
   if (!move("pending", "sending", null)) return raced();
   let out: CardActionDone | CardActionFailed;
   try {
-    out = await run(payload);
+    out = await run(payload, approver);
   } catch (e) {
     out = { error: `That didn't work: ${String((e as Error)?.message || e).slice(0, 300)}` };
   }
