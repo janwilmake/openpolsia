@@ -5,7 +5,8 @@
 //
 //   {"do":"busy","from":<ISO>,"to":<ISO>}    the times taken, and canBook
 //   {"do":"book","key":<the app's own id of it>,"start","end","title",
-//    "location","notes"}                     -> {"booking"}; taken: 409
+//    "location","notes"}                     -> {"booking"}; taken: 409,
+//    unless "overlap": true (one the app has confirmed already)
 //   {"do":"move","booking","start","end"}    (title, location, notes too)
 //   {"do":"cancel","booking"}
 //   person: an email, when it isn't the owner's calendar
@@ -16,8 +17,11 @@
 //   (calendar-share.ts "on"), only the live version (one an admin put live; a
 //   preview gets test: true and nothing happens), and only what this same app
 //   booked: booking is sealed for the company and the app.
+// - Never in a company that only uses providers with a data processing
+//   agreement: a visitor's name would go to a calendar that has none.
 // - Nobody is mailed by it: the app sends its own invites.
 import { readCapped } from "../../mcp/mcp-secret";
+import { holdsCustomerData } from "../../platform/subprocessors";
 import type { Env } from "../../platform/types";
 import { bookingId, openBooking } from "./calendar-tools";
 import { readCalendars, type CompanyCalendar } from "./calendar-share";
@@ -40,6 +44,9 @@ export async function appCalendar(request: Request, env: Env, caller: { companyI
   if (!b || typeof b !== "object" || Array.isArray(b)) return answer(400, { error: "Send JSON: {\"do\":\"busy\",\"from\":...,\"to\":...}." });
   const people = (await readCalendars(env.DB, { companyId: caller.companyId })).filter((p) => p.level !== "hidden");
   const live = caller.env === "production";
+  // (unreadable: as if it is on)
+  const strict = await holdsCustomerData(env.DB, caller.companyId).catch(() => true);
+  const mayAdd = (who: CompanyCalendar) => (strict ? answer(403, { error: "This company only uses providers with a data processing agreement, so its apps add nothing to a personal calendar.", reason: "off" }) : who.level !== "on" ? answer(403, { error: "This person only shares when they are free or busy with this company. They can turn on adding on their account page.", reason: "off" }) : null);
 
   if (b.do === "busy" || b.do === "book") {
     const asked = text(b.person)?.trim().toLowerCase();
@@ -58,7 +65,7 @@ export async function appCalendar(request: Request, env: Env, caller: { companyI
         console.error("calendar not read for an app", caller.companyId, caller.app, g.failed.length);
         return answer(503, { error: g.failed.some((f) => f.again) ? "A calendar has to be connected again." : "A calendar can't be read just now.", reason: g.failed.some((f) => f.again) ? "reconnect" : "away" });
       }
-      return answer(200, { timeZone: tz, canBook: who.level === "on", busy: busyTimes(g.items, from!, to!).map((x) => ({ start: iso(x.start), end: iso(x.end) })) });
+      return answer(200, { timeZone: tz, canBook: !mayAdd(who), busy: busyTimes(g.items, from!, to!).map((x) => ({ start: iso(x.start), end: iso(x.end) })) });
     }
     const refusal = mayAdd(who);
     if (refusal) return refusal;
@@ -67,7 +74,7 @@ export async function appCalendar(request: Request, env: Env, caller: { companyI
     if (start === null || end === null || !key || key.length > 200 || !title) return answer(400, { error: "book needs key, start, end and title." });
     if (!live) return answer(200, { test: true });
     if (!(await mayWrite(env, caller.companyId))) return answer(429, { error: "Too many calendar changes today." });
-    const r = await addAppointment(env, who.userId, { start, end, title, location: text(b.location), notes: text(b.notes) }, { key: `${caller.companyId}:app:${caller.app}:${key}` });
+    const r = await addAppointment(env, who.userId, { start, end, title, location: text(b.location), notes: text(b.notes) }, { key: `${caller.companyId}:app:${caller.app}:${key}`, overlap: b.overlap === true });
     return "error" in r ? refused(r) : answer(200, { booking: await bookingId(env, caller.companyId, { ...r.where, u: who.userId }, caller.app), start: iso(r.start), end: iso(r.end) });
   }
 
@@ -91,5 +98,4 @@ export async function appCalendar(request: Request, env: Env, caller: { companyI
   }
   return answer(400, { error: 'do: "busy", "book", "move" or "cancel".' });
 }
-const mayAdd = (who: CompanyCalendar) => (who.level === "on" ? null : answer(403, { error: "This person only shares when they are free or busy with this company. They can turn on adding on their account page.", reason: "off" }));
 const refused = (r: Refusal) => answer(STATUS[r.reason], { error: r.reason === "busy" ? "That time is taken." : r.reason === "reconnect" || r.reason === "away" ? "The calendar can't be used just now." : r.error, reason: r.reason });

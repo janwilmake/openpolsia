@@ -9,11 +9,13 @@ Part of the booking app template (SKILL.md of this skill): apps/book/index.js, c
 // booking per time (checked and saved in one transaction), .ics invites,
 // a cancel link, paid bookings through Stripe Checkout (the time is held
 // while the visitor pays, released when the payment expires), emails when
-// env.RESEND_KEY is there, busy times from env.BUSY_ICAL_URL, and a video
-// room per booking with config.js meet (env.MEET).
+// env.RESEND_KEY is there, the founder's own calendars with config.js
+// calendar (or only busy times, from env.BUSY_ICAL_URL), and a video room
+// per booking with config.js meet (env.MEET).
 import { DurableObject } from "cloudflare:workers";
 import CONFIG from "./config.js";
-import { freeSlots, parseBusy, invite, feed, validZone, googleLink, stripeSigned, makeRoom, roomLink } from "./lib.js";
+import { busyTimes, hasBusy, inCalendar, notRead, toCalendar } from "./calendar.js";
+import { freeSlots, invite, feed, validZone, googleLink, stripeSigned, makeRoom, roomLink } from "./lib.js";
 import { bookingPage, bookingView, message, when } from "./page.js";
 
 const MIN = 60000;
@@ -42,7 +44,7 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (day, who))`);
     // Added later (older bookings keep theirs): a room, the ?ref=
     const cols = this.sql.exec("PRAGMA table_info(booking)").toArray().map((c) => c.name);
-    for (const c of ["meeting_id", "ref"]) if (!cols.includes(c)) this.sql.exec(`ALTER TABLE booking ADD COLUMN ${c} TEXT`);
+    for (const c of ["meeting_id", "ref", "calendar_id"]) if (!cols.includes(c)) this.sql.exec(`ALTER TABLE booking ADD COLUMN ${c} TEXT`);
     this.feedToken();
   }
 
@@ -69,6 +71,7 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
     const now = Date.now();
     this.sql.exec("UPDATE booking SET status = 'expired', updated_ms = ? WHERE status = 'held' AND hold_until <= ?", now, now);
     await this.readBusy(true);
+    await toCalendar(this);
     const due = this.sql.exec("SELECT id FROM booking WHERE status = 'confirmed' AND reminded = 0 AND start_ms > ? AND start_ms <= ? AND start_ms - created_ms >= ?", now, now + DAY, DAY).toArray();
     for (const { id } of due) {
       this.sql.exec("UPDATE booking SET reminded = 1 WHERE id = ?", id);
@@ -112,17 +115,12 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
     return { timeZone: CONFIG.timeZone, slotMinutes: CONFIG.slotMinutes, price: this.paid() ? CONFIG.price : null, slots };
   }
 
-  // Busy times from the founder's secret iCal address, kept for BUSY_EVERY
+  // The founder's busy times (calendar.js), kept for BUSY_EVERY
   async readBusy(force) {
-    const src = this.env.BUSY_ICAL_URL;
-    if (!src || (!force && Date.now() - Number(this.meta("busy_at") || 0) < BUSY_EVERY)) return;
+    if (!hasBusy(this.env) || (!force && Date.now() - Number(this.meta("busy_at") || 0) < BUSY_EVERY)) return;
     const now = Date.now();
     try {
-      const res = await fetch(src.replace(/^webcal:/i, "https:"), { headers: { accept: "text/calendar" } });
-      if (!res.ok) throw new Error("the calendar answered " + res.status);
-      const text = await res.text();
-      if (!text.includes("BEGIN:VCALENDAR")) throw new Error("that address isn't an iCal feed");
-      const busy = parseBusy(text, CONFIG.timeZone, now - DAY, now + (CONFIG.daysAhead + 2) * DAY);
+      const busy = await busyTimes(this, now - DAY, now + (CONFIG.daysAhead + 2) * DAY);
       this.ctx.storage.transactionSync(() => {
         this.sql.exec("DELETE FROM busy");
         for (const [a, z] of busy) this.sql.exec("INSERT INTO busy (start_ms, end_ms) VALUES (?, ?)", a, z);
@@ -130,8 +128,8 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
       });
     } catch (e) {
       // Keep the last busy times; try again in a minute
-      console.error("busy times not read: " + (e?.message || e));
       this.meta("busy_at", String(now - BUSY_EVERY + MIN));
+      await notRead(this, e);
     }
   }
 
@@ -169,7 +167,7 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
       return fail("Booking isn't open yet. Please try again later.", 503);
     }
     if (!(await this.visitorAllowed(request))) return fail("Too many bookings today. Please get in touch by email instead.", 429);
-    await this.readBusy(false);
+    await this.readBusy(!!CONFIG.calendar);
     const id = newId(12);
     const token = newId(24);
     // Checked and saved at once: no other booking can come in between
@@ -190,6 +188,7 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
     if (!paid) {
       console.log(`booked ${id} at ${new Date(start).toISOString()}`);
       await this.room(id);
+      await toCalendar(this);
       await this.notify(id, "confirmed");
       return isJson ? json({ status: "confirmed", url: link }) : Response.redirect(link, 303);
     }
@@ -258,7 +257,7 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
       return !clash;
     });
     if (!ok) console.error(`booking ${b.id} was paid after its time was taken: refund it or offer another time`);
-    else await this.room(b.id);
+    else await this.room(b.id), await toCalendar(this);
     await this.notify(b.id, ok ? "confirmed" : "conflict");
   }
 
@@ -290,6 +289,7 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
         console.log(`cancelled ${id}`);
         // Its room closes: the old invite can't reach the call any more
         if (b.meeting_id && this.env.MEET) await this.env.MEET.updateMeeting(b.meeting_id, { status: "INACTIVE" }).catch((e) => console.error(`room of ${id} stays open: ${e?.message || e}`));
+        await toCalendar(this);
         await this.notify(id, "cancelled");
       }
       return Response.redirect(`${base}?t=${b.token}`, 303);
@@ -339,7 +339,7 @@ CREATE TABLE IF NOT EXISTS visitor_day (day TEXT NOT NULL, who TEXT NOT NULL, n 
     await this.mail(b.email, subject, lines.filter((l) => l !== null).join("\n"), attach);
     if (CONFIG.ownerEmail && kind !== "reminder") {
       const who = `${b.name} <${b.email}>${b.note ? "\n\n" + b.note : ""}`;
-      await this.mail(CONFIG.ownerEmail, `[${kind}] ${b.name}, ${when(b.start_ms, CONFIG.timeZone)}`, `${who}\n\n${when(b.start_ms, CONFIG.timeZone)}\n${room ? room + "\n" : ""}${link}`, attach, b.email);
+      await this.mail(CONFIG.ownerEmail, `[${kind}] ${b.name}, ${when(b.start_ms, CONFIG.timeZone)}`, `${who}\n\n${when(b.start_ms, CONFIG.timeZone)}\n${room ? room + "\n" : ""}${link}`, inCalendar(this) ? null : attach, b.email);
     }
   }
 

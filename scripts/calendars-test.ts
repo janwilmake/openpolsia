@@ -29,6 +29,7 @@ import { caldavServer, parseXml, find } from "../src/capabilities/calendar/calda
 import { calendarNudge, readCalendars, setLevel } from "../src/capabilities/calendar/calendar-share";
 import { accountsOf, addAppointment, busyTimes, forgetCalendars, timeOf } from "../src/capabilities/calendar/calendars";
 import { changeIcs, fromWall, readIcs, repeat, simpleEvent, wallOf, writeIcs } from "../src/capabilities/calendar/ical";
+import { forgetSwitch } from "../src/platform/subprocessors";
 import { there } from "../src/capabilities/calendar/calendar-tools";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -142,7 +143,7 @@ const main = new DatabaseSync(":memory:");
 const migrate = (m: string) => main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 migrate("0001_auth");
 migrate("0105_session_sign_in");
-main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT, brand TEXT);`);
+main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT, brand TEXT, customer_data_at TEXT);`);
 for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team", "0072_members", "0141_social_inbox", "0184_personal_socials", "0201_one_time", "0227_calendars"]) {
   try {
     migrate(m);
@@ -568,6 +569,15 @@ await test("an app: free or busy and its own bookings, never details; a preview 
   assert.equal((await appCall("acme", "book", slot)).status, 200, "the same key again");
   assert.equal(dav.files.size, n + 1);
   assert.equal((await appCall("acme", "book", { ...slot, key: "b2" })).status, 409);
+  const over = await appCall("acme", "book", { ...slot, key: "b3", overlap: true });
+  assert.deepEqual((await appCall("acme", "book", { do: "cancel", booking: over.json.booking })).json, { cancelled: true }, "one it has confirmed already");
+  // Only providers with a data processing agreement: a visitor's name stays out of a personal calendar
+  run(`UPDATE "company" SET customer_data_at = ? WHERE id = 'acme'`, now);
+  forgetSwitch();
+  assert.equal((await appCall("acme", "book", { do: "busy", ...day })).json.canBook, false);
+  assert.match((await appCall("acme", "book", { ...slot, key: "b4" })).json.error, /data processing agreement/);
+  run(`UPDATE "company" SET customer_data_at = NULL`);
+  forgetSwitch();
   assert.equal((await appCall("acme", "other", { do: "cancel", booking: b.json.booking })).status, 404);
   assert.equal((await appCall("gamma", "book", { do: "cancel", booking: b.json.booking })).status, 404);
   assert.equal((await appCall("acme", "book", { do: "move", booking: b.json.booking, start: "2027-02-10T11:00:00Z" })).json.end, "2027-02-10T11:30:00.000Z");

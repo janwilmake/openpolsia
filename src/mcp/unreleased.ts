@@ -131,6 +131,8 @@ export const UNRELEASED_SKILLS: readonly string[] = ["edit-video"];
  *  the recipes of what is above. No released file names them. */
 export const UNRELEASED_SKILL_FILES: readonly string[] = [
   "start-my-business/move-company.md",
+  // The founder's own calendars for the booking app (capabilities/calendar)
+  "add-booking/template-calendar.md",
   "add-phone/template-browser.md",
   "add-phone/template-browser-page.md",
   // An AI on the phone (phone-ai.ts), off until the owner turns it on; at release also SKILL.md's edit below
@@ -238,6 +240,31 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
     ["written out in the caller's language. This app", "written out in the caller's language (without the text if that fails). This app"],
     [" and numberName, a short name for it: ask what the line is for", ""],
     ["says what waits.\n5. The founder wants an AI to answer or call: ai.md. Off until the owner turns it on.", "says what waits. A recording of a few seconds without words isn't emailed."]
+  ],
+  // People's own calendars in place of a secret address and a feed (capabilities/calendar)
+  "add-booking/template.md": [
+    ["  calendar: null, // true: the owner's own calendars (connected on their account page) block times and get each booking; someone else's: their email\n  // Weekly hours in the founder's time zone; a day", "  // Weekly hours in the founder's time zone; a day"]
+  ],
+  "add-booking/template-server.md": [
+    ["env.RESEND_KEY is there, the founder's own calendars with config.js\n// calendar (or only busy times, from env.BUSY_ICAL_URL), and a video room\n// per booking with config.js meet (env.MEET).", "env.RESEND_KEY is there, busy times from env.BUSY_ICAL_URL, and a video\n// room per booking with config.js meet (env.MEET)."],
+    ["for (const c of [\"meeting_id\", \"ref\", \"calendar_id\"])", "for (const c of [\"meeting_id\", \"ref\"])"],
+    ["    await this.readBusy(true);\n    await toCalendar(this);\n    const due =", "    await this.readBusy(true);\n    const due ="],
+    ["import { busyTimes, hasBusy, inCalendar, notRead, toCalendar } from \"./calendar.js\";\nimport { freeSlots, invite,", "import { freeSlots, parseBusy, invite,"],
+    ["  // The founder's busy times (calendar.js), kept for BUSY_EVERY\n", "  // Busy times from the founder's secret iCal address, kept for BUSY_EVERY\n"],
+    ["    if (!hasBusy(this.env) || (!force", "    const src = this.env.BUSY_ICAL_URL;\n    if (!src || (!force"],
+    ["      const busy = await busyTimes(this, now - DAY, now + (CONFIG.daysAhead + 2) * DAY);\n", "      const res = await fetch(src.replace(/^webcal:/i, \"https:\"), { headers: { accept: \"text/calendar\" } });\n      if (!res.ok) throw new Error(\"the calendar answered \" + res.status);\n      const text = await res.text();\n      if (!text.includes(\"BEGIN:VCALENDAR\")) throw new Error(\"that address isn't an iCal feed\");\n      const busy = parseBusy(text, CONFIG.timeZone, now - DAY, now + (CONFIG.daysAhead + 2) * DAY);\n"],
+    ["      this.meta(\"busy_at\", String(now - BUSY_EVERY + MIN));\n      await notRead(this, e);\n", "      console.error(\"busy times not read: \" + (e?.message || e));\n      this.meta(\"busy_at\", String(now - BUSY_EVERY + MIN));\n"],
+    ["    await this.readBusy(!!CONFIG.calendar);\n    const id = newId(12);", "    await this.readBusy(false);\n    const id = newId(12);"],
+    ["      await this.room(id);\n      await toCalendar(this);\n      await this.notify(id, \"confirmed\");", "      await this.room(id);\n      await this.notify(id, \"confirmed\");"],
+    ["    else await this.room(b.id), await toCalendar(this);\n", "    else await this.room(b.id);\n"],
+    ["        await toCalendar(this);\n        await this.notify(id, \"cancelled\");", "        await this.notify(id, \"cancelled\");"],
+    ["${room ? room + \"\\n\" : \"\"}${link}`, inCalendar(this) ? null : attach, b.email);", "${room ? room + \"\\n\" : \"\"}${link}`, attach, b.email);"]
+  ],
+  "add-booking/SKILL.md": [
+    ["template-server.md (index.js), template-calendar.md (calendar.js) and template-lib.md (lib.js) are its six files", "template-server.md (index.js) and template-lib.md (lib.js) are its five files"],
+    ["Write the six files", "Write the five files"],
+    ["## The founder's own calendar\n\nOffer it: times taken in their calendars aren't offered, and each confirmed booking goes into the calendar they chose (a cancelled one leaves it). `calendar` says whether one is connected; if not, `changeCalendar` connect gives the link (Google, Outlook, Apple, Fastmail or another CalDAV server). Then in config.js `calendar: true` (the company owner's; someone else's: their email), deploy, and check /api/slots: \"busy times not read\" in `appLogs` says what is missing. In a company with more people a calendar only shares free or busy until its person turns on adding for this company: ask them, and with their yes `changeCalendar` share, level on. Without it the page works, and they add bookings from the email. A preview reads their real busy times and adds nothing. Skip the two sections below then: the feed would show each booking twice.\n\n## Busy times by a secret address\n\nWithout a connected calendar: times in it aren't offered either. It needs the calendar's secret", "## Busy times from the founder's calendar\n\nOptional: times in their own calendar aren't offered. It needs the calendar's secret"],
+    ["## A feed of the bookings\n\nEvery", "## The founder's calendar\n\nEvery"]
   ],
   // A daily ideas run may write a company's setup plan (setup-plan.ts)
   "setup-routines/SKILL.md": [
