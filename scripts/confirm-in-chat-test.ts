@@ -439,6 +439,7 @@ await test("a live Stripe write: what the page shows and a code; nothing is sent
   assert.equal(row.grant_id, ada.grant);
   assert.equal(row.company_id, "c1");
   assert.ok(row.expires_at - Date.now() <= 15 * 60_000);
+  assert.match(r.note, /A code works once, for 15 minutes\.$/, "live money: not a post's day");
   mails.length = 0;
   const done = await confirm(ada, code);
   assert.ok(!done.isError, done.raw);
@@ -631,16 +632,18 @@ await test("a post: a yes in the chat is to the very account and the try they we
     canned.setupPayments = () => ({ approvalUrl: (link as any).url });
     const r = await tool(ada, "setupPayments");
     assert.equal(r.actions.length, 1, r.raw);
-    return r.actions[0];
+    return { ...r.actions[0], note: r.note };
   };
   const set = (id: string, name: string) => run(`UPDATE social_account SET account_id = ?, name = ? WHERE account_key = '69884b7378'`, id, name);
   try {
     const a = await ask();
     assert.match(a.what, /Posts on: LinkedIn \(Anna\)/);
-    // The post's link works a day; the chat's code for it stays 15 minutes
+    // The post's link works a day, and so does the chat's code for it
     const left = (sql: string) => Number(q(sql)[0].t) - Date.now();
     assert.ok(left(`SELECT MAX(expires_at) AS t FROM stripe_approval_link WHERE card_id = 'post1'`) > 23 * 3600_000);
-    assert.ok(left(`SELECT MAX(expires_at) AS t FROM confirm_chat_code`) <= 15 * 60_000);
+    const code = left(`SELECT MAX(expires_at) AS t FROM confirm_chat_code`);
+    assert.ok(code > 23 * 3600_000 && code <= 24 * 3600_000);
+    assert.match(a.note, /A code works once, for 24 hours\.$/);
     set("another", "Anna");
     assert.match((await confirm(ada, a.code)).raw, /It changed since the founder was asked/, "the same words, another account");
     set("bob", "Bob");
@@ -654,6 +657,26 @@ await test("a post: a yes in the chat is to the very account and the try they we
     const done = await confirm(ada, c.code);
     assert.ok(!done.isError, done.raw);
     assert.deepEqual(postsDecided, ["post1 approve"]);
+    // Planned for later: the yes schedules it, for the time, zone and words that were said
+    const plan = (p: object) => companies.c1.sql.exec("UPDATE card SET status = 'pending', result = NULL, payload = ? WHERE id = 'post1'", JSON.stringify({ text: "Hi", channels: ["linkedin"], timeZone: "Europe/Amsterdam", ...p }));
+    const [at, later] = [26, 27].map((h) => new Date(Date.now() + h * 3600_000).toISOString());
+    for (const change of [{ scheduledAt: later }, { scheduledAt: at, timeZone: "Europe/London" }, { scheduledAt: at, text: "Hi!" }, {}]) {
+      plan({ scheduledAt: at });
+      const d = await ask();
+      assert.match(d.what, /When: .*\(Europe\/Amsterdam\)/);
+      plan(change);
+      assert.match((await confirm(ada, d.code)).raw, /It changed since the founder was asked/, JSON.stringify(change));
+    }
+    // Its time passed before the code was used: nothing goes out
+    plan({ scheduledAt: at });
+    const gone = await ask();
+    plan({ scheduledAt: new Date(Date.now() - 1000).toISOString() });
+    assert.match((await confirm(ada, gone.code)).raw, /It changed since the founder was asked/);
+    assert.deepEqual(postsDecided, ["post1 approve"]);
+    plan({ scheduledAt: at });
+    const e = await ask();
+    assert.ok(!(await confirm(ada, e.code)).isError);
+    assert.deepEqual(postsDecided, ["post1 approve", "post1 approve"]);
   } finally {
     delete canned.setupPayments;
     for (const k of Object.keys(keys)) delete env[k];

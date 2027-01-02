@@ -154,6 +154,8 @@ export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
   dailyIdeas: [["it writes only KPI values it read (updateCompany kpis, source routine) and, when what it read shows it, a setup plan (updateCompany setup, source routine)", "it writes only KPI values it read (updateCompany kpis, source routine)"]],
   // A post's confirm link works a day (stripe-approval-link.ts POST_LINK_TTL_MS)
   decideApproval: [["the post's confirm link for the founder (one use, 24 hours)", "the post's confirm link for the founder (one use, 15 minutes)"]],
+  // ... and so does the chat's code for it (confirm-in-chat.ts codeMs)
+  confirmAction: [[" (a post: 24 hours)", ""]],
   // An invite link (manageTeam inviteLink) is withdrawn by its id
   manageTeam: [["The person's email; revoke: also an open link's id", "The person's email"]],
   // A domain takes its email and "*" along, an app its catch-all (domain-manage.ts)
