@@ -317,7 +317,7 @@ await test("a move's freeze outlives its AppHost: a new instance starts the app 
     await host.abortApp("moving");
     const before = await st.getAlarm();
     // What a new instance remembers
-    Object.assign(host, { frozenUntil: null, freezes: 0, drained: false, startedFrom: null });
+    Object.assign(host, { frozenUntil: null, freezes: 0, drained: false, startedFrom: null, lastStarted: undefined });
     assert.equal((await t.text("/alarm")).status, 503);
     assert.match(host.startedFrom, /:moving$/);
     assert.equal(await st.getAlarm(), before);
@@ -382,7 +382,7 @@ await test("after a move's freeze: a class of the freeze that outlives its AppHo
     const spec = await t.visitorSpec();
     const host = t.c.hosts.hosts.get("c1:objs:preview:App:main");
     const rows = () => Number(host.host.storage.sql.exec("SELECT COUNT(*) AS n FROM host_freeze").toArray()[0].n);
-    const evict = () => Object.assign(host, { frozenUntil: null, freezes: 0, drained: false, marked: false, startedFrom: null });
+    const evict = () => Object.assign(host, { frozenUntil: null, freezes: 0, drained: false, marked: false, startedFrom: null, lastStarted: undefined });
     const facets = host.host.facets;
     let aborts = 0;
     const abort = facets.abort.bind(facets);
@@ -445,6 +445,49 @@ await test("after a move's freeze: a class of the freeze that outlives its AppHo
     assert.ok("error" in (await host.freeze(spec.incarnation, 60_000, undefined, 30)));
     host.end(false, busy);
     assert.equal(rows(), 0);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("a deploy while the old code still runs and its AppHost was evicted: the first request gets the new code; without a deploy nothing is stopped (it may hold WebSockets)", async () => {
+  const app = (v: string) => `import { DurableObject } from "cloudflare:workers";
+export class App extends DurableObject {
+  async fetch(request) {
+    const room = new URL(request.url).pathname === "/room" ? await this.env.OBJECTS.Room.get("r1").says() : "";
+    return new Response("${v} " + (this.n = (this.n || 0) + 1) + " " + room);
+  }
+}
+export class Room extends DurableObject { says() { return "${v} " + (this.n = (this.n || 0) + 1); } }`;
+  const t = await setup({ files: { "index.js": app("v1") } });
+  try {
+    // A new instance of each AppHost; their facets run on (work left, as waitUntil)
+    const evict = () => t.c.hosts.hosts.clear();
+    const aborted = () => t.c.facets.aborted.splice(0).sort();
+    assert.equal((await t.text("/room")).body, "v1 1 v1 1");
+    evict();
+    aborted();
+    assert.equal((await t.text("/room")).body, "v1 2 v1 2", "the same code: the same instances");
+    assert.deepEqual(aborted(), []);
+    t.c.write("apps/objs/index.js", app("v2"));
+    assert.equal((await t.c.apps.deploy({ name: "objs" }, "acme")).error, undefined);
+    evict();
+    aborted();
+    assert.equal((await t.text("/room")).body, "v2 1 v2 1");
+    assert.deepEqual(aborted(), ["objs:preview", "objs:preview:Room:r1"]);
+    evict();
+    assert.equal((await t.text("/room")).body, "v2 2 v2 2");
+    assert.deepEqual(aborted(), []);
+    // A stop that fails isn't taken for one: the next instance tries again
+    t.c.write("apps/objs/index.js", app("v3"));
+    assert.equal((await t.c.apps.deploy({ name: "objs" }, "acme")).error, undefined);
+    evict();
+    const { abort } = t.c.facets.facets;
+    t.c.facets.facets.abort = () => { throw new Error("no abort (test)"); };
+    assert.equal((await t.text("/")).body, "v2 3 ");
+    t.c.facets.facets.abort = abort;
+    evict();
+    assert.equal((await t.text("/")).body, "v3 1 ");
   } finally {
     t.c.cleanup();
   }

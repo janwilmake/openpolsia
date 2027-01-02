@@ -26,9 +26,9 @@ export function parentGone(payload: Payload): string | null {
 export const parentText = (r: { text: string; outside: boolean }): string => (r.outside && r.text ? wrapUntrusted("the text of someone else's post on X", r.text) : r.text);
 /** A card as a tool gives it to a model: what code keeps of the other post
  *  as rows, in place of payload._parents; an email reply's subject, which can
- *  be someone else's, between markers */
+ *  be someone else's, between markers, and its files by their path */
 export function cardForModel<T extends { kind?: string; payload: any }>(c: T): T {
-  if (c.kind === "email_reply" && typeof c.payload?.subject === "string") return { ...c, payload: { ...c.payload, subject: subjectForAI(c.payload.subject, "an email reply") } };
+  if (c.kind === "email_reply" && typeof c.payload?.subject === "string") return { ...c, payload: { ...c.payload, subject: subjectForAI(c.payload.subject, "an email reply"), ...(c.payload.attachments ? { attachments: c.payload.attachments.map((f: { path: string }) => f.path) } : {}) } };
   if (!c.payload?._parents) return c;
   const { _parents: _p, ...payload } = c.payload;
   return { ...c, payload, otherPosts: parentRows(c.payload).map((r) => ({ is: r.label, post: r.where, text: parentText(r) })) };

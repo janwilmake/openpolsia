@@ -29,11 +29,19 @@ import { handleMcpFileLink, makeFileLink, FILE_LINK_PATH } from "../src/mcp/mcp-
 import type { McpDeps } from "../src/mcp/mcp-tools";
 import { readFileSync } from "node:fs";
 import { fileObjects } from "./file-index-fakes";
+import { threadMail } from "../src/capabilities/email/mailbox";
+import { noteFiles } from "../src/capabilities/email/mail-files";
 import { APP_COMPANY_TOOL } from "../src/capabilities/hosting/app-company-run";
 import { toolRole } from "../src/platform/tool-roles";
 import { forgetSwitch } from "../src/platform/subprocessors";
 import RECIPE from "../skills/start-my-business/customer-login.md";
 import { setPaid } from "./paid-fixture";
+import { CODE_SHOWN_MS, INBOX_PAGE, callItem, looksLikeCode, pageCursor, textItem } from "../src/capabilities/hosting/app-company-inbox";
+import { storeInboxMessages, type InboxMessage } from "../src/capabilities/social/inbox";
+import { registerInboxProvider, InboxError } from "../src/capabilities/social/inbox-providers";
+import { CARD_TABLE_SQL } from "../src/platform/cards";
+import { PHONE_AUTH_NAME } from "../src/capabilities/phone/phone-keys";
+import { seal } from "../src/platform/secrets";
 
 let passed = 0;
 let failed = 0;
@@ -617,7 +625,7 @@ await test("mail: our own company's mail app reads the company's emails for the 
   f.write(`apps/${APP_COMPANY_MAIL.app}/openpolsia.json`, `{"auth": true}`);
   const deployed: any = await f.apps.deploy({ name: APP_COMPANY_MAIL.app, goLive: true }, APP_COMPANY_MAIL.company);
   assert.equal(deployed.error, undefined);
-  f.sql.exec("CREATE TABLE IF NOT EXISTS email (id TEXT PRIMARY KEY, subject TEXT NOT NULL, body TEXT NOT NULL, from_addr TEXT NOT NULL, to_addr TEXT NOT NULL, reply_to TEXT, origin TEXT, created_at TEXT NOT NULL, copy_of TEXT)");
+  f.sql.exec("CREATE TABLE IF NOT EXISTS email (id TEXT PRIMARY KEY, subject TEXT NOT NULL, body TEXT NOT NULL, from_addr TEXT NOT NULL, to_addr TEXT NOT NULL, reply_to TEXT, origin TEXT, created_at TEXT NOT NULL, copy_of TEXT, auth TEXT, needs_reply INTEGER NOT NULL DEFAULT 0)");
   const put = (id: string, at: string, o: Record<string, string> = {}) =>
     f.sql.exec("INSERT INTO email (id, subject, body, from_addr, to_addr, reply_to, origin, created_at, copy_of) VALUES (?, 'Hello', ?, ?, 'hi@firm.example', ?, ?, ?, ?)", id, o.body ?? `text ${id}`, o.from ?? "Ann <ann@x.example>", o.replyTo ?? null, o.origin ?? "external", at, o.copyOf ?? null);
   // (Two at one moment, over the page's edge)
@@ -632,10 +640,28 @@ await test("mail: our own company's mail app reads the company's emails for the 
   assert.deepEqual(one.emails.slice(0, 2).map((e: any) => [e.id, e.sent, e.cut, e.body.length, e.replyTo]), [["long", false, true, APP_COMPANY_MAIL.bodyChars, "other@x.example"], ["s1", true, false, 7, null]]);
   const two = (await call(OWNER, [one.cursor])).data;
   assert.equal(two.cursor, null);
+  // The drafted replies that wait in Approvals: on the first page
+  assert.deepEqual([one.waiting, "waiting" in two], [[], false]);
+  const card = (id: string, kind: string, status: string, payload: string) => f.sql.exec("INSERT INTO card (id, kind, title, payload, status, created_at) VALUES (?, ?, 'T', ?, ?, '2026-12-05T10:00:00.000Z')", id, kind, payload, status);
+  const reply = JSON.stringify({ to: "ann@x.example", subject: "Re: Hello", body: "Hi Ann", inReplyToEmailId: "long" });
+  card("w1", "email_reply", "pending", reply);
+  card("w2", "email_reply", "done", reply);
+  card("w3", "email_reply", "rejected", reply);
+  card("w4", "decision", "pending", reply);
+  card("w5", "email_reply", "pending", "not json");
+  card("w6", "email_reply", "pending", JSON.stringify({ to: "ann@x.example", subject: "S", body: "B", cc: ["bob@y.example"], bcc: ["eve@z.example"], attachments: [{ path: "reports/q3.pdf", name: "q3.pdf", size: 6, v: "r2:1:e" }, null] }));
+  // Sent, but a restart put its card back
+  card("s1", "email_reply", "pending", reply);
+  const waiting = (await call(OWNER)).data.waiting;
+  assert.deepEqual(waiting.find((w: any) => w.id === "w1"), { id: "w1", to: "ann@x.example", subject: "Re: Hello", body: "Hi Ann", inReplyTo: "long", at: "2026-12-05T10:00:00.000Z", cc: [], bcc: [], files: [] });
+  assert.deepEqual(waiting.find((w: any) => w.id === "w6"), { id: "w6", to: "ann@x.example", subject: "S", body: "B", inReplyTo: null, at: "2026-12-05T10:00:00.000Z", cc: ["bob@y.example"], bcc: ["eve@z.example"], files: [{ name: "q3.pdf", size: 6 }] });
+  assert.equal(waiting.length, 2);
   const ids = [...one.emails, ...two.emails].map((e: any) => e.id);
   assert.equal(ids.length, APP_COMPANY_MAIL.page + 12);
   assert.equal(new Set(ids).size, ids.length, "each once");
   assert.ok(!ids.includes("copy"));
+  // Each with its thread (mailbox-test): without one of its own, itself
+  assert.ok([...one.emails, ...two.emails].every((e: any) => e.thread === e.id));
   for (const bad of ["x", "'; DROP TABLE email", 5, {}]) assert.equal((await call(OWNER, [bad])).status, 400, JSON.stringify(bad));
   for (const who of [ADMIN, MEMBER]) assert.match((await call(who)).error, /mail needs the owner of the company/);
   assert.equal((await call(STRANGER)).status, 403);
@@ -671,6 +697,323 @@ await test("mail: our own company's mail app reads the company's emails for the 
   // Through the app itself, as the owner
   const shown = await ask("mail", [], { co: f, app: APP_COMPANY_MAIL.app, pass: await passFor(OWNER, { co: f, app: APP_COMPANY_MAIL.app }) });
   assert.equal(shown.data.emails[0].id, "z");
+  // Its files: a download link under the name it came with, for the same person, app and version as mail()
+  noteFiles(f.sql, "z", "r1", [{ id: "a1", name: "Price list.pdf", size: 4 }]);
+  f.sql.exec("UPDATE email_file SET kept = 1");
+  const r2 = new FakeR2();
+  const index = fileObjects(DB);
+  await r2.put("c1/files/mail/z/1.pdf", "%PDF", { httpMetadata: { contentType: "application/pdf" } });
+  const had = f.deps.env;
+  f.deps.env = { ...had, FILES: r2, COMPANY_DO: index.ns } as any;
+  try {
+    assert.deepEqual((await call(OWNER)).data.emails[0].files, [{ n: 1, name: "Price list.pdf", path: "mail/z/1.pdf", size: 4, type: "application/pdf" }]);
+    const file = async (email: string, args: unknown[], app: string = APP_COMPANY_MAIL.app, env: "preview" | "production" = "production") =>
+      (await runAppCompany(f.deps, { app, env, creds: credsOf(new Headers({ cookie: `${COMPANY_PASS.cookie}=${await passFor(email, { co: f, app, env })}`, "sec-fetch-site": "same-origin" }), "GET"), op: "mailFile", args })) as any;
+    const link = (await file(OWNER, ["z", 1])).data;
+    const got = await handleMcpFileLink(new Request(link.url), { BETTER_AUTH_SECRET: SECRET, DB, FILES: r2, COMPANY_DO: index.ns } as any, new URL(link.url));
+    assert.equal(await got.text(), "%PDF");
+    assert.match(got.headers.get("content-disposition")!, /^attachment; filename="Price list\.pdf"/);
+    assert.match(got.headers.get("content-security-policy")!, /sandbox/);
+    for (const who of [ADMIN, MEMBER]) assert.match((await file(who, ["z", 1])).error, /mailFile needs the owner/);
+    for (const [args, status] of [[["z", 2], 404], [["nothing", 1], 404], [["z", "x"], 400], [[], 400]] as const) assert.equal((await file(OWNER, [...args])).status, status);
+    assert.equal((await file(OWNER, ["z", 1], "admin")).status, 404);
+    assert.equal((await file(OWNER, ["z", 1], APP_COMPANY_MAIL.app, "preview")).status, 404);
+    // Not by the calls every member's app has
+    for (const [op, a] of [["listFiles", "mail/"], ["listFiles", "/mail/z/"], ["readFile", "mail/z/1.pdf"], ["fileLink", "mail/z/1.pdf"], ["deleteFile", "mail/z/1.pdf"]]) assert.match((await ask(op, [a], { co: f, app: APP_COMPANY_MAIL.app, pass: await passFor(MEMBER, { co: f, app: APP_COMPANY_MAIL.app }) })).error, /aren't open to apps/, `${op} ${a}`);
+    // Send: the signed-in owner, by a POST from the app's own page; no member, other app, preview, other site, or AI
+    const press = async (email: string, o: { app?: string; env?: "preview" | "production"; method?: string; site?: string; ai?: boolean; op?: string } = {}) => {
+      const t = { co: f, app: o.app ?? APP_COMPANY_MAIL.app, env: o.env };
+      const creds = o.ai
+        ? credsOf(new Headers({ "x-openpolsia-pass": await passFor(email, { ...t, kind: "a", method: "POST" }) }), "POST")
+        : credsOf(new Headers({ cookie: `${COMPANY_PASS.cookie}=${await passFor(email, t)}`, "sec-fetch-site": o.site ?? "same-origin" }), o.method ?? "POST");
+      return (await runAppCompany(f.deps, { app: t.app, env: o.env ?? "production", creds, op: o.op ?? "sendMail", args: [o.op ? "z" : { id: "new1", to: [] }] })) as any;
+    };
+    for (const who of [ADMIN, MEMBER]) assert.match((await press(who)).error, /sendMail needs the owner/);
+    assert.match((await press(OWNER, { ai: true })).error, /only the owner's own press/);
+    assert.equal((await press(OWNER, { method: "GET" })).status, 403);
+    assert.equal((await press(OWNER, { site: "same-site" })).status, 401);
+    assert.equal((await press(OWNER, { app: "admin" })).status, 404);
+    assert.equal((await press(OWNER, { env: "preview" })).status, 404);
+    assert.match((await press(OWNER)).error, /subject/, "the owner: as far as the email itself");
+    // Taking a planned one back: the same; the formatted version: the owner, no AI
+    for (const op of ["cancelMail", "mailHtml"]) {
+      assert.match((await press(ADMIN, { op })).error, /needs the owner/);
+      assert.match((await press(OWNER, { op, ai: true })).error, /only the owner|isn't for an AI/);
+      assert.equal((await press(OWNER, { op, app: "admin" })).status, 404);
+      assert.match((await press(OWNER, { op })).error, /isn't planned|no formatted version/);
+    }
+    assert.match((await press(OWNER, { op: "cancelMail", method: "GET" })).error, /only the owner/);
+    // (stored the way mail is: with its thread)
+    threadMail(f.sql, "z", {});
+    // Moving and read: the owner, in the live mail app
+    const move = async (email: string, args: unknown[], op = "moveMail", app: string = APP_COMPANY_MAIL.app) =>
+      (await runAppCompany(f.deps, { app, env: "production", creds: credsOf(new Headers({ cookie: `${COMPANY_PASS.cookie}=${await passFor(email, { co: f, app })}`, "sec-fetch-site": "same-origin" }), "POST"), op, args })) as any;
+    for (const who of [ADMIN, MEMBER]) assert.match((await move(who, [["z"], "trash"])).error, /moveMail needs the owner/);
+    assert.equal((await move(OWNER, [["z"], "trash"], "moveMail", "admin")).status, 404);
+    for (const bad of [[], [[], "trash"], [["z"], "gone"], [[5], "trash"]]) assert.equal((await move(OWNER, bad)).status, 400);
+    assert.deepEqual((await move(OWNER, [["z"], "archive"])).data, { emails: 1 });
+    await move(OWNER, [["z"]], "markSeen");
+    const moved = (await call(OWNER, [undefined, 1])).data;
+    assert.deepEqual([moved.emails[0].folder, moved.emails[0].seen, moved.changed.map((m: any) => [m.id, m.folder, m.seen])], ["archive", true, [["z", "archive", true]]]);
+    await r2.delete("c1/files/mail/z/1.pdf");
+    assert.match((await file(OWNER, ["z", 1])).error, /was deleted/);
+  } finally {
+    f.deps.env = had;
+  }
+});
+
+// ---------- The inbox app: social messages, texts and calls (app-company-inbox.ts) ----------
+
+const inboxCo = await company("c1", APP_COMPANY_MAIL.company, "Firmkit");
+inboxCo.write(`apps/${APP_COMPANY_MAIL.app}/index.js`, ADMIN_APP);
+inboxCo.write(`apps/${APP_COMPANY_MAIL.app}/openpolsia.json`, `{"auth": true}`);
+assert.equal(((await inboxCo.apps.deploy({ name: APP_COMPANY_MAIL.app, goLive: true }, APP_COMPANY_MAIL.company)) as any).error, undefined);
+inboxCo.sql.exec(CARD_TABLE_SQL);
+inboxCo.deps.env = { ...inboxCo.workerEnv, DB, TWILIO_ACCOUNT_SID: "AC" + "0".repeat(32), TWILIO_API_KEY_SID: "SKmain", TWILIO_API_KEY_SECRET: "s", TWILIO_AUTH_TOKEN: "main-token" } as any;
+/** One call as the browser of this person makes it */
+const press = async (op: string, args: unknown[], o: { email?: string; method?: string; site?: string; env?: "preview" | "production"; app?: string; ai?: boolean } = {}) => {
+  const app = o.app ?? APP_COMPANY_MAIL.app;
+  const method = o.method ?? "POST";
+  const pass = await passFor(o.email ?? OWNER, { co: inboxCo, app, env: o.env, kind: o.ai ? "a" : "s", method: o.ai ? method : undefined });
+  const headers = new Headers(o.ai ? { [COMPANY_PASS.header]: pass } : { cookie: `${COMPANY_PASS.cookie}=${pass}`, "sec-fetch-site": o.site ?? "same-origin" });
+  return (await runAppCompany(inboxCo.deps, { app, env: o.env ?? "production", creds: credsOf(headers, method), op, args })) as any;
+};
+
+await test("the inbox app's calls: the owner in the live app only; answering and deleting only from its own pages, never by an AI", async () => {
+  resetAppCompanyBurst();
+  for (const [op, args] of [["social", []], ["phone", []], ["answerSocial", ["sm_x", "hi", { repliedAt: null }]], ["deletePhone", ["SM" + "1".repeat(32)]]] as [string, unknown[]][]) {
+    for (const who of [ADMIN, MEMBER]) assert.match((await press(op, args, { email: who })).error, /needs the owner of the company/, op);
+    assert.equal((await press(op, args, { email: STRANGER })).status, 403, op);
+    assert.match((await press(op, args, { app: "admin" })).error, new RegExp(`has no ${op} for this app`));
+    assert.match((await press(op, args, { env: "preview" })).error, new RegExp(`has no ${op} for this app`));
+  }
+  for (const op of ["answerSocial", "deletePhone"]) {
+    assert.match((await press(op, ["x"], { ai: true })).error, /only the owner's own press/, op);
+    assert.equal((await press(op, ["x"], { method: "GET", site: "cross-site" })).status, 403, op);
+    assert.equal((await press(op, ["x"], { site: "cross-site" })).status, 401, op);
+  }
+});
+
+const sent: { text: string; to: string }[] = [];
+let sendFails: InboxError | null = null;
+let sendWaits: Promise<void> | null = null;
+registerInboxProvider({
+  network: "testnet",
+  label: "Testnet",
+  accounts: async (_e, companyId) => [{ company_id: companyId, network: "testnet", account_id: "a", handle: "acme", name: "Acme", token_enc: "", account_key: "tk", owner_kind: "founder", label: null, last_error: null } as any],
+  reply: async (_e, _a, msg, text) => {
+    await sendWaits;
+    if (sendFails) throw sendFails;
+    sent.push({ text, to: msg.author_id });
+    return {};
+  },
+  canReply: (m) => (m.body === "no answers" ? "Not this one." : null)
+});
+const soc = (externalId: string, o: Partial<InboxMessage> = {}): InboxMessage => ({ network: "testnet", accountKey: "tk", kind: "comment", externalId, authorId: "u-" + externalId, authorName: "Ann", body: `hello ${externalId}`, receivedAt: new Date(Date.now() - 60_000).toISOString(), ...o });
+
+await test("social: the inbox as it is kept, page by page, with what was answered, the AI's waiting draft and whether each can be answered", async () => {
+  resetAppCompanyBurst();
+  const at = new Date(Date.now() - 3600_000).toISOString();
+  storeInboxMessages(inboxCo.sql, Array.from({ length: INBOX_PAGE + 5 }, (_, i) => soc(`p${i}`, { receivedAt: at })));
+  storeInboxMessages(inboxCo.sql, [soc("top", { body: "no answers" }), soc("gone", { accountKey: "old", receivedAt: new Date(Date.now() - 120_000).toISOString() })]);
+  const one = (await press("social", [], { method: "GET" })).data;
+  assert.equal(one.messages.length, INBOX_PAGE);
+  assert.deepEqual([one.messages[0].text, one.messages[0].label, one.messages[0].from, one.messages[0].can.reply, one.messages[0].waiting, one.messages[0].answers], ["no answers", "Testnet", "Ann", "Not this one.", null, []]);
+  assert.match(one.messages[1].can.reply, /isn't connected any more/);
+  assert.equal(one.messages[2].can.reply, true);
+  assert.match(one.messages[2].can.dm, /aren't available here/);
+  assert.deepEqual(one.accounts.map((a: any) => a.key), ["tk"]);
+  const two = (await press("social", [one.cursor], { method: "GET" })).data;
+  const ids = [...one.messages, ...two.messages].map((m: any) => m.id);
+  assert.deepEqual([ids.length, new Set(ids).size, two.cursor], [INBOX_PAGE + 7, INBOX_PAGE + 7, null]);
+  for (const bad of ["x", "'; DROP TABLE social_message", 5, {}]) assert.equal((await press("social", [bad], { method: "GET" })).status, 400);
+});
+
+await test("answerSocial: the owner's press sends once, through the card; a second press, an old page and a refused text send nothing; one that failed waits in the approvals", async () => {
+  resetAppCompanyBurst();
+  const list = async () => (await press("social", [], { method: "GET" })).data.messages;
+  const m = (await list())[2];
+  assert.equal((await press("answerSocial", [m.id, "hi", {}])).status, 400, "what the page showed is asked");
+  assert.equal((await press("answerSocial", ["sm_nope", "hi", { repliedAt: null }])).status, 404);
+  assert.match((await press("answerSocial", [m.id, "  ", { repliedAt: null }])).error, /text is empty/);
+  assert.equal(sent.length, 0);
+  // Two presses at once
+  let go = () => {};
+  sendWaits = new Promise<void>((r) => (go = r));
+  const first = press("answerSocial", [m.id, "Thanks!", { repliedAt: null }]);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal((await press("answerSocial", [m.id, "Thanks!", { repliedAt: null }])).status, 409);
+  go();
+  const done = await first;
+  sendWaits = null;
+  assert.equal(done.data?.sent, true, JSON.stringify(done));
+  assert.deepEqual(sent, [{ text: "Thanks!", to: m.id && "u-" + m.text.replace("hello ", "") }]);
+  assert.equal((await press("answerSocial", [m.id, "Thanks!", { repliedAt: null }])).status, 409, "the page is from before the answer");
+  const now = (await list()).find((x: any) => x.id === m.id);
+  assert.ok(now.repliedAt);
+  assert.deepEqual(now.answers.map((a: any) => a.text), ["Thanks!"]);
+  const card = [...inboxCo.sql.exec("SELECT status, decided_by, decided_via FROM card WHERE kind = 'social_reply'")][0] as any;
+  assert.deepEqual({ ...card }, { status: "done", decided_by: OWNER, decided_via: `app ${APP_COMPANY_MAIL.app}` });
+  const row = audit().filter((r) => r.action === "answerSocial").at(-1)!;
+  assert.deepEqual([row.actor_label, row.ok], [OWNER, 0], "a refused one is in the activity too");
+  // The network refused: nothing is lost
+  sendFails = new InboxError("Testnet is down.");
+  const n = (await list())[3];
+  assert.match((await press("answerSocial", [n.id, "Later", { repliedAt: null }])).error, /Testnet is down/);
+  sendFails = null;
+  assert.equal((await list()).find((x: any) => x.id === n.id).waiting.text, "Later");
+  assert.equal((await press("answerSocial", [n.id, "Now", { repliedAt: null }])).data.sent, true);
+  const after = (await list()).find((x: any) => x.id === n.id);
+  assert.deepEqual([after.waiting, after.answers.map((a: any) => a.text)], [null, ["Now"]]);
+  assert.equal(sent.length, 2);
+  // Cut off mid-send: only on the owner's word
+  const k = (await list())[4];
+  inboxCo.sql.exec("UPDATE social_message SET sending_at = 'x' WHERE id = ?", k.id);
+  assert.equal((await list()).find((x: any) => x.id === k.id).unsure, true);
+  assert.match((await press("answerSocial", [k.id, "Hi", { repliedAt: null }])).error, /may have gone out/);
+  assert.equal(sent.length, 2);
+  assert.equal((await press("answerSocial", [k.id, "Hi", { repliedAt: null, again: true }])).data.sent, true);
+  // One approved elsewhere that is going out now
+  const j = (await list())[5];
+  inboxCo.sql.exec("INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES ('busy', 'social_reply', 'x', '', ?, 'sending', 'mcp', ?)", JSON.stringify({ _action: "social_reply", messageId: j.id }), new Date().toISOString());
+  assert.match((await press("answerSocial", [j.id, "Hi", { repliedAt: null }])).error, /being sent right now/);
+  inboxCo.sql.exec("DELETE FROM card WHERE id = 'busy'");
+  for (let i = 0; i < 10; i++) inboxCo.sql.exec("INSERT INTO card (id, kind, title, body, payload, status, origin, created_at) VALUES (?, 'other', 'x', '', '{}', 'pending', 'mcp', ?)", `full${i}`, new Date().toISOString());
+  assert.match((await press("answerSocial", [j.id, "Hi", { repliedAt: null }])).error, /already wait for your approval/);
+  inboxCo.sql.exec("DELETE FROM card WHERE id LIKE 'full%'");
+  assert.equal(sent.length, 3);
+});
+
+const US = "+15005550006";
+const THEM = "+14155550123";
+const sid = (kind: string, n: number) => kind + String(n).padStart(32, "0");
+const when = (msAgo: number) => new Date(Date.now() - msAgo).toUTCString();
+
+await test("texts and calls as Twilio has them: who, which number, missed or answered (and not said when it isn't sure), sign-in codes", async () => {
+  const text = (o: any) => textItem({ sid: sid("SM", 1), direction: "inbound", from: THEM, to: US, body: "Hi", status: "received", num_media: "0", date_created: when(1000), ...o })!;
+  assert.deepEqual([text({}).out, text({}).number, text({}).with, text({}).text], [false, US, THEM, "Hi"]);
+  const mine = text({ direction: "outbound-api", from: US, to: THEM, status: "undelivered" });
+  assert.deepEqual([mine.out, mine.number, mine.with, mine.status], [true, US, THEM, "failed"]);
+  assert.equal(text({ from: "whatsapp:" + THEM }), null);
+  const code = { body: "G-123456 is your verification code." };
+  assert.deepEqual([text(code).code, text(code).text], [true, code.body]);
+  assert.deepEqual([text({ ...code, date_created: when(CODE_SHOWN_MS + 1000) }).text, text({ date_created: when(CODE_SHOWN_MS + 1000) }).text], [null, "Hi"]);
+  for (const t of ["Your code is 4821", "Je inlogcode: 123 456", "Ihr Code: 998877"]) assert.ok(looksLikeCode(t), t);
+  for (const t of ["See you at 1500", "Call me on +31612345678 about the code", "That is $1500.00 with the code"]) assert.ok(!looksLikeCode(t), t);
+  const call = (o: any, legs: any[] = []) => callItem({ sid: sid("CA", 1), direction: "inbound", from: THEM, to: US, status: "completed", duration: "40", date_created: when(1000), ...o }, legs)!;
+  const leg = (o: any) => ({ sid: sid("CA", 2), parent_call_sid: sid("CA", 1), direction: "outbound-dial", from: THEM, to: "+31612345678", status: "completed", duration: "60", ...o });
+  assert.equal(call({}, [leg({})]).status, "answered");
+  assert.equal(call({}, [leg({ status: "no-answer", duration: "0" })]).status, "missed");
+  assert.equal(call({}, [leg({ duration: "35" })]).status, "ended", "maybe the founder's own voicemail");
+  assert.equal(call({}).status, "ended");
+  assert.equal(call({ status: "no-answer" }).status, "missed");
+  assert.equal(call({ status: "in-progress" }).status, "ongoing");
+  // Call me first: the founder's phone, then the customer
+  const first = call({ direction: "outbound-api", from: US, to: "+31612345678" }, [leg({ from: US, to: THEM })]);
+  assert.deepEqual([first.out, first.number, first.with, first.status], [true, US, THEM, "answered"]);
+  const web = call({ from: "client:founder", to: "" }, [leg({ from: US, to: THEM, status: "busy" })]);
+  assert.deepEqual([web.out, web.number, web.with, web.status], [true, US, THEM, "missed"]);
+  assert.equal(pageCursor("2026-12-01T10:00:00.000Z|x'"), undefined);
+});
+
+await test("phone and deletePhone: both regions in one list, page by page; a delete goes to the phone app, the recordings, the legs and the record; Twilio down is said, never an empty list", async () => {
+  resetAppCompanyBurst();
+  for (const m of ["0080_phone", "0219_phone_ireland"]) main.exec(readFileSync(`migrations/${m}.sql`, "utf8"));
+  const AC = "AC" + "a".repeat(32);
+  assert.deepEqual((await press("phone", [], { method: "GET" })).data, { items: [], numbers: [], cursor: null }, "no phone");
+  main.prepare("INSERT INTO phone_account (company_id, user_id, status, account_sid, auth_token_sealed, created_at, updated_at) VALUES ('c1', 'u1', 'active', ?, ?, 'x', 'x')").run(AC, await seal(SECRET, "c1", PHONE_AUTH_NAME, "us-token"));
+  main.prepare("INSERT INTO phone_region (account_sid, auth_token_sealed, created_at) VALUES (?, ?, 'x')").run(AC, await seal(SECRET, AC, "phone:ie1-auth", "ie-token"));
+  main.prepare("INSERT INTO phone_number (sid, company_id, number, country, type, app, monthly_micros, paid_until, created_at, updated_at) VALUES ('PN1', 'c1', ?, 'US', 'local', 'line', 1, 'x', 'x', 'x')").run(US);
+  const store: Record<string, any[]> = { us: [], ie: [] };
+  for (let i = 0; i < INBOX_PAGE + 10; i++) store.us.push({ sid: sid("SM", i), direction: "inbound", from: THEM, to: US, body: `t${i}`, status: "received", date_created: when(3600_000 + i * 1000) });
+  store.ie.push({ sid: sid("CA", 1), direction: "inbound", from: THEM, to: US, status: "completed", duration: "70", date_created: when(1000) });
+  store.ie.push({ sid: sid("CA", 2), parent_call_sid: sid("CA", 1), direction: "outbound-dial", from: THEM, to: "+31612345678", status: "completed", duration: "60", date_created: when(900) });
+  store.ie.push({ sid: sid("RE", 1), call_sid: sid("CA", 1) });
+  let down = false;
+  let suspended = false;
+  const dropped: string[] = [];
+  const before = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const req = new Request(input, init);
+    const url = new URL(req.url);
+    const at = url.hostname === "api.twilio.com" ? "us" : url.hostname === "api.dublin.ie1.twilio.com" ? "ie" : null;
+    if (!at) return before(input, init);
+    if (down) return new Response("no", { status: 503 });
+    const [user, pass] = atob(req.headers.get("authorization")!.slice(6)).split(":");
+    const own = user === AC && pass === `${at}-token`;
+    if (suspended ? own || pass !== "main-token" : !own) return Response.json({ code: 20003, message: "not active" }, { status: 401 });
+    const path = url.pathname.replace(`/2010-04-01/Accounts/${AC}/`, "");
+    const kind = path.startsWith("Messages") ? "SM" : path.startsWith("Calls") ? "CA" : "RE";
+    const one = /\/(\w+)\.json$/.exec(path)?.[1];
+    if (one) {
+      const i = store[at].findIndex((r) => r.sid === one);
+      if (i < 0) return Response.json({ code: 20404, message: "gone" }, { status: 404 });
+      if (req.method !== "DELETE") return Response.json(store[at][i]);
+      store[at].splice(i, 1);
+      dropped.push(one);
+      return new Response(null, { status: 204 });
+    }
+    const size = Number(url.searchParams.get("PageSize"));
+    // As Twilio: newest first, up to a day, a page at a time
+    const upTo = url.searchParams.get("DateSent<") ?? url.searchParams.get("StartTime<");
+    const from = Number(url.searchParams.get("Page") || 0);
+    const rows = store[at].filter((r) => r.sid.startsWith(kind) && (!upTo || new Date(r.date_created).toISOString().slice(0, 10) <= upTo) && (!url.searchParams.get("ParentCallSid") || r.parent_call_sid === url.searchParams.get("ParentCallSid")) && (!url.searchParams.get("CallSid") || r.call_sid === url.searchParams.get("CallSid")));
+    return Response.json({ [kind === "SM" ? "messages" : kind === "CA" ? "calls" : "recordings"]: rows.slice(from * size, (from + 1) * size), next_page_uri: rows.length > (from + 1) * size ? `${url.pathname}?${new URLSearchParams({ ...Object.fromEntries(url.searchParams), Page: String(from + 1) })}` : null });
+  }) as typeof fetch;
+  const told: any[] = [];
+  const deliver = inboxCo.apps.deliverPhone;
+  let appSays = 204;
+  inboxCo.apps.deliverPhone = (async (app: string, env: string, r: any) => (told.push([app, env, r.path, r.body]), { status: appSays, contentType: "", body: "" })) as any;
+  try {
+    const one = (await press("phone", [], { method: "GET" })).data;
+    assert.equal(one.items.length, INBOX_PAGE);
+    assert.deepEqual([one.items[0].id, one.items[0].status, one.items[0].with, one.numbers], [sid("CA", 1), "answered", THEM, [US]]);
+    const two = (await press("phone", [one.cursor], { method: "GET" })).data;
+    const ids = [...one.items, ...two.items].map((x: any) => x.id);
+    assert.deepEqual([ids.length, new Set(ids).size, two.cursor], [INBOX_PAGE + 11, INBOX_PAGE + 11, null]);
+    // Paused: our main account reads it (Ireland's main token isn't set here: its own is asked, and refused)
+    suspended = true;
+    assert.equal((await press("phone", [], { method: "GET" })).status, 503);
+    suspended = false;
+    down = true;
+    const no = await press("phone", [], { method: "GET" });
+    assert.deepEqual([no.status, /didn't answer/.test(no.error)], [503, true]);
+    down = false;
+    for (const bad of ["SM1", "../Calls/" + sid("CA", 1), null, sid("RE", 1)]) assert.equal((await press("deletePhone", [bad])).status, 400);
+    const d = await press("deletePhone", [sid("CA", 1)]);
+    assert.deepEqual(d, { ok: true, data: { deleted: true, app: true } });
+    assert.deepEqual(told, [["line", "production", "/phone/forget", "CallSid=" + sid("CA", 1)]]);
+    assert.deepEqual(dropped, [sid("RE", 1), sid("CA", 2), sid("CA", 1)]);
+    assert.deepEqual(store.ie, []);
+    // A phone app that fails: nothing goes at Twilio, so it can be tried again
+    appSays = 502;
+    assert.match((await press("deletePhone", [sid("SM", 0)])).error, /phone app "line" didn't answer/);
+    assert.ok(store.us.some((r) => r.sid === sid("SM", 0)));
+    appSays = 404;
+    assert.deepEqual((await press("deletePhone", [sid("SM", 0)])).data, { deleted: true, app: false });
+    assert.equal((await press("deletePhone", [sid("SM", 0)])).status, 404, "gone");
+    assert.deepEqual(audit().filter((r) => r.action === "deletePhone" && r.ok).map((r) => r.detail), [`id: ${sid("CA", 1)}`, `id: ${sid("SM", 0)}`]);
+    // More than one read takes, the newest all WhatsApp's (not shown here): every other one still comes, once
+    store.us = Array.from({ length: 1300 }, (_, i) => ({ sid: sid("SM", i), direction: "inbound", from: i < 250 ? "whatsapp:" + THEM : THEM, to: US, body: "x", status: "received", date_created: when(3600_000 + Math.floor(i / 3) * 1000) }));
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    let reads = 0;
+    do {
+      resetAppCompanyBurst();
+      const r: any = await press("phone", cursor ? [cursor] : [], { method: "GET" });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      seen.push(...r.data.items.map((x: any) => x.id));
+      cursor = r.data.cursor;
+    } while (cursor && ++reads < 60);
+    assert.deepEqual([seen.length, new Set(seen).size, cursor], [1050, 1050, null]);
+    // A sign-in code: the owner's page, never their AI
+    store.us = [{ sid: sid("SM", 1), direction: "inbound", from: THEM, to: US, body: "Your code is 4821", status: "received", date_created: when(1000) }];
+    assert.equal((await press("phone", [], { method: "GET" })).data.items[0].text, "Your code is 4821");
+    assert.deepEqual([(await press("phone", [], { ai: true })).data.items[0].text, (await press("phone", [], { ai: true })).data.items[0].code], [null, true]);
+  } finally {
+    globalThis.fetch = before;
+    inboxCo.apps.deliverPhone = deliver;
+  }
 });
 
 // ---------- File links ----------

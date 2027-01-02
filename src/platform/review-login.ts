@@ -6,10 +6,13 @@
 // - Off unless the secret REVIEW_LOGIN is set: "<address> <SHA-256 of the
 //   password, hex>", up to REVIEW_LOGINS_MAX of them, separated by ";" or a
 //   line break, each with its own password. Only those addresses; a secret
-//   with any entry not of that form is off as a whole. Taking the secret
-//   away, or a new password, stops new sign-ins only: to end all access,
-//   also delete that user's sessions, AI connections (90 days otherwise)
-//   and passkeys.
+//   with any entry not of that form is off as a whole. A secret can't be
+//   read back, so a later reviewer goes in a second one of the same form,
+//   REVIEW_LOGIN_2: each is read by itself, so a mistake in one leaves the
+//   other's logins on, and an address in both keeps REVIEW_LOGIN's password.
+// - Taking a secret away, or a new password, stops new sign-ins only: to
+//   end all access, also delete that user's sessions, AI connections (90
+//   days otherwise) and passkeys.
 // - The password is made at random, never chosen: that is why a plain
 //   SHA-256 is enough, and why a limit per IP is. One under
 //   REVIEW_PASSWORD_MIN characters never signs in, also when the secret holds
@@ -40,11 +43,15 @@ export const REVIEW_PASSWORD_MIN = 32;
 
 export const REVIEW_LOGINS_MAX = 4;
 
-/** The reviewers' addresses and their passwords' hashes; empty: off (also
- *  when any entry isn't of that form, an address comes twice, or there are
- *  more than REVIEW_LOGINS_MAX) */
-export function reviewLogins(env: Pick<Env, "REVIEW_LOGIN">): { email: string; hash: string }[] {
-  const parts = (env.REVIEW_LOGIN ?? "").split(/[;\n]/).map((p) => p.trim()).filter(Boolean);
+export type ReviewEnv = Pick<Env, "REVIEW_LOGIN" | "REVIEW_LOGIN_2">;
+
+/** The reviewers' addresses and their passwords' hashes, of both secrets */
+export const reviewLogins = (env: ReviewEnv): { email: string; hash: string }[] => [...loginsIn(env.REVIEW_LOGIN), ...loginsIn(env.REVIEW_LOGIN_2)];
+
+/** One secret's; empty: off (also when any entry isn't of that form, an
+ *  address comes twice, or there are more than REVIEW_LOGINS_MAX) */
+function loginsIn(secret: string | undefined): { email: string; hash: string }[] {
+  const parts = (secret ?? "").split(/[;\n]/).map((p) => p.trim()).filter(Boolean);
   if (parts.length === 0 || parts.length > REVIEW_LOGINS_MAX) return [];
   const out: { email: string; hash: string }[] = [];
   for (const p of parts) {
@@ -58,13 +65,13 @@ export function reviewLogins(env: Pick<Env, "REVIEW_LOGIN">): { email: string; h
 }
 
 /** The entry for that address; null: not a reviewer's (or the login is off) */
-export const reviewLoginFor = (env: Pick<Env, "REVIEW_LOGIN">, email: string): { email: string; hash: string } | null =>
+export const reviewLoginFor = (env: ReviewEnv, email: string): { email: string; hash: string } | null =>
   reviewLogins(env).find((e) => e.email === email) ?? null;
 
 /** Whether the reviewers' login is on at all */
-export const reviewLoginOn = (env: Pick<Env, "REVIEW_LOGIN">): boolean => reviewLogins(env).length > 0;
+export const reviewLoginOn = (env: ReviewEnv): boolean => reviewLogins(env).length > 0;
 
-export const isReviewAddress = (env: Pick<Env, "REVIEW_LOGIN">, email: string): boolean => reviewLoginFor(env, email) !== null;
+export const isReviewAddress = (env: ReviewEnv, email: string): boolean => reviewLoginFor(env, email) !== null;
 
 /** The password field for that address */
 export const reviewPage = (action: string, next: string, email: string, error?: string, status = 200): Response =>

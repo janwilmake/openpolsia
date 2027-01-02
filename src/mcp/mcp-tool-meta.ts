@@ -146,6 +146,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   readMail: read("Read Email"),
   sendMail: destructive("Send Email", false, true),
   draftReply: write("Draft Email Reply", false),
+  draftMail: write("Draft Email", false),
+  sortMail: write("Sort Email", true),
   markNoReply: write("Mark Email as No Reply", true),
   proposeCard: write("Add Card for Founder", false),
   listCards: read("List Cards"),

@@ -104,6 +104,7 @@ import { CONFIRM_ID, claimConfirmation, closeCardConfirmation, confirmUrl, inbox
 import { ADS_CAMPAIGN_ACTION } from "../capabilities/ads/ads-const";
 import { cardKindOf, editionsOf, type EditionId } from "./editions";
 import { linkSite } from "../platform/brand";
+import { filesPageUrl } from "../capabilities/git/repos";
 import { connectedChannels, forProposer, NETWORK_LABEL, othersTiktok, type SocialNetwork } from "../capabilities/social/social";
 import { networkSummary } from "../capabilities/social/social-posts";
 import { NEWSLETTER_SEND_ACTION } from "../capabilities/email/newsletter";
@@ -123,7 +124,10 @@ import { DELETE_URI } from "./delete-company";
 import { UPLOAD_FILES_TOOL, UPLOAD_URI, uploadFilesCall } from "./mcp-upload-files";
 import { r2S3Ready } from "../platform/r2-presign";
 import domainHTML from "./mcp-apps/domain.html";
+import draftHTML from "./mcp-apps/draft.html";
 import { DOMAIN_URI } from "./domain-app";
+import { DRAFT_CHANGED, DRAFT_URI, FILES_META, MORE_UNSEEN, SEND_META, checkSendCode, draftVersion, needsCard, sendCode, sendsInView } from "../capabilities/email/mail-draft";
+import type { Attached } from "../capabilities/email/mail-attach";
 
 export const MCP_APP_MIME = "text/html;profile=mcp-app";
 /** Does the client say it shows views? (its capabilities) */
@@ -133,7 +137,7 @@ export function showsApps(capabilities: any): boolean {
 }
 // A new URI per change hosts must see: Claude keeps a view's HTML and _meta
 // by URI. The old URIs stay readable for chats that still name them.
-export const APPROVALS_URI = "ui://openpolsia/approvals-14.html";
+export const APPROVALS_URI = "ui://openpolsia/approvals-16.html";
 export const OVERVIEW_URI = "ui://openpolsia/overview-8.html";
 const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/approvals.html": APPROVALS_URI,
@@ -163,7 +167,11 @@ const RETIRED_URIS: Record<string, string> = {
   // /mcp and /claude/mcp still serve this one, with its own HTML (unreleased.ts UNRELEASED_VIEWS)
   "ui://openpolsia/approvals-11.html": APPROVALS_URI,
   "ui://openpolsia/approvals-12.html": APPROVALS_URI,
-  "ui://openpolsia/approvals-13.html": APPROVALS_URI
+  "ui://openpolsia/approvals-13.html": APPROVALS_URI,
+  "ui://openpolsia/approvals-14.html": APPROVALS_URI,
+  "ui://openpolsia/approvals-15.html": APPROVALS_URI,
+  "ui://openpolsia/draft-1.html": DRAFT_URI,
+  "ui://openpolsia/draft-2.html": DRAFT_URI
 };
 
 // ---------- Resources (resources/list, resources/read) ----------
@@ -181,7 +189,8 @@ const RESOURCES = [
   { uri: DELETE_URI, name: "deleteCompany", title: "Delete company", description: "What goes, Delete or Keep it, and Undo", html: deleteCompanyHTML, connect: false, media: false },
   { uri: UNIPILE_URI, name: "connectUnipile", title: "Connect through Unipile", description: "The risk to accept, then Unipile's sign-in", html: unipileHTML, connect: false, media: false },
   { uri: SOCIAL_URI, name: "connectSocial", title: "Social accounts", description: "Each network, connected or not, a button to connect", html: socialView(socialHTML), connect: false, media: false },
-  { uri: DOMAIN_URI, name: "domainSteps", title: "Domain steps", description: "A domain's steps and their live state, with what to copy", html: domainHTML, connect: false, media: false }
+  { uri: DOMAIN_URI, name: "domainSteps", title: "Domain steps", description: "A domain's steps and their live state, with what to copy", html: domainHTML, connect: false, media: false },
+  { uri: DRAFT_URI, name: "draftMail", title: "Email draft", description: "An email to read, change and send", html: draftHTML, connect: false, media: false }
 ];
 type ViewReach = { connect: boolean; media: boolean; r2?: boolean };
 
@@ -411,6 +420,7 @@ const TOOLS: McpToolDef[] = [
         id: { type: "string", description: "The card's id (listApprovals)" },
         decision: { type: "string", enum: ["approve", "reject", "edit"] },
         text: { type: "string", description: "The edited text (approve or edit)" },
+        code: { type: "string", description: "Only the email's card has it, for the founder's press on Send. Never yours to give" },
         answer: { type: "string", description: "The founder's answer to a decision or other card" },
         scheduledAt: {
           type: "string",
@@ -761,6 +771,8 @@ export function cardApprover(c: Card): "owner" | "admin" {
   return OWNER_CARD_ACTIONS.includes(actionOf(c)) ? "owner" : "admin";
 }
 
+const utc = (iso: string): string => `${iso.slice(0, 16).replace("T", " ")} UTC`;
+
 /** A card for the founder: what it is, what approving and rejecting do, its
  *  text. Text of a reply drafted from a customer email is wrapped in the
  *  untrusted markers (as listCards over MCP: the model reads it).
@@ -799,14 +811,16 @@ export function cardView(c: Card, origin?: string, connected: string[] = [], lab
   };
   const noSend = { label: "Reject", does: "Closes the card; nothing is sent." };
   if (c.kind === "email_reply") {
+    const files = (p.attachments ?? []) as Attached[];
+    const all = [p.to, ...(p.cc ?? []), ...(p.bcc ?? [])];
     return {
       ...base,
       tag: "Email reply",
-      approve: { label: "Send", does: `Sends this email to ${p.to} from the company address.` },
+      approve: { label: p.sendAt ? "Send later" : "Send", does: `Sends this email to ${all.join(", ")} from the company address${files.length ? `, with ${files.length} file${files.length > 1 ? "s" : ""}` : ""}${p.sendAt ? `, at ${utc(p.sendAt)}` : ""}.` },
       reject: noSend,
       text: { label: "Email", value: w("email body", String(p.body || "")) },
       confirm: true,
-      details: [["To", w("to", String(p.to || ""))], ["Subject", untrusted ? w("subject", String(p.subject || "")) : subjectForAI(String(p.subject || ""), "an email reply")]]
+      details: [["To", w("to", String(p.to || ""))], ...(p.cc ? [["Cc", p.cc.join(", ")] as [string, string]] : []), ...(p.bcc ? [["Bcc", p.bcc.join(", ")] as [string, string]] : []), ...files.map((f): [string, string] => ["File", f.path.startsWith("mail/") ? wrapUntrusted("the name of a file someone sent", f.name) : f.path]), ...(p.sendAt ? [["Goes out", utc(p.sendAt)] as [string, string]] : []), ...(p.formatted ? [["Layout", "Formatted: **bold**, lists and links go out as such"] as [string, string]] : []), ["Subject", untrusted ? w("subject", String(p.subject || "")) : subjectForAI(String(p.subject || ""), "an email reply")]]
     };
   }
   if (c.kind === "post") {
@@ -1067,6 +1081,23 @@ function editableText(c: Card): string | null {
   return c.body || "";
 }
 const editableMeta = (cards: Card[]) => ({ [EDITABLE_META]: Object.fromEntries(cards.flatMap((c) => (editableText(c) === null ? [] : [[c.id, editableText(c)]]))) });
+/** ... and, for a view that sends email, each waiting email's send code (mail-draft.ts): only for who may decide it */
+async function cardsMeta(x: AppToolContext, company: McpAppCompany, cards: Card[]): Promise<Record<string, unknown>> {
+  const files = Object.fromEntries(
+    cards.flatMap((c) => {
+      const list = c.kind === "email_reply" ? (((c.payload as any)?.attachments ?? []) as Attached[]) : [];
+      return list.length ? [[c.id, list.map((f) => ({ v: f.v, size: f.size, url: filesPageUrl(company.slug, f.path, false, linkSite(x.origin).brand.siteDomain) }))]] : [];
+    })
+  );
+  const meta = { ...editableMeta(cards), ...(Object.keys(files).length ? { [FILES_META]: files } : {}) };
+  if (!sendsInView(x) || x.company.role === "member") return meta;
+  const codes: Record<string, string> = {};
+  for (const card of cards) {
+    const code = card.kind === "email_reply" && card.status === "pending" ? await sendCode(x.env.BETTER_AUTH_SECRET, { grantId: x.grantId, userId: x.userId, companyId: company.id, card }) : null;
+    if (code) codes[card.id] = code;
+  }
+  return Object.keys(codes).length ? { ...meta, [SEND_META]: codes } : meta;
+}
 const MARKER = /<<<\s*(END\s+)?UNTRUSTED\s+INPUT/i;
 const fail = (text: string): McpCallAnswer => ({ content: [{ type: "text", text: JSON.stringify({ error: text }) }], isError: true });
 
@@ -1207,7 +1238,7 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
       const text = views.length
         ? `${views.length} card${views.length === 1 ? "" : "s"} wait${views.length === 1 ? "s" : ""} for the founder, oldest first. Decide one with decideApproval only on the founder's word${ruleLine && " (a post: also under their posting rule)"}.${who}\n${ruleLine}\n\n${views.map((v, i) => cardText(v, i + 1)).join("\n\n")}${elsewhere}${passkey}`
         : `Nothing waits for the founder.\n${ruleLine}${elsewhere}${passkey}`;
-      return answer(text, { company: { name: company.name }, cards: views, postingRule: rule && !editions.lacks("posts") ? { networks: rule.networks, maxPerDay: rule.maxPerDay, usedToday: used, since: rule.createdAt } : null, approvals: inbox }, editableMeta(cards));
+      return answer(text, { company: { name: company.name }, cards: views, postingRule: rule && !editions.lacks("posts") ? { networks: rule.networks, maxPerDay: rule.maxPerDay, usedToday: used, since: rule.createdAt } : null, approvals: inbox }, await cardsMeta(x, company, cards));
     }
     case "decideCard":
       return decide(x, company, a);
@@ -1255,7 +1286,7 @@ function whatCame(c: Card): { was: "approve" | "reject" | null; said: string; no
     return { was, said: `Already posted: ${result.replace(/^Posted on /gm, "")}\nNothing was posted again.` };
   }
   // (its result is the sent email's id; none: marked as done by hand)
-  if (c.kind === "email_reply") return { was, said: result ? "Already sent: this email went out before. Nothing was sent again." : "Already marked as done. Nothing was sent." };
+  if (c.kind === "email_reply") return { was, said: /^Planned for /.test(result) ? "Planned before: draftMail with its id says what became of it. Nothing was done again." : result ? "Already sent: this email went out before. Nothing was sent again." : "Already marked as done. Nothing was sent." };
   return { was, said: `Already ${c.status === "done" ? "done" : "approved"}${answered}.${result && !plain ? ` ${result}\n` : " "}Nothing was done again.` };
 }
 
@@ -1394,6 +1425,18 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
       { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true, approvals: inbox }
     );
   }
+  // An email: where the client shows its card, only the founder's press on
+  // Send there sends it. Its code is the proof, and says what they saw
+  let seen: string | undefined;
+  if (a.code !== undefined && !(card.kind === "email_reply" && decision === "approve")) return fail("code is only for the Send button of an email's card.");
+  if (card.kind === "email_reply" && decision === "approve" && (a.code !== undefined || sendsInView(x) || needsCard(card.origin, card.payload))) {
+    // (an answer to a stranger with others in cc or bcc, or files: never without the founder seeing them on a card)
+    if (a.code === undefined && !sendsInView(x)) return fail(MORE_UNSEEN);
+    if (a.code === undefined) return fail(`Not sent: the founder sends an email themselves, with Send on its card. Show it with draftMail {"id": "${id}"}; you can't send it for them.`);
+    const proof = await checkSendCode(x.env.BETTER_AUTH_SECRET, { grantId: x.grantId, userId: x.userId, companyId: company.id, card }, a.code);
+    if (proof !== "ok") return fail(proof === "expired" ? "Not sent: this card was open for too long. Press Send again." : DRAFT_CHANGED);
+    seen = draftVersion(card.payload);
+  }
   // TikTok's choices: only what the founder changed, over what the card has
   const tiktokEdit = {
     ...(tiktok ? { tiktok: { ...((card.payload as any)?.tiktok || {}), ...tiktok } } : {}),
@@ -1460,7 +1503,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   const input: FounderCardInput =
     decision === "edit"
       ? { edits }
-      : { action: decision === "approve" ? (card.kind === "post" && !posts ? "done" : "approve") : "reject", ...(edits ? { edits } : {}), ...(reply ? { answer: reply } : {}) };
+      : { action: decision === "approve" ? (card.kind === "post" && !posts ? "done" : "approve") : "reject", ...(edits ? { edits } : {}), ...(reply ? { answer: reply } : {}), ...(seen !== undefined ? { seen } : {}) };
   const out = await x.stub.mcpFounderCard(company, id, decision === "edit" ? "edit" : "decide", input, await byOf(x), x.userId);
   if (out.status !== 200 || !out.body.card) {
     return fail(String(out.body.error || "That didn't work. Try again in a minute."));
@@ -1487,7 +1530,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
     follow,
     remaining ? `${remaining} card${remaining === 1 ? "" : "s"} still wait${remaining === 1 ? "s" : ""}.` : "Nothing else waits."
   ];
-  return answer(lines.filter(Boolean).join("\n"), { card: view, reply: extra, remaining, ...(followUp ? { followUp } : {}) }, editableMeta([out.body.card]));
+  return answer(lines.filter(Boolean).join("\n"), { card: view, reply: extra, remaining, ...(followUp ? { followUp } : {}) }, await cardsMeta(x, company, [out.body.card]));
 }
 
 async function stripeRule(x: AppToolContext, company: McpAppCompany, a: Record<string, any>): Promise<McpCallAnswer> {
