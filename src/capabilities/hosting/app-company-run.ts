@@ -32,6 +32,8 @@ import type { Env } from "../../platform/types";
 import type { AppEnv } from "./app-serve";
 import type { CompanyApps } from "./apps";
 import type { ToolContext } from "../../mcp/tools/context";
+import { MAILBOX_COMPANY } from "../email/mail";
+import { readyThreads } from "../email/mailbox";
 import { CARD_TABLE_SQL } from "../../platform/cards";
 import { companyDo } from "../../platform/company-region";
 
@@ -172,7 +174,7 @@ export const APP_COMPANY_TOOL: Record<AppCompanyOp, string> = {
  *  own company, and only its live version: any member can deploy a preview,
  *  and its code would read what the owner who opens it may see. Reading only:
  *  an app sends through its own email. */
-export const APP_COMPANY_MAIL = { company: "firmkit", app: "mail", page: 50, bodyChars: 200_000, pageChars: 2_000_000 } as const;
+export const APP_COMPANY_MAIL = { company: MAILBOX_COMPANY, app: "mail", page: 50, bodyChars: 200_000, pageChars: 2_000_000 } as const;
 
 /** The request comes from the app's own origin: Sec-Fetch-Site, else its
  *  Origin against its Host (the helper's fromThisSite). */
@@ -441,9 +443,10 @@ function readMail(sql: any, before: { at: string; id: string } | null): { emails
   let chars = 0;
   let last: Record<string, any> | null = null;
   let more = false;
+  readyThreads(sql);
   for (const e of sql.exec(
-    `SELECT id, subject, body, from_addr, to_addr, reply_to, origin, created_at FROM email
-     WHERE copy_of IS NULL ${before ? "AND (created_at, id) < (?, ?)" : ""} ORDER BY created_at DESC, id DESC LIMIT ?`,
+    `SELECT email.id, subject, body, from_addr, to_addr, reply_to, origin, created_at, thread FROM email LEFT JOIN email_more ON email_more.id = email.id
+     WHERE copy_of IS NULL ${before ? "AND (created_at, email.id) < (?, ?)" : ""} ORDER BY created_at DESC, email.id DESC LIMIT ?`,
     ...(before ? [before.at, before.id] : []),
     APP_COMPANY_MAIL.page + 1
   ) as Iterable<Record<string, any>>) {
@@ -456,6 +459,8 @@ function readMail(sql: any, before: { at: string; id: string } | null): { emails
     last = e;
     emails.push({
       id: String(e.id),
+      // Its conversation: the id of the first email in it (mailbox.ts)
+      thread: String(e.thread ?? e.id),
       sent: e.origin === "sent",
       from: String(e.from_addr),
       to: String(e.to_addr),
