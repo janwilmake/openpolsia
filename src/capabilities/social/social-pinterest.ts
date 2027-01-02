@@ -19,8 +19,9 @@
 //   address Pinterest gives (sendPinterestVideo) before the Pin; title up to 100 characters,
 //   description up to 500, the link up to 2,048.
 // - Pinterest's Trial access makes Pins in its sandbox only (visible to the
-//   creator): PINTEREST_SANDBOX=1 posts to api-sandbox.pinterest.com until
-//   the app has Standard access.
+//   creator). Its tokens and boards are its own, so PINTEREST_SANDBOX=1 does
+//   everything after the consent at api-sandbox.pinterest.com, until the app
+//   has Standard access; who connected before then connects again after.
 // - Pinterest documents no way for an app to revoke a user's token: a
 //   disconnect deletes it here and says where the founder removes the app.
 // - Nothing read from Pinterest is kept beyond the request: no numbers, no
@@ -33,19 +34,14 @@ import type { DocLookup } from "./social-meta";
 import { H264, HEVC, MOV, MP4, ONE_REQUEST_BYTES, passing, sentVideo, withToken, type SendContext, type SendStep, type VideoRoute } from "./video-types";
 import { b64, basic, call, cleanName, form, linkInText, markReconnect, mediaOf, multipartStream, openMedia, postMultipart, readAll, reconnectLine, refused, tokensOf, type Posted } from "./social-http";
 
-export const PINTEREST_API = {
-  authorize: "https://www.pinterest.com/oauth/",
-  token: "https://api.pinterest.com/v5/oauth/token",
-  user: "https://api.pinterest.com/v5/user_account",
-  boards: "https://api.pinterest.com/v5/boards?page_size=100",
-  pins: "https://api.pinterest.com/v5/pins",
-  sandboxPins: "https://api-sandbox.pinterest.com/v5/pins",
-  media: "https://api.pinterest.com/v5/media",
-  sandboxMedia: "https://api-sandbox.pinterest.com/v5/media"
-};
+const AUTHORIZE = "https://www.pinterest.com/oauth/";
+/** Trial access: all of it in the sandbox, whose tokens and boards are its own */
+const sandbox = (env: Partial<Env>) => env.PINTEREST_SANDBOX === "1";
+const api = (env: Partial<Env>, path: string) => `https://api${sandbox(env) ? "-sandbox" : ""}.pinterest.com/v5/${path}`;
 export const PINTEREST_SCOPES = "boards:read,pins:write,user_accounts:read";
 const USERNAME = /^[A-Za-z0-9_]{3,30}$/;
 const ID = /^\d{1,30}$/;
+const BOARD_PAGES = 5;
 const MB = 1024 * 1024;
 export const PINTEREST_IMAGE_BYTES = 10 * MB;
 const LABEL = "Pinterest";
@@ -54,7 +50,7 @@ const keys = (env: Partial<Env> | undefined) => (env?.PINTEREST_CLIENT_ID && env
 export const pinterestAvailable = (env: Partial<Env> | undefined) => !!keys(env);
 
 export function pinterestAuthorizeUrl(env: Env, redirectUri: string, state: string): string {
-  return `${PINTEREST_API.authorize}?${new URLSearchParams({ client_id: keys(env)!.id, redirect_uri: redirectUri, response_type: "code", scope: PINTEREST_SCOPES, state })}`;
+  return `${AUTHORIZE}?${new URLSearchParams({ client_id: keys(env)!.id, redirect_uri: redirectUri, response_type: "code", scope: PINTEREST_SCOPES, state })}`;
 }
 
 export interface PinterestBoard {
@@ -66,7 +62,7 @@ export type PinterestSignIn = { boards: PinterestBoard[]; user: Profile; tokens:
 /** The code for tokens, who signed in, their boards. */
 export async function pinterestSignIn(env: Env, code: string, redirectUri: string): Promise<PinterestSignIn> {
   const k = keys(env)!;
-  const r = await call(PINTEREST_API.token, { method: "POST", ...form({ grant_type: "authorization_code", code, redirect_uri: redirectUri }, { Authorization: basic(k.id, k.secret) }) });
+  const r = await call(api(env, "oauth/token"), { method: "POST", ...form({ grant_type: "authorization_code", code, redirect_uri: redirectUri }, { Authorization: basic(k.id, k.secret) }) });
   const tokens = r.status === 200 ? tokensOf(r.json) : null;
   if (!tokens) {
     console.log("pinterest token exchange failed", r.status);
@@ -75,25 +71,32 @@ export async function pinterestSignIn(env: Env, code: string, redirectUri: strin
   const granted = String(tokens.scopes || "").split(/[\s,]+/);
   if (tokens.scopes && !granted.includes("pins:write")) return { error: "Pinterest's permission to create Pins was turned off: allow it." };
   const auth = { headers: { Authorization: `Bearer ${tokens.access}`, Accept: "application/json" } };
-  const me = await call(PINTEREST_API.user, auth);
+  const me = await call(api(env, "user_account"), auth);
   const username = me.json?.username;
   if (me.status !== 200 || typeof username !== "string" || !USERNAME.test(username)) return { error: `Pinterest didn't say who signed in (${me.status || "no answer"}).` };
   const userId = typeof me.json?.id === "string" && ID.test(me.json.id) ? me.json.id : username;
-  const b = await call(PINTEREST_API.boards, auth);
-  if (b.status !== 200 || !Array.isArray(b.json?.items)) return { error: `Pinterest didn't list your boards (${b.status || "no answer"}).` };
   const boards: PinterestBoard[] = [];
-  for (const x of b.json.items) {
-    const id = typeof x?.id === "string" ? x.id : "";
-    if (!ID.test(id)) continue;
-    boards.push({ id, name: cleanName(x.name) || `Board ${id}` });
+  // (a page can be empty and still have a bookmark to the next)
+  for (let page = 0, bookmark = ""; page < BOARD_PAGES && boards.length < 100; page++) {
+    const b = await call(api(env, `boards?page_size=100${bookmark && `&bookmark=${encodeURIComponent(bookmark)}`}`), auth);
+    const ok = b.status === 200 && Array.isArray(b.json?.items);
+    if (!ok && boards.length) break;
+    if (!ok) return { error: `Pinterest didn't list your boards (${b.status || "no answer"}).` };
+    for (const x of b.json.items) {
+      const id = typeof x?.id === "string" ? x.id : "";
+      if (!ID.test(id)) continue;
+      boards.push({ id, name: cleanName(x.name) || `Board ${id}` });
+    }
+    bookmark = typeof b.json.bookmark === "string" ? b.json.bookmark : "";
+    if (!bookmark) break;
   }
-  if (!boards.length) return { error: "This Pinterest account has no board: make one on Pinterest, then connect again." };
+  if (!boards.length) return { error: sandbox(env) ? "Pinterest hasn't given our app full access yet, and its sandbox has no board for this account: no Pins can be made for now." : "This Pinterest account has no board: make one on Pinterest, then connect again." };
   return { boards: boards.slice(0, 100), user: { id: userId, handle: username, ownerId: userId }, tokens };
 }
 
 export async function pinterestRefresh(env: Env, refresh: string): Promise<Tokens | { error: string; reconnect: boolean }> {
   const k = keys(env)!;
-  const r = await call(PINTEREST_API.token, { method: "POST", ...form({ grant_type: "refresh_token", refresh_token: refresh }, { Authorization: basic(k.id, k.secret) }) });
+  const r = await call(api(env, "oauth/token"), { method: "POST", ...form({ grant_type: "refresh_token", refresh_token: refresh }, { Authorization: basic(k.id, k.secret) }) });
   const t = r.status === 200 ? tokensOf(r.json) : null;
   if (t) return { ...t, refresh: t.refresh || refresh };
   console.log("pinterest token refresh failed", r.status);
@@ -141,7 +144,7 @@ function uploadHost(v: unknown): string | null {
  *  data: media (Pinterest's id). */
 async function sendPinterestVideo(c: SendContext): Promise<SendStep> {
   const { env, row, file } = c;
-  const media = env.PINTEREST_SANDBOX === "1" ? PINTEREST_API.sandboxMedia : PINTEREST_API.media;
+  const media = api(env, "media");
   const d = c.data as { media?: string };
   const no = async (status: number, what: string): Promise<SendStep> => {
     console.log("pinterest video failed", what, status);
@@ -197,7 +200,7 @@ export async function publishPinterest(
     // A video's cover: its picture after a second
     media_source: image ? { source_type: "image_base64", content_type: image.type, data: b64(image.bytes) } : { source_type: "video_id", media_id: video, cover_image_key_frame_time: 1 }
   });
-  const pins = env.PINTEREST_SANDBOX === "1" ? PINTEREST_API.sandboxPins : PINTEREST_API.pins;
+  const pins = api(env, "pins");
   const create = (t: string) => call(pins, { method: "POST", headers: { Authorization: `Bearer ${t}`, "Content-Type": "application/json", Accept: "application/json" }, body });
   let access = await token();
   if (typeof access !== "string") return access;
@@ -218,7 +221,7 @@ export async function publishPinterest(
     if (r.status === 404) return { error: "Pinterest doesn't know the board any more: the founder connects again (connectSocial) and picks a board." };
     return { error: refused(LABEL, r.status === 201 ? 0 : r.status) };
   }
-  return { url: `https://www.pinterest.com/pin/${id}/`, id, ...(env.PINTEREST_SANDBOX === "1" ? { note: "in Pinterest's sandbox: only the account sees it until our app has Standard access" } : {}) };
+  return { url: `https://www.pinterest.com/pin/${id}/`, id, ...(sandbox(env) ? { note: "in Pinterest's sandbox: only the account sees it until our app has Standard access" } : {}) };
 }
 
 export function pinterestProfileOf(row: Pick<AccountRow, "handle">): { handle: string | null; profileUrl: string | null } {

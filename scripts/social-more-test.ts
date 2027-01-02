@@ -711,6 +711,36 @@ await test("Pinterest: a Pin with the image as base64, the board and the link ?r
   assert.equal(seen.length, before, "nothing to revoke at Pinterest");
 });
 
+await test("Pinterest in its sandbox (PINTEREST_SANDBOX, Trial access): sign-in, boards and the Pin all there, nothing at production; an empty page with a bookmark is followed; no board says why", async () => {
+  freshDay();
+  const S = "https://api-sandbox.pinterest.com/v5";
+  let sandboxBoards: unknown[] = [];
+  // (the Pin takes only the renewed token: the renewal goes to the sandbox too)
+  routes[`${S}/oauth/token`] = (s) => Response.json({ access_token: /grant_type=refresh_token/.test(s.body) ? "pin-sandbox-2" : "pin-sandbox-1", refresh_token: "pin-sandbox-r1", expires_in: 2592000, scope: "boards:read,pins:write,user_accounts:read" });
+  routes[`${S}/user_account`] = () => Response.json({ username: "acmeshop", id: "549755885175" });
+  routes[`${S}/boards`] = (s) => Response.json(new URL(s.url).searchParams.get("bookmark") === "b/2" ? { items: sandboxBoards, bookmark: null } : { items: [], bookmark: "b/2" });
+  routes[`${S}/pins`] = (s) => (s.headers.authorization === "Bearer pin-sandbox-2" ? Response.json({ id: "813744226420795999" }, { status: 201 }) : new Response("", { status: 401 }));
+  env.PINTEREST_SANDBOX = "1";
+  const before = seen.length;
+  try {
+    const none = await callback("pinterest", (await go("pinterest")).to.searchParams.get("state")!);
+    assert.match(await none.text(), /given our app full access yet/);
+    assert.equal(acct("pinterest"), undefined);
+    sandboxBoards = [{ id: "2001", name: "Bakery ideas" }];
+    assert.equal((await callback("pinterest", (await go("pinterest")).to.searchParams.get("state")!)).status, 200);
+    assert.equal(acct("pinterest").account_id, "2001");
+    const id = (await tool("proposeCard", { kind: "post", title: "Bread", payload: { text: "Bread", media: ["images/launch.jpg"], channels: ["pinterest"] } })).json.card.id;
+    const r = await app("decideCard", { id, decision: "approve" });
+    assert.equal(r.isError, false, r.text);
+    assert.equal(JSON.parse(sent(`${S}/pins`).at(-1)!.body).board_id, "2001");
+    assert.match(card(id).result, /pin\/813744226420795999\//);
+    assert.ok(!seen.slice(before).some((s) => s.url.startsWith("https://api.pinterest.com/")), "nothing at production");
+  } finally {
+    await tool("disconnectSocial", { network: "pinterest" });
+    delete env.PINTEREST_SANDBOX;
+  }
+});
+
 // ---------- Telegram ----------
 
 const BOT = "7012345678:AAH4kQ1x_abcdefghijklmnopqrstuvwxyz12";
