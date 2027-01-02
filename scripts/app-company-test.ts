@@ -822,7 +822,7 @@ await test("social: the inbox as it is kept, page by page, with what was answere
   assert.match(one.messages[1].can.reply, /isn't connected any more/);
   assert.equal(one.messages[2].can.reply, true);
   assert.match(one.messages[2].can.dm, /aren't available here/);
-  assert.deepEqual(one.accounts, [{ key: "tk", network: "testnet", label: "Testnet", name: "@acme" }]);
+  assert.deepEqual(one.accounts, [{ key: "tk", network: "testnet", label: "Testnet (acme)", name: "@acme" }]);
   const named = (network: string, handle: string | null, name: string | null) => accountName({ network, handle, name } as any);
   assert.deepEqual([named("x", "@acme", "Acme"), named("facebook", null, "Acme Page"), named("whatsapp", "+14155550100", "Acme Shop"), named("unipile_whatsapp", "+14155550100", null), named("linkedin", null, null)], ["@acme", "Acme Page", "Acme Shop", null, null]);
   const two = (await press("social", [one.cursor], { method: "GET" })).data;

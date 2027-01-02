@@ -19,7 +19,7 @@
 import { escapeHtml } from "../../../platform/types";
 import { page } from "../../../mcp/pages/mcp-secret";
 import { SHARED_ENDS, SHARED_WITH } from "../personal";
-import { xPriceLine } from "../x-price";
+import { xPriceLine, xSharePriceLine } from "../x-price";
 
 /** "Connect X to Acme": the network and the company the account goes to
  *  (null: the person's own) */
@@ -144,7 +144,7 @@ export function connectedHTML(v: { label: string; companyName: string | null; wh
     `<h1>${title}</h1>
 <p class="can">${v.again ? `${account} was connected to ${company} already. Its sign-in is renewed.` : `Connected ${account} to ${company}.`} ${escapeHtml(v.rest)}</p>${v.share ? `
 <form method="post" action="/api/account/socials"><input type="hidden" name="key" value="${escapeHtml(v.share)}"><input type="hidden" name="company" value="all">
-<p class="can">Want its comments and messages in the inbox of all your companies? Everyone in them, and their AIs, can read them then. You approve each answer yourself.</p>
+<p class="can">Want its comments and messages in the inbox of all your companies? Everyone in them, and their AIs, can read them then. An answer goes out only on your own yes, as an admin or the owner there.${v.label === "X" ? ` ${xSharePriceLine()}` : ""}</p>
 <p><button type="submit" name="share" value="on">Share with all my companies</button></p></form>` : ""}`
   );
 }

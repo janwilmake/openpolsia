@@ -50,8 +50,8 @@ export interface PersonalAccount {
   again: boolean;
   /** The newest posts from it, per company */
   posted: { company: string; posts: { url: string; words: string | null; on: string; asked: string | null; approved: string | null }[] }[];
-  /** Its comments and messages in each company's inbox; empty: not on this network, or not open yet */
-  shares: { id: string; company: string; on: boolean }[];
+  /** Its comments and messages in each company's inbox; none: not on this network, or not open yet */
+  shares?: { id: string; company: string; on: boolean }[];
 }
 /** The networks with one of their accounts, or where one can be connected now;
  *  last those only shown: they wait for the network's approval (soon) */

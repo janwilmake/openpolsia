@@ -36,15 +36,13 @@ import { userOfScope } from "./personal";
 import { chargeWallet, money, walletNumbers } from "../payments/wallet";
 import { rechargeNow } from "../payments/wallet-stripe";
 import { pausedRefusal } from "../payments/billing-state";
-import { X_ANSWER_MICROS, X_DM_MICROS, X_DM_READ_MICROS, X_FROM_LABEL, X_NAME_READ_MICROS, X_POST_MICROS, X_POST_READ_MICROS, X_PROFILE_READ_MICROS, X_READS_KIND, X_READS_LABEL, isX, xCharged, xPartCost, xPrice, type XLink } from "./x-price";
+import { X_ANSWER_MICROS, X_DM_MICROS, X_DM_READ_MICROS, X_FROM_LABEL, X_INBOX_MONTH_MICROS, X_NAME_READ_MICROS, X_POST_MICROS, X_POST_READ_MICROS, X_PROFILE_READ_MICROS, X_READS_KIND, X_READS_LABEL, isX, xCharged, xPartCost, xPrice, type XLink } from "./x-price";
 
 /** Until X_CHARGED.from we pay: X posts with a link (X's dear ones, $0.20)
  *  per person's companies and UTC day, and for the platform */
 export const X_FREE_LINK_POSTS = 10;
 export const X_FREE_LINK_POSTS_PLATFORM = 200;
-/** What the inbox's own reads of X may cost a company a month ($3: about
- *  545 mentions, or 270 DMs; 181 mentions by as many new people, with their names) */
-export const X_INBOX_MONTH_MICROS = 3_000_000;
+export { X_INBOX_MONTH_MICROS };
 
 /** Who pays: the company's owner; for a person's own account (its scope) that person */
 const ownerOf = async (db: D1Database, companyId: string): Promise<string | null> =>

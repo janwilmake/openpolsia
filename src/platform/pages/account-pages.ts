@@ -49,6 +49,7 @@ import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
 import type { OverviewCompany, OverviewDomain, OverviewParked, OverviewRepo } from "../overview";
 import { INTRO_MAX, type FounderIntro } from "../founder-intro";
 import type { PersonalSocials } from "../../capabilities/social/account-socials";
+import { xSharePriceLine } from "../../capabilities/social/x-price";
 import { ACCOUNT_NAV_CSS, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN, accountNav, avatar, type AccountPage } from "./account-nav";
 import { ALSO_CSS, type WaitlistView } from "./landing";
 import { startAiAddPath, startAiOptions } from "./start-ais";
@@ -1160,7 +1161,7 @@ const heldSocialsHTML = (companyId: string, company: string, networks: string[])
 
 /** Others are in the company and they didn't say yet: their own accounts' comments and messages in its inbox (social/inbox-share.ts) */
 const shareAskHTML = (companyId: string, company: string, accounts: string[]): string =>
-  `<form class="notice" id="share-socials" method="post" action="/api/account/socials"><input type="hidden" name="company" value="${escapeHtml(companyId)}"><input type="hidden" name="from" value="company">Share the comments and messages of your own ${escapeHtml(accounts.join(", "))} with ${escapeHtml(company)}'s inbox? Everyone in it, and their AIs, can read them then. You approve each answer yourself. <button class="cta sm" name="share" value="on">Share</button> <button class="sec sm" name="share" value="off">No</button></form>`;
+  `<form class="notice" id="share-socials" method="post" action="/api/account/socials"><input type="hidden" name="company" value="${escapeHtml(companyId)}"><input type="hidden" name="from" value="company">Share the comments and messages of your own ${escapeHtml(accounts.join(", "))} with ${escapeHtml(company)}'s inbox? Everyone in it, and their AIs, can read them then. An answer goes out only on your own yes, as an admin or the owner there.${accounts.some((a) => a.startsWith("X")) ? ` ${xSharePriceLine()}` : ""} <button class="cta sm" name="share" value="on">Share</button> <button class="sec sm" name="share" value="off">No</button></form>`;
 
 /** /dashboard/<company>: its addresses, live apps and domain pages.
  *  mail: what came back for its email (mail-numbers.ts), hidden when empty.

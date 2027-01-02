@@ -130,6 +130,7 @@ await test("migration 0184: no row moves; what is connected stays its company's"
 const cos = Object.fromEntries(SLUGS.map((id) => [id, fakeCompany({ companyId: id })])) as Record<Co, ReturnType<typeof fakeCompany>>;
 const notes: string[] = [];
 const left: string[] = [];
+const storeDown = new Set<string>();
 const env: any = {
   DB,
   BETTER_AUTH_URL: ORIGIN,
@@ -153,7 +154,10 @@ const env: any = {
         return n;
       },
       socialInboxForget: async (k: string, network?: string) => forgetInboxAccount(cos[id].sql, k, network),
-      socialInboxIngest: async (m: InboxMessage[]) => storeInboxMessages(cos[id].sql, m),
+      socialInboxIngest: async (m: InboxMessage[]) => {
+        if (storeDown.has(id)) throw new Error("object down (test)");
+        return storeInboxMessages(cos[id].sql, m);
+      },
       socialXNames: async (ids: string[], bought?: any) => xNames(cos[id].sql, ids, bought)
     })
   }
@@ -477,6 +481,32 @@ await test("shared: read once for all the companies that have it, never stored w
   assert.equal((await shareState()).acme, false, "alone, and still off: their choice");
   await pollSocialInboxes(env, Date.now() + 3 * 3600_000);
   assert.deepEqual(inboxOf("acme"), []);
+});
+
+await test("shared: one company's object that is down holds up no other; all down: read again the next time; on again after nobody had it: from the last day, not from back then", async () => {
+  clearShares();
+  const place = () => (main.prepare("SELECT cursor FROM social_inbox WHERE company_id = 'user:ann' AND account_key = ?").get(key("ann", "x")) as any)?.cursor ?? null;
+  storeDown.add("acme").add("beta");
+  await pollSocialInboxes(env);
+  assert.equal(place(), null, "nobody has them: the place stays");
+  storeDown.delete("beta");
+  await pollSocialInboxes(env, Date.now() + 2 * 3600_000);
+  assert.deepEqual([inboxOf("acme"), inboxOf("beta")], [[], ["70000001"]]);
+  assert.ok(place());
+  storeDown.clear();
+  await setShares(env, { id: "ann" }, {}, false, "test");
+  assert.deepEqual(inboxOf("beta"), []);
+  assert.ok(place());
+  await setShares(env, { id: "ann" }, { company: "beta" }, true, "test");
+  assert.equal(place(), null);
+  await setShares(env, { id: "ann" }, {}, false, "test");
+  delete env.PERSONAL_INBOX_COMPANIES;
+  await setShares(env, { id: "ann" }, { company: "beta" }, true, "test");
+  storeInboxMessages(cos.beta.sql, [{ network: "x", accountKey: key("ann", "x"), kind: "mention", externalId: "70000009", authorId: "555", body: "left", receivedAt: new Date().toISOString() }]);
+  assert.deepEqual(await shareState(), {}, "closed: nothing turns on");
+  await setShares(env, { id: "ann" }, { company: "beta" }, false, "test");
+  assert.deepEqual(inboxOf("beta"), [], "closed again: what is there still goes on their word");
+  env.PERSONAL_INBOX_COMPANIES = "all";
 });
 
 await test("shared over MCP: a member shares their own, here or everywhere, and nobody else's", async () => {

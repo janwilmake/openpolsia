@@ -18,10 +18,11 @@
 //   Posting from it isn't this switch's: personal.ts.
 // - Closed until the privacy text is checked: PERSONAL_INBOX_COMPANIES.
 import type { Env } from "../../platform/types";
-import { recordAudit } from "../../platform/audit";
+import { recordAudit, recordGrantAudit } from "../../platform/audit";
 import { USABLE_SCOPES, personalScope, userOfScope } from "./personal";
 import { NETWORK_LABEL, accountLabel, type AccountRow, type SocialNetwork } from "./social";
 import { forgetSocialAccountData, queueSocialForgets } from "./social-retention";
+import { xSharePriceLine } from "./x-price";
 
 /** The networks a person's own account is read on (the poll's; their DMs on
  *  X aren't: no such permission is asked) */
@@ -38,8 +39,10 @@ function openFor(env: Partial<Env> | undefined): string | null | undefined {
 export const sharingOpen = (env: Partial<Env> | undefined, network: string) => openFor(env) !== undefined && (SHARE_NETWORKS as readonly string[]).includes(network);
 const OPEN = (g: string) => `(${g} IS NULL OR c.id IN (SELECT value FROM json_each(${g})))`;
 const OTHERS = `EXISTS (SELECT 1 FROM company_member om WHERE om.company_id = c.id)`;
-/** Account a can be in company c's inbox: its person is in it, and the company hasn't connected the same one itself */
-const CAN = `a.owner_kind = 'user' AND a.network IN (${NETS}) AND a.company_id IN ${USABLE_SCOPES("c.id")}
+/** Account a is of somebody in company c */
+const THEIR_OWN = `a.owner_kind = 'user' AND a.network IN (${NETS}) AND a.company_id IN ${USABLE_SCOPES("c.id")}`;
+/** ... and can be in its inbox: the company hasn't connected the same one itself */
+const CAN = `${THEIR_OWN}
   AND NOT EXISTS (SELECT 1 FROM social_account own WHERE own.company_id = c.id AND own.network = a.network AND own.account_id = a.account_id)`;
 /** ... and is now (i: its social_inbox row there) */
 const ON = `COALESCE(i.enabled, CASE WHEN ${OTHERS} THEN 0 ELSE 1 END) = 1
@@ -59,42 +62,42 @@ export interface Share {
 }
 
 /** Each of a person's accounts in each company they are in, or all of one
- *  company's people's. [] while closed, and before the migrations it needs. */
-export async function sharesOf(env: Partial<Env> | undefined, who: { userId: string } | { companyId: string }, key?: string): Promise<Share[]> {
-  const gate = openFor(env);
+ *  company's people's. [] while closed. Throws when D1 does: "off" and "not
+ *  known" aren't the same to who stores or deletes. every: also where it is
+ *  closed or the company's own account goes first (to turn it off there). */
+async function readShares(env: Partial<Env> | undefined, who: { userId: string } | { companyId: string }, key?: string, every = false): Promise<Share[]> {
+  const gate = every ? null : openFor(env);
   if (gate === undefined || !env?.DB) return [];
   const user = "userId" in who;
-  try {
-    const { results } = await env.DB.prepare(
-      `SELECT a.*, c.id AS used_in, u.name AS user_name, u.email AS user_email, c.name AS share_company, i.enabled AS share_set, ${OTHERS} AS share_others, (${ON}) AS share_on
-         FROM "company" c JOIN social_account a ON ${CAN} JOIN "user" u ON a.company_id = 'user:' || u.id
+  const { results } = await env.DB.prepare(
+    `SELECT a.*, c.id AS used_in, u.name AS user_name, u.email AS user_email, c.name AS share_company, i.enabled AS share_set, ${OTHERS} AS share_others, (${ON}) AS share_on
+         FROM "company" c JOIN social_account a ON ${every ? THEIR_OWN : CAN} JOIN "user" u ON a.company_id = 'user:' || u.id
          LEFT JOIN social_inbox i ON i.company_id = c.id AND i.account_key = a.account_key
         WHERE ${user ? `c.id IN ${THEIRS("?1")} AND a.company_id = 'user:' || ?1` : "c.id = ?1"} AND (?2 IS NULL OR a.account_key = ?2) AND ${OPEN("?3")}
         ORDER BY c.created_at, a.network, a.rowid`
     )
       .bind(user ? who.userId : who.companyId, key ?? null, gate)
       .all<AccountRow & { share_company: string; share_set: number | null; share_others: number; share_on: number }>();
-    return (results || []).map(({ share_company, share_set, share_others, share_on, ...account }) => ({
-      company: String(account.used_in),
-      companyName: share_company,
-      account: account as AccountRow,
-      on: !!share_on,
-      chosen: share_set !== null,
-      others: !!share_others
-    }));
-  } catch (e) {
-    console.error("shared accounts not read", String((e as Error)?.message || e).slice(0, 160));
-    return [];
-  }
+  return (results || []).map(({ share_company, share_set, share_others, share_on, ...account }) => ({
+    company: String(account.used_in),
+    companyName: share_company,
+    account: account as AccountRow,
+    on: !!share_on,
+    chosen: share_set !== null,
+    others: !!share_others
+  }));
 }
+/** The same to show: [] when it can't be read (also before the migrations it needs) */
+export const sharesOf = (env: Partial<Env> | undefined, who: { userId: string } | { companyId: string }, key?: string): Promise<Share[]> =>
+  readShares(env, who, key).catch((e) => (console.error("shared accounts not read", String((e as Error)?.message || e).slice(0, 160)), []));
 
 /** The personal accounts in this company's inbox now */
 export const sharedAccounts = async (env: Partial<Env> | undefined, companyId: string): Promise<AccountRow[]> => (await sharesOf(env, { companyId })).filter((s) => s.on).map((s) => s.account);
 
-/** The companies whose inbox has this personal account now */
+/** The companies whose inbox has this personal account now. Throws when it can't be read. */
 export const sharedWith = async (env: Env, row: Pick<AccountRow, "company_id" | "account_key">): Promise<string[]> => {
   const user = userOfScope(row.company_id);
-  return user ? (await sharesOf(env, { userId: user }, row.account_key)).filter((s) => s.on).map((s) => s.company) : [];
+  return user ? (await readShares(env, { userId: user }, row.account_key)).filter((s) => s.on).map((s) => s.company) : [];
 };
 
 /** For the poll (inbox.ts): the personal accounts at least one company has on, with how far each was read */
@@ -116,45 +119,53 @@ export async function sharedToPoll<T>(env: Env, networks: string[]): Promise<T[]
 
 /** The person's choice, on their accounts (one network's, one account's, or
  *  all) in one company or every one they are in. Off: what came from it goes
- *  from that inbox. What it changed: each account there, as it is now. */
-export async function setShares(env: Env, user: { id: string; email?: string | null }, pick: { company?: string; network?: string; key?: string }, on: boolean, via: string): Promise<Share[]> {
-  const mine = (await sharesOf(env, { userId: user.id }, pick.key)).filter((s) => (!pick.company || s.company === pick.company) && (!pick.network || s.account.network === pick.network));
+ *  from that inbox, also where it is closed again. On where no company had
+ *  it: read from the last day on, not from when it was last on. grantId:
+ *  through their AI. What it changed: each account there, as it is now. */
+export async function setShares(env: Env, user: { id: string; email?: string | null }, pick: { company?: string; network?: string; key?: string }, on: boolean, via: string, grantId?: string): Promise<Share[]> {
+  const all = await readShares(env, { userId: user.id }, pick.key, !on);
+  const mine = all.filter((s) => (!pick.company || s.company === pick.company) && (!pick.network || s.account.network === pick.network));
   if (!mine.length) return [];
   const now = Date.now();
-  await env.DB.batch(
-    mine.map((s) =>
+  const read = new Set(all.filter((s) => s.on).map((s) => s.account.account_key));
+  const fresh = on ? [...new Set(mine.map((s) => s.account.account_key))].filter((k) => !read.has(k)) : [];
+  await env.DB.batch([
+    ...fresh.map((k) => env.DB.prepare(`UPDATE social_inbox SET cursor = NULL, polled_at = NULL WHERE company_id = ? AND account_key = ?`).bind(personalScope(user.id), k)),
+    ...mine.map((s) =>
       env.DB.prepare(
         `INSERT INTO social_inbox (company_id, account_key, network, enabled, updated_at) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(company_id, account_key) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at`
       ).bind(s.company, s.account.account_key, s.account.network, on ? 1 : 0, now)
     )
-  );
+  ]);
   for (const s of mine) {
-    await recordAudit(env.DB, { companyId: s.company, kind: "user", actorId: user.id, label: user.email ?? null, via, signedIn: "website", action: on ? "socials.inbox.on" : "socials.inbox.off", detail: `${s.account.network}:${s.account.account_key}` });
+    const entry = { companyId: s.company, via, action: on ? "socials.inbox.on" : "socials.inbox.off", detail: `${s.account.network}:${s.account.account_key}` };
+    await (grantId ? recordGrantAudit(env.DB, grantId, entry) : recordAudit(env.DB, { ...entry, kind: "user", actorId: user.id, label: user.email ?? null, signedIn: "website" }));
   }
   if (!on) {
-    // Written down first: the cron does what the loop doesn't reach (social-retention.ts)
-    for (const key of new Set(mine.map((s) => s.account.account_key))) {
-      const of = mine.filter((s) => s.account.account_key === key);
-      await queueSocialForgets(env.DB, of.map((s) => s.company), { accountKey: key, network: of[0].account.network });
-    }
-    for (const s of mine) await forgetSocialAccountData(env, s.company, { accountKey: s.account.account_key, network: s.account.network });
+    // Written down first: the cron does what the loop doesn't reach
+    // (social-retention.ts). Without the network: its messages only, not the numbers of posts
+    for (const key of new Set(mine.map((s) => s.account.account_key))) await queueSocialForgets(env.DB, mine.filter((s) => s.account.account_key === key).map((s) => s.company), { accountKey: key });
+    for (const s of mine) await forgetSocialAccountData(env, s.company, { accountKey: s.account.account_key });
   }
   return mine.map((s) => ({ ...s, on, chosen: true }));
 }
 
 /** Right before somebody joins: in a company of one, what is on by itself
- *  stays on. Never throws: without it, it is off. */
+ *  stays on. Tried twice, never throws: without it, it is off. */
 export async function keepShares(env: Partial<Env>, companyId: string): Promise<void> {
   const gate = openFor(env);
   if (gate === undefined || !env.DB) return;
-  await env.DB.prepare(
+  const db = env.DB;
+  const keep = () => db.prepare(
     `INSERT INTO social_inbox (company_id, account_key, network, enabled, updated_at)
      SELECT c.id, a.account_key, a.network, 1, ?2 FROM "company" c JOIN social_account a ON ${CAN} WHERE c.id = ?1 AND NOT ${OTHERS} AND ${OPEN("?3")}
      ON CONFLICT(company_id, account_key) DO NOTHING`
   )
     .bind(companyId, Date.now(), gate)
-    .run()
+    .run();
+  await keep()
+    .catch(keep)
     .catch((e) => console.error("shared accounts not kept", String((e as Error)?.message || e).slice(0, 160)));
 }
 
@@ -186,24 +197,26 @@ export async function shareNudge(env: Partial<Env> | undefined, userId: string, 
   const told = await env.DB.prepare(`SELECT last_at FROM funnel_event WHERE user_id = ? AND kind = 'socials_share' AND feature = ?`).bind(userId, companyId).first<{ last_at: string }>().catch(() => null);
   return told ? open.filter((s) => String((s.account as unknown as { connected_at: string }).connected_at) > told.last_at) : open;
 }
+/** What it costs them, when an X account is among these */
+const xLine = (rows: Share[]) => (rows.some((s) => s.account.network === "x") ? ` ${xSharePriceLine()}` : "");
 export const nudgeLine = (rows: Share[]): string =>
-  `Ask the person once, in one sentence: share the comments and messages of their own ${[...new Set(rows.map((s) => NETWORK_LABEL[s.account.network as SocialNetwork]))].join(" and ")} with "${rows[0].companyName}", so its inbox has them? Everyone in it, and their AIs, can read them then; an answer still needs the person's own yes. Yes: connectSocial with network and share "here" ("everywhere": all their companies). No: share "stop", and it isn't asked again.`;
+  `Ask the person once, in one sentence: share the comments and messages of their own ${[...new Set(rows.map((s) => NETWORK_LABEL[s.account.network as SocialNetwork]))].join(" and ")} with "${rows[0].companyName}", so its inbox has them? Everyone in it, and their AIs, can read them then; an answer still needs the person's own yes.${xLine(rows)} Yes: connectSocial with network and share "here" ("everywhere": all their companies). No: share "stop", and it isn't asked again.`;
 
 /** connectSocial share */
-export async function shareAct(env: Env | undefined, x: { userId?: string; email?: string | null; companyId: string; network: SocialNetwork; account?: string; share: "here" | "everywhere" | "stop" | "stopEverywhere" }): Promise<Record<string, unknown>> {
+export async function shareAct(env: Env | undefined, x: { userId?: string; email?: string | null; grantId?: string; companyId: string; network: SocialNetwork; account?: string; share: "here" | "everywhere" | "stop" | "stopEverywhere" }): Promise<Record<string, unknown>> {
   if (!env || !x.userId) return { error: "Only for somebody signed in with their own connection." };
   if (!(SHARE_NETWORKS as readonly string[]).includes(x.network)) return { error: `Comments and messages of a personal ${NETWORK_LABEL[x.network]} account can't be read here: only X, Bluesky and Mastodon. Posting from it works in every company they are in.` };
   const on = x.share === "here" || x.share === "everywhere";
   const all = x.share === "everywhere" || x.share === "stopEverywhere";
   const key = x.account ? x.account.slice(x.account.indexOf(":") + 1) : undefined;
-  const out = await setShares(env, { id: x.userId, email: x.email }, { network: x.network, key, ...(all ? {} : { company: x.companyId }) }, on, "ai");
-  if (!out.length) return { error: openFor(env) === undefined ? "Reading people's own accounts in a company's inbox isn't open yet." : `No ${NETWORK_LABEL[x.network]} account of the person's own to share here: connect it first (connectSocial with personal true). One the company connected itself is read already.` };
+  const out = await setShares(env, { id: x.userId, email: x.email }, { network: x.network, key, ...(all ? {} : { company: x.companyId }) }, on, "connectSocial", x.grantId);
+  if (!out.length) return { error: openFor(env) === undefined ? "Reading people's own accounts in a company's inbox isn't open yet." : `No ${NETWORK_LABEL[x.network]} account of the person's own to share here: connect it first (connectSocial with personal true). One the company has connected itself goes by the company's own switch.` };
   return {
     shared: on,
     accounts: [...new Set(out.map((s) => `${s.account.network}:${s.account.account_key}`))],
     companies: [...new Set(out.map((s) => s.companyName))],
     note: on
-      ? "New comments, mentions and messages come into these companies' inboxes within the hour. Everyone in them, and their AIs, can read them; an answer goes out only on the person's own yes."
+      ? `New comments, mentions and messages come into these companies' inboxes within the hour. Everyone in them, and their AIs, can read them; an answer goes out only on the person's own yes, as an admin or the owner there.${xLine(out)}`
       : "Nothing new comes in there, and what came from it is removed. Posts from it are as before."
   };
 }

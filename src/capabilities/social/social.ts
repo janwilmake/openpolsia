@@ -1712,7 +1712,7 @@ export function socialTools(ctx: ToolContext) {
         account: z.string().optional().describe("e.g. linkedin:3fa9c2d1e0 (socialMedia accounts)")
       }),
       execute: async ({ network, personal, add, inbox, share, account }) => {
-        if (share !== undefined) return shareAct(ctx.env, { userId: ctx.mcp?.userId, email: await emailOf(ctx.db, ctx.mcp?.userId), companyId: ctx.companyId, network, account, share });
+        if (share !== undefined) return shareAct(ctx.env, { userId: ctx.mcp?.userId, email: await emailOf(ctx.db, ctx.mcp?.userId), grantId: ctx.mcp?.grantId, companyId: ctx.companyId, network, account, share });
         if (inbox !== undefined) return inboxSwitch(ctx, network, inbox);
         if (!ctx.mcp) return { error: "Connect links are for connected agents (MCP) only." };
         if (!connectOpen(ctx.env, network, ctx.companyId)) {
@@ -1739,7 +1739,7 @@ export function socialTools(ctx: ToolContext) {
           ...(add && existing ? { adds: true } : {}),
           note:
             `Give the founder this link: they open it in a browser, signed in to OpenPolsia${mine === undefined ? ", say there whether it is their own account or the company's," : ""} and ${CONNECT_HOW[network] || (isMetaNetwork(network) ? META_CONNECT_HOW[network] : isMoreNetwork(network) ? MORE_CONNECT_HOW[network] : `sign in at ${NETWORK_LABEL[network]} and allow posting`)}. ` +
-            `One use, within ${MINUTES} minutes. socialMedia accounts shows the account once it is connected.${mine ? ` It stays theirs: connected once, every company they are in can use it, now or later, also the other people there (the page says so first).` : ""}${mine && ctx.mcp.userId && sharingOpen(ctx.env, network) ? ` Once it is connected, offer in one sentence to have its comments and messages in the inbox of all their companies (connectSocial with share "everywhere"): where they are alone that is on already.` : ""}${network === "x" ? ` Tell them first: ${xPriceLine()}.` : ""}${elsewhere}`
+            `One use, within ${MINUTES} minutes. socialMedia accounts shows the account once it is connected.${mine ? ` It stays theirs: connected once, every company they are in can use it, now or later, also the other people there (the page says so first).` : ""}${mine && ctx.mcp.userId && sharingOpen(ctx.env, network) ? ` Once it is connected, offer in one sentence to have its comments and messages in the inbox of all their companies (connectSocial with share "everywhere" where you have share, else they do it on ${ctx.mcp.origin}/account#socials): where they are alone that is on already.` : ""}${network === "x" ? ` Tell them first: ${xPriceLine()}.` : ""}${elsewhere}`
         };
       }
     }),
@@ -1796,7 +1796,7 @@ export function socialTools(ctx: ToolContext) {
                   : "the founder",
               ...(network === "tiktok" && status === "connected" && ctx.env ? { postOptions: await tiktokOptions(ctx.env, row).catch(() => ({ cantPostNow: "TikTok didn't answer." })) } : {}),
               ...(isMoreNetwork(network) && MORE_ASK[network] ? { ask: MORE_ASK[network] } : {}),
-              ...(shares.has(row.account_key) ? { inbox: shares.get(row.account_key) ? "its comments and messages are in this company's inbox" : "not in this company's inbox: its own person shares it (connectSocial share)" } : {}),
+              ...(shares.has(row.account_key) ? { inbox: shares.get(row.account_key) ? "its comments and messages are in this company's inbox" : "not in this company's inbox: its own person shares it on their account page" } : {}),
               ...(status === "connected" && !person && metaInboxHint(ctx.env, row) ? { inbox: metaInboxHint(ctx.env, row) } : {}),
               postsToday: await used(accountPostsKey(row.company_id, row)),
               postsPerDay: POSTS_PER_DAY[network]
@@ -2001,7 +2001,7 @@ export async function disconnectAccount(env: Env | undefined, db: D1Database, co
 async function inboxSwitch(ctx: ToolContext, network: SocialNetwork, on: boolean): Promise<Record<string, unknown>> {
   if (ctx.mcp?.role === "member") return { error: "Only the owner or an admin turns reading an account on or off." };
   const row = await founderAccount(ctx.db, ctx.companyId, network).catch(() => null);
-  if (!row) return { error: `The company has no ${NETWORK_LABEL[network]} account of its own (connectSocial first). A colleague's own account isn't read; a member shares their own (connectSocial share, or their account page).` };
+  if (!row) return { error: `The company has no ${NETWORK_LABEL[network]} account of its own (connectSocial first). A colleague's own account isn't read${sharingOpen(ctx.env, network) ? `; a member shares their own${ctx.mcp ? ` on ${ctx.mcp.origin}/account#socials` : ""}` : ", nor is a member's"}.` };
   try {
     const was = await ctx.db.prepare(`SELECT hook_id FROM social_inbox WHERE company_id = ? AND account_key = ?`).bind(ctx.companyId, row.account_key).first<{ hook_id: string | null }>();
     if (!on && network === "telegram" && ctx.env) await telegramDropWebhook(ctx.env, row, was?.hook_id).catch(() => {});

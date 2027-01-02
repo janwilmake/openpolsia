@@ -18,7 +18,7 @@ import type { CompanyApps } from "./apps";
 import type { McpDeps } from "../../mcp/mcp-tools";
 import type { ToolContext } from "../../mcp/tools/context";
 import { MAX_PENDING_CARDS, decideCard, markDecidedBy, pendingCardCount } from "../../platform/cards";
-import { REPLY_MODES, SOCIAL_REPLY_ACTION, accountsMap, answerRefusal, ensureInboxTable, inboxAccounts, msgById, netLabel, ownAnswerRefusal, socialReplyCardActions, type ReplyMode, type SocialMessage } from "../social/inbox";
+import { REPLY_MODES, accountsMap, answerRefusal, ensureInboxTable, inboxAccounts, msgById, netLabel, ownAnswerRefusal, socialReplyCardActions, type ReplyMode, type SocialMessage } from "../social/inbox";
 import { usableAccounts, type AccountRow } from "../social/social";
 import { xAnswerCostLine } from "../social/x-price";
 import { liveNumbers, phoneAccount, subCreds, type PhoneAccountRow, type PhoneEnv } from "../phone/phone";
@@ -175,8 +175,8 @@ export async function answerSocial(
       await decideCard(sender, card, "reject", undefined, undefined, {});
       return fail("An answer to this message went out meanwhile. Look at it again before you send another.", 409);
     }
-    const actions = socialReplyCardActions({ env: ctx.env, sql, companyId: async () => ctx.companyId });
-    const out = await decideCard(sender, card, "approve", undefined, undefined, { ...actions, [SOCIAL_REPLY_ACTION]: (p) => actions[SOCIAL_REPLY_ACTION](p, o.userId) });
+    const actions = socialReplyCardActions({ env: ctx.env, sql, companyId: async () => ctx.companyId, approver: o.userId });
+    const out = await decideCard(sender, card, "approve", undefined, undefined, actions);
     markDecidedBy(sql, card, o.by, `app ${o.app}`);
     ctx.onDataChange?.("card");
     if ("error" in out) return fail(out.error, 400);

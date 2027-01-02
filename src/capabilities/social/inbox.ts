@@ -577,14 +577,25 @@ async function pollOne(env: Env, r: PollRow, now: number): Promise<number> {
     await done?.();
     return 0;
   }
-  // Throws when the store failed: the cursor stays, and the next turn reads them again
+  // Throws when no company stored them: the cursor stays, and the next turn
+  // reads them again (one of several that failed doesn't hold up the others)
   let added = 0;
-  for (const id of to) added += await storeSocialMessages(env, id, msgs.map((m) => ({ ...m, network: r.network, accountKey: r.account_key })));
-  if (!own) {
-    // Turned off, or they left, while this ran: it goes again
-    const still = await sharedWith(env, r);
-    for (const id of to) if (!still.includes(id)) await forgetSocialAccountData(env, id, { accountKey: r.account_key, network: r.network });
+  const failed: unknown[] = [];
+  for (const id of to) {
+    try {
+      added += await storeSocialMessages(env, id, msgs.map((m) => ({ ...m, network: r.network, accountKey: r.account_key })));
+    } catch (e) {
+      failed.push(e);
+      console.error("social messages not stored", id, r.network, String((e as Error)?.name || "error").slice(0, 60));
+    }
   }
+  if (!own) {
+    // Turned off, or they left, while this ran: it goes again. Not known: nothing goes, and the cursor stays
+    const now = () => sharedWith(env, r);
+    const still = await now().catch(now);
+    for (const id of to) if (!still.includes(id)) await forgetSocialAccountData(env, id, { accountKey: r.account_key });
+  }
+  if (failed.length === to.length) throw failed[0];
   if (cursor) await updateInboxState(env.DB, r.company_id, r.account_key, r.network, { cursor });
   await done?.();
   return added;
@@ -801,12 +812,13 @@ export async function sendSocialReply(env: Env, sql: any, companyId: string, pay
 }
 
 /** The founder's card actions (company-do.ts founderCardDeps) */
-export function socialReplyCardActions(c: { env: Env; sql: any; companyId: () => Promise<string | null> }): CardActions {
+/** approver: who approves, where decideCard isn't told (app-company-inbox.ts) */
+export function socialReplyCardActions(c: { env: Env; sql: any; companyId: () => Promise<string | null>; approver?: string }): CardActions {
   return {
     [SOCIAL_REPLY_ACTION]: async (payload, approver) => {
       const id = await c.companyId();
       if (!id) return { error: "No company here." };
-      return sendSocialReply(c.env, c.sql, id, payload, approver);
+      return sendSocialReply(c.env, c.sql, id, payload, approver ?? c.approver);
     }
   };
 }
@@ -952,7 +964,7 @@ export function socialInboxTools(ctx: ToolContext) {
           [...accounts.values()].filter((a) => INBOX_PROVIDERS[a.network]).map(async (a) => {
             // (a person's own: one place read up to, for all their companies)
             const s = await inboxState(db, a.company_id, a.account_key);
-            return { account: a.label, network: a.network, ...(s?.polled_at ? { lastRead: new Date(Number(s.polled_at)).toISOString() } : {}), ...(s?.note ? { note: userOfScope(a.company_id) ? s.note.replace("the company's usage wallet", `${accountPerson(a)}'s own usage wallet`) : s.note } : {}) };
+            return { account: a.label, network: a.network, ...(s?.polled_at ? { lastRead: new Date(Number(s.polled_at)).toISOString() } : {}), ...(s?.note ? { note: userOfScope(a.company_id) ? s.note.replace("the company's usage wallet", `${accountPerson(a)}'s own usage wallet`).replace("The founder adds credit", "They add credit").replace("mentions and DMs", "mentions") : s.note } : {}) };
           })
         );
         return {
