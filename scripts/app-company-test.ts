@@ -828,6 +828,13 @@ await test("social: the inbox as it is kept, page by page, with what was answere
   const two = (await press("social", [one.cursor], { method: "GET" })).data;
   const ids = [...one.messages, ...two.messages].map((m: any) => m.id);
   assert.deepEqual([ids.length, new Set(ids).size, two.cursor], [INBOX_PAGE + 7, INBOX_PAGE + 7, null]);
+  // A team member's personal account: by name only; one the company also has as its own, or of somebody else: not again
+  main.exec(`CREATE TABLE social_account (company_id TEXT, network TEXT, account_id TEXT, handle TEXT, name TEXT, token_enc TEXT, last_error TEXT, owner_kind TEXT, label TEXT, account_key TEXT);
+    INSERT INTO social_account (company_id, network, account_id, handle, name, token_enc, owner_kind, account_key) VALUES ('user:u3', 'youtube', 'y1', 'ann', 'Ann B', 'sealed', 'user', 'k1'), ('user:u3', 'x', 'x1', 'annx', NULL, 'sealed', 'user', 'k2'), ('c1', 'x', 'x1', 'annx', NULL, 'sealed', 'founder', 'k3'), ('user:stranger', 'x', 'x2', 'other', NULL, 'sealed', 'user', 'k4')`);
+  const listed = (await press("social", [], { method: "GET" })).data.accounts;
+  main.exec("DROP TABLE social_account");
+  assert.deepEqual(listed.map((a: any) => [a.key, a.name, a.personal]), [["k3", "@annx", undefined], ["tk", "@acme", undefined], ["k1", "@ann", true]]);
+  assert.doesNotMatch(JSON.stringify(listed), /sealed/);
   // A WhatsApp message says which of the company's numbers it came to, also once WhatsApp is off
   storeInboxMessages(inboxCo.sql, [soc("wa", { network: "whatsapp", accountKey: "wa14155550100", kind: "dm", receivedAt: new Date().toISOString() })]);
   const wa = (await press("social", [], { method: "GET" })).data.messages;

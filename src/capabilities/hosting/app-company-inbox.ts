@@ -19,7 +19,7 @@ import type { McpDeps } from "../../mcp/mcp-tools";
 import type { ToolContext } from "../../mcp/tools/context";
 import { MAX_PENDING_CARDS, decideCard, markDecidedBy, pendingCardCount } from "../../platform/cards";
 import { REPLY_MODES, accountsMap, answerRefusal, ensureInboxTable, inboxAccounts, msgById, netLabel, socialReplyCardActions, type ReplyMode, type SocialMessage } from "../social/inbox";
-import type { AccountRow } from "../social/social";
+import { usableAccounts, type AccountRow } from "../social/social";
 import { xAnswerCostLine } from "../social/x-price";
 import { liveNumbers, phoneAccount, subCreds, type PhoneAccountRow, type PhoneEnv } from "../phone/phone";
 import { accountPlaces } from "../phone/phone-region";
@@ -119,9 +119,13 @@ export async function readSocial(ctx: ToolContext, before: PageCursor | null) {
     };
   });
   const last = page[page.length - 1];
+  // Its people's personal ones, by name only: their messages aren't read (personal.ts)
+  const own = new Set([...accounts.values()].map((a) => `${a.network}:${a.account_id}`));
+  const personal = (await usableAccounts(ctx.db, ctx.companyId)).filter((a) => a.owner_kind === "user" && !own.has(`${a.network}:${a.account_id}`));
+  const shownAs = (a: AccountRow & { label: string }) => ({ key: a.account_key, network: a.network, label: a.label, name: accountName(a), ...whatsappNumber(a.network, a.account_key, a) });
   return {
     messages,
-    accounts: [...accounts.values()].map((a) => ({ key: a.account_key, network: a.network, label: a.label, name: accountName(a), ...whatsappNumber(a.network, a.account_key, a) })),
+    accounts: [...[...accounts.values()].map(shownAs), ...[...accountsMap(personal).values()].map((a) => ({ ...shownAs(a), personal: true }))],
     cursor: rows.length > page.length && last ? cursorOf({ at: last.received_at, id: last.id }) : null
   };
 }
