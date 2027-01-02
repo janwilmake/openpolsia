@@ -779,7 +779,7 @@ export class AppCompanySession extends RpcTarget {
   markSeen(ids: string[], seen = true) {
     return sessionCall(this, "markSeen", [ids, seen]);
   }
-  /** The social inbox, newest first: { messages, accounts: [{ key, network, label, name, number }], cursor } (app-company-inbox.ts readSocial; name: the username, page or WhatsApp name, or null; number: only on WhatsApp, also on its messages: one of phone()'s numbers). Only our own company's mail app, as mail() */
+  /** The social inbox, newest first: { messages, accounts: [{ key, network, label, name, number }], cursor } (app-company-inbox.ts readSocial; name: the username, page or WhatsApp name, or null; number: only on WhatsApp, also on its messages: as phone()'s numbers have it, but it may be one given back since). Only our own company's mail app, as mail() */
   social(cursor?: string) {
     return sessionCall(this, "social", [cursor]);
   }

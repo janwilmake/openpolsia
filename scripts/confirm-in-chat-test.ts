@@ -285,8 +285,8 @@ interface Out {
 }
 /** Company tools on Acme unless the call names one (no MCP session here) */
 const COMPANY_TOOLS = ["stripeWrite", "stripeRule", "uploadSecretLink", "setRepoPublic", "phoneNumber", "readFile", "setupPayments", "decideCard", "postRule"];
-async function tool(c: { token: string }, name: string, args: any = {}, headers: Record<string, string> = {}): Promise<Out> {
-  const r = await rpc(c.token, "tools/call", { name, arguments: COMPANY_TOOLS.includes(name) ? { company: "acme", ...args } : args }, headers);
+async function tool(c: { token: string }, name: string, args: any = {}, headers: Record<string, string> = {}, path = "/mcp"): Promise<Out> {
+  const r = await rpc(c.token, "tools/call", { name, arguments: COMPANY_TOOLS.includes(name) ? { company: "acme", ...args } : args }, headers, path);
   assert.ok(r.result, JSON.stringify(r));
   const texts: string[] = r.result.content.map((x: any) => x.text);
   const parse = (t: string) => {
@@ -298,6 +298,12 @@ async function tool(c: { token: string }, name: string, args: any = {}, headers:
   };
   const offered = texts.map(parse).find((v) => v.confirmInChat)?.confirmInChat;
   return { isError: !!r.result.isError, raw: JSON.stringify(r.result), data: parse(texts[0]), actions: offered?.actions ?? [], note: offered?.note ?? "" };
+}
+/** A token of the same connection for /mcp/latest */
+function latestToken(c: { grant: string }): string {
+  const token = "opat_" + crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "").slice(0, 11);
+  run(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', ?, 'cl', ?, ?, ?)`, createHash("sha256").update("mcp:" + token).digest("hex"), c.grant, ORIGIN + "/mcp/latest", Date.now() + 3600_000, Date.now());
+  return token;
 }
 const confirm = (c: { token: string }, code: string, more: any = {}) => tool(c, "confirmAction", { code, ...more });
 const on = (userId = "u1") => setConfirmInChat({ ...env, RESEND_API_KEY: undefined }, userId, true);
@@ -1001,7 +1007,7 @@ await test("the repo with the company's documents: public by the code, only by a
 await test("a phone number above the purchase limit: the company's object is told the price they said yes to; a member of another's company gets none", async () => {
   const REFUSED = "$130.00 is above the founder's limit for one purchase by their AI ($120.00): the founder confirms it on the page instead.";
   canned.phoneNumber = (caller) => (caller.yes === 13000 ? { bought: "+14155550100", charged: "$130.00", note: "It works now." } : { error: REFUSED });
-  const r = await tool(ada, "phoneNumber", { action: "buy", number: "+14155550100", numberName: "Support line" });
+  const r = await tool({ token: latestToken(ada) }, "phoneNumber", { action: "buy", number: "+14155550100", numberName: "Support line" }, {}, "/mcp/latest");
   assert.equal(r.actions.length, 1, r.raw);
   assert.match(r.actions[0].what, /Buy the phone number \+14155550100 for Acme: \$130\.00 for the first month and again every month/);
   assert.ok(callers.filter((c) => c.name === "phoneNumber").every((c) => c.caller.yes === undefined), "an AI's own call never has it");
@@ -1042,9 +1048,7 @@ await test("an order in another company's app: a code only for the payer with a 
     return { to: { company: "cas-co", app: "shirts", env: "production" }, status: 402, order: { price, currency: "eur", request: `POST ${at}`, what: wrapUntrusted("what the app says", what) } };
   };
   const quote = async (c = ada, more: any = {}) => {
-    // (useApp is on /mcp/latest only: a token of the same connection for that address)
-    const token = "opat_" + crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "").slice(0, 11);
-    run(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, 'access', ?, 'cl', ?, ?, ?)`, createHash("sha256").update("mcp:" + token).digest("hex"), c.grant, ORIGIN + "/mcp/latest", Date.now() + 3600_000, Date.now());
+    const token = latestToken(c); // useApp is there only
     const r = await rpc(token, "tools/call", { name: "useApp", arguments: { company: "acme", app: SHIRT, method: "POST", body: '{"size":"M","to":"Main St 1"}', contentType: "application/json", ...more } }, {}, "/mcp/latest");
     const texts: any[] = (r.result?.content ?? []).map((x: any) => { try { return JSON.parse(x.text); } catch { return {}; } });
     const o = texts.find((t) => t.confirmInChat)?.confirmInChat;
