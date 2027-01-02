@@ -55,9 +55,9 @@ import { googleAds } from "./ads-google";
 import { metaAds } from "./ads-meta";
 import { snapAds } from "./ads-snap";
 import { cutOffTransfers, tiktokAds, TIKTOK_AGE_MINS, TIKTOK_MIN } from "./ads-tiktok";
-import { approvalFor, sendApprovalEmail, GOOGLE_THIRD_PARTY_GUIDE } from "./ads-approval";
+import { approvalFor, clickedApproval, sendApprovalEmail, GOOGLE_THIRD_PARTY_GUIDE } from "./ads-approval";
 import { campaignsForKeys, NOTICE, noticeHostOf, noticeHostsOf, noticeKeys, siteKeyOfUrl, tellNotice, type NoticeRow, type SiteKeyCache } from "./ads-notice";
-import { checkLanding, landingOf, landingsDue } from "./ads-landing";
+import { checkLanding, landingOf, landingsDue, ourSite } from "./ads-landing";
 import { kycOf, screenFounder } from "./ads-kyc";
 import { microsoftAds } from "./ads-microsoft";
 import { usdPerUnit } from "./ads-fx";
@@ -385,7 +385,7 @@ export async function draftCampaign(env: AdsEnv, company: { id: string; slug: st
     url = new URL(landingUrl);
   } catch {}
   if (!url || url.protocol !== "https:" || url.username || url.password || landingUrl.length > 500) return { ok: false, error: "landingUrl: an https address, up to 500 characters (the company's site or a page of it)." };
-  if (landing && !ownLanding(url.hostname, company.slug, landing)) return { ok: false, error: "landingUrl: a page of the company's own site (its address here or its own domain: setupDomain address)." };
+  if (landing && !ownLanding(url.hostname, company.slug, landing) && !ourSite(env, company.id, url.hostname)) return { ok: false, error: "landingUrl: a page of the company's own site (its address here or its own domain: setupDomain address)." };
   const daily = Math.round(Number(pick(input.dailyBudgetUsd, before ? before.daily_budget_cents / 100 : undefined)) * 100);
   const total = Math.round(Number(pick(input.totalCapUsd, before ? before.total_cap_cents / 100 : undefined)) * 100);
   if (!Number.isFinite(daily) || daily < ADS.minDailyUsd * 100 || daily > ADS.maxDailyUsd * 100) return { ok: false, error: `dailyBudgetUsd: what the network may spend a day, ${ADS.minDailyUsd} to ${ADS.maxDailyUsd} (you pay network spend + ${ADS_FEE_BPS / 100}%).` };
@@ -784,7 +784,7 @@ export async function launchCampaign(env: AdsEnv, companyId: string, id: string,
     await save(done);
     const notes = made.notes.join(" ");
     // 3. On, when ads are live
-    const mayRun = adsLive(env) && !adsKilled(env) && !net.pausedOnly?.(env) && (await cleared(db, (await getCampaign(db, companyId, id))!, now));
+    const mayRun = adsLive(env) && !adsKilled(env) && !net.pausedOnly?.(env) && (await clickedApproval(db, row)) && (await cleared(db, (await getCampaign(db, companyId, id))!, now));
     // A start date ahead: the cron switches it on that day
     const later = !!row.start_date && row.start_date > dayOf(now);
     // Only with its ad made (Meta without our Page, Snapchat without our Public Profile: not yet)
@@ -1119,6 +1119,7 @@ export async function resumeCampaign(env: AdsEnv, row: CampaignRow, now = Date.n
     if (p?.frozen_at || p?.ended_at) return { ok: false, error: "The ads of this company are frozen or its ads service ended: it can't run." };
   }
   if (row.user_id && row.user_id !== ok.company.user_id) return { ok: false, error: "The company changed owner since it was approved: stop it." };
+  if (!(await clickedApproval(env.DB, row))) return { ok: false, error: "The owner didn't approve this version on its confirm page: it stays paused. Propose a new campaign." };
   if (!(await cleared(env.DB, row, now))) return { ok: false, error: `Money added in the last ${ADS.holdDays} days doesn't pay for ads yet (cleared funds); try again then.` };
   if (gross(row, row.spent_micros) >= capLine(row)) return { ok: false, error: "It has used its total cap; stop it." };
   const account = await accountOf(env.DB, row);

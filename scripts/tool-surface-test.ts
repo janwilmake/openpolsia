@@ -17,6 +17,7 @@ import { mcpToolListWithoutCompany, type McpToolDef } from "../src/mcp/mcp-tools
 import { withCompanyArg } from "../src/mcp/mcp";
 import { toolRole } from "../src/platform/tool-roles";
 import { listedTools, OLD_NAMES, resolveCall, shownAction, shownAnswer, SURFACE, UNLISTED, workingTools } from "../src/mcp/tool-surface";
+import { LATEST_UNLISTED } from "../src/mcp/unreleased";
 
 const ROOT = process.cwd();
 let passed = 0;
@@ -62,7 +63,9 @@ await test("the table: every tool it names does the work, every old name became 
     assert.ok(UNLISTED.includes(n) || now?.length, `${n}: gone without a new name`);
     for (const x of now ?? []) assert.ok(LISTED.has(x.split(" ")[0]), `${n}: ${x}`);
   }
-  assert.ok(listed.length <= 90, `${listed.length} tools`);
+  // As /mcp/latest lists them: one that took another's place (LATEST_UNLISTED) counts once
+  const atLatest = listed.filter((t) => !Object.hasOwn(LATEST_UNLISTED, t.name)).length;
+  assert.ok(atLatest <= 90, `${atLatest} tools`);
   assert.equal(LISTED.size, listed.length, "each once");
 });
 

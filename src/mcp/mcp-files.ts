@@ -83,6 +83,8 @@ interface LinkData {
   p: string;
   /** expires (ms) */
   e: number;
+  /** the name it is saved under, when not its path's (a file of an email: app-company-run.ts) */
+  n?: string;
 }
 
 export async function makeFileLink(secret: string, origin: string, data: LinkData): Promise<string> {
@@ -431,7 +433,7 @@ export async function handleMcpFileLink(request: Request, env: Env, url: URL): P
     const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companies: env.COMPANY_DO, companyId: String(d.c), tier: await companyTier(env, String(d.c)), scope: t.scope });
     const f = request.method === "HEAD" ? await files.head(t.path) : await files.get(t.path);
     if (!f) return fail(404, "This file doesn't exist (anymore).");
-    const res = download(f, { attachment: true });
+    const res = download(typeof d.n === "string" && d.n ? { ...f, path: d.n } : f, { attachment: true });
     res.headers.set("Referrer-Policy", "no-referrer");
     res.headers.set("X-Robots-Tag", "noindex");
     return res;

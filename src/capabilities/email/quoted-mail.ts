@@ -225,6 +225,16 @@ export const saysForward = (subject: unknown): boolean => {
 };
 /** ... or an answer or a forward: then its words can be the other's */
 export const saysThread = (subject: unknown): boolean => saysForward(subject) || prefixes(String(subject || "")).some((p) => REPLIES.has(bare(p)));
+/** What a mail is about: its subject without the "Re:" and "Fwd:" in front;
+ *  answer: it says it is an answer (not a forward) */
+export function topicOf(subject: unknown): { topic: string; answer: boolean } {
+  const said = prefixes(String(subject || "")).map(bare);
+  let n = 0;
+  while (n < said.length && (REPLIES.has(said[n]) || FORWARDS.has(said[n]))) n++;
+  let topic = plain(String(subject || "")).toLowerCase().slice(0, 300);
+  for (let i = 0; i < n; i++) topic = topic.slice(topic.indexOf(":") + 1);
+  return { topic: topic.replace(/\s+/g, " ").trim(), answer: n > 0 && REPLIES.has(said[0]) };
+}
 /** A subject we made or got: an answer's or a forward's between markers */
 export const subjectForAI = (subject: string, of: string): string => (saysThread(subject) ? wrapUntrusted(`subject of ${of}, maybe someone else's words`, subject) : subject);
 

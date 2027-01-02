@@ -69,6 +69,8 @@ export interface ToolContext {
     claude?: boolean;
     /** The connection's editions (editions.ts) */
     editions?: readonly EditionId[];
+    /** The client shows views (mcp-apps.ts): draftMail's card */
+    panel?: boolean;
     trial?: boolean;
     /** The founder's yes in the chat to one purchase, in cents (confirm-in-chat.ts) */
     yes?: number;

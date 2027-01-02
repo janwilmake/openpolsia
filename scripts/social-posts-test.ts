@@ -1316,12 +1316,19 @@ co.sql.exec(
   now
 );
 
-await test("numbers on Meta: a Page's reactions, comments and shares; Instagram's likes and comments; Threads none without its insights permission", async () => {
+await test("numbers on Meta: a Page's views (post_media_view), reactions, comments and shares; Instagram's likes and comments; Threads none without its insights permission", async () => {
+  const scopes = (main.prepare("SELECT scopes FROM social_account WHERE network = 'facebook'").get() as { scopes: string }).scopes;
+  main.prepare("UPDATE social_account SET scopes = ? WHERE network = 'facebook'").run(`${scopes},read_insights`);
+  // Meta refuses post_impressions above Graph API v25
+  routes["https://graph.facebook.com/v27.0/555_1/insights"] = (s) =>
+    new URL(s.url).searchParams.get("metric") === "post_media_view"
+      ? Response.json({ data: [{ name: "post_media_view", period: "lifetime", values: [{ value: 7 }] }] })
+      : Response.json({ error: { code: 100, message: "invalid metric" } }, { status: 400 });
   const th0 = sent("https://graph.threads.com").length;
   const l = await tool("listPosts", { card: metaCard });
   const by = Object.fromEntries(l.json.posts.map((x: any) => [x.network, x.stats]));
   assert.deepEqual(by, {
-    facebook: "12 likes · 3 comments · 2 shares",
+    facebook: "7 views · 12 likes · 3 comments · 2 shares",
     threads: "not given by this network",
     instagram: "40 likes · 5 comments",
     tiktok: "not given by this network"
@@ -1330,6 +1337,7 @@ await test("numbers on Meta: a Page's reactions, comments and shares; Instagram'
   const fb = sent("https://graph.facebook.com/v27.0/555_1").at(-1)!;
   assert.match(fb.url, /appsecret_proof=[0-9a-f]{64}/);
   assert.match(sent("https://graph.facebook.com/v27.0/9002").at(-1)!.url, /fields=like_count%2Ccomments_count/);
+  main.prepare("UPDATE social_account SET scopes = ? WHERE network = 'facebook'").run(scopes);
 });
 
 await test("the line per network, last 30 days: posts, views, clicks and sign-ups from ?ref=<network> (analytics src and fsrc); in the overview too", async () => {

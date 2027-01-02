@@ -28,9 +28,9 @@ import {
   trafficDays,
   trafficKeptFrom
 } from "../capabilities/analytics/analytics";
-import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, tellOutreachCards, cardActionOf, POST_UPLOAD_SQL, nextScheduledPostAt, nextUploadAt, postDueScheduled, stepUploads, type SiteRef } from "./cards";
+import { CARD_PEOPLE_COLUMNS, CARD_TABLE_SQL, asPlatform, createCard, markDecidedBy, withProposer, resetInterruptedActionCards, tellOutreachCards, cardActionOf, POST_UPLOAD_SQL, nextMailAt, nextScheduledPostAt, nextUploadAt, postDueScheduled, stepUploads, type SiteRef } from "./cards";
 import { MAIL_RECORD_SQL, addReplyCounts, clearMailRecord, copyMailRecord, mailCopyAt, mailRecordOf, recordEvent, recordReplied, recordUnsubscribed } from "../capabilities/email/mail-record";
-import { sendPlatformEmail, ownDomainAddress, addressIn, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
+import { MAILBOX_COMPANY, sendPlatformEmail, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { usd, type CloudAnswer, type UsageStatus } from "./usage";
@@ -79,7 +79,7 @@ import type { McpAppCompany } from "../mcp/mcp-apps";
 import type { CompanyFacts } from "./source-funnel";
 import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "../capabilities/email/app-mail";
 import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/list-door";
-import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachInbound, outreachSuppress, readStop, recordContact, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
+import { backfillLegacyContacts, blockForFounder, forgetStripeContacts, recordStripeContact, outreachEvent, outreachSuppress, readStop, recordContact, type OutreachEvent, type OutreachSuppressReason } from "../capabilities/email/outreach";
 import { alertOwner, claimAccountAlert, releaseAccountAlert } from "./owner-alert";
 import type { MeetNotesInput } from "../capabilities/meet/meet-events";
 import { canBeEu, ObjectRegionCheck, type CompanyRegion } from "./company-region";
@@ -852,7 +852,10 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) return { error: "This company has no apps.", status: 404 };
     const { runAppCompany } = await late();
     const deps = await this.mcpDeps();
-    return runAppCompany({ ...deps, apps: this.apps }, { app: String(app), env: this.envOf(env), creds: creds && typeof creds === "object" ? creds : { pass: null, agentPass: null, method: "GET", upgrade: null, origin: null, host: null, site: null, mode: null }, op: String(op), args: Array.isArray(args) ? args : [] });
+    const out = await runAppCompany({ ...deps, apps: this.apps }, { app: String(app), env: this.envOf(env), creds: creds && typeof creds === "object" ? creds : { pass: null, agentPass: null, method: "GET", upgrade: null, origin: null, host: null, site: null, mode: null }, op: String(op), args: Array.isArray(args) ? args : [] });
+    // (an email to send later)
+    if (op === "sendMail") await this.ensureAlarm();
+    return out;
   }
 
   // --- Email from the apps (app-mail.ts): AppGateway, the Resend webhook,
@@ -878,12 +881,13 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** What came back for an email of the company itself (mail-record.ts): a
    *  bounce or complaint can pause it (mail-pause.ts). */
-  async companyMailEvent(ev: { resendId: string; what: "delivered" | "bounced" | "complained"; at: number }): Promise<{ ok: true }> {
+  async companyMailEvent(ev: { resendId: string; what: "delivered" | "bounced" | "complained"; at: number; messageId?: unknown }): Promise<{ ok: true }> {
     await this.regionGate();
     // (No tables: nothing was counted, or the company is deleted: no ensureInit, which would make them again)
     if (!this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mail_sent'").toArray().length) return { ok: true };
     const what = ev.what === "bounced" || ev.what === "complained" ? ev.what : "delivered";
     recordEvent(this.ctx.storage.sql, String(ev.resendId), what, Number(ev.at) || Date.now());
+    if (ev.messageId && (await this.storedSlug()) === MAILBOX_COMPANY) (await late()).sentMessageId(this.ctx.storage.sql, String(ev.resendId), ev.messageId);
     this.copyMailSoon();
     // (In the trash nothing is sent, and nobody could be told: after a restore the next one decides)
     if (what === "delivered" || this.inTrash()) return { ok: true };
@@ -1438,6 +1442,7 @@ export class CompanyDO extends DurableObject<Env> {
     const { adsCardActions, docImage, postRuleCardActions, repoCardActions, socialPublisher, socialReplyCardActions, stripeCardActions } = await late();
     const sql = this.ctx.storage.sql;
     const companyId = async () => request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || null;
+    const id = (await companyId()) || undefined;
     return {
       sender: {
         sql,
@@ -1446,9 +1451,10 @@ export class CompanyDO extends DurableObject<Env> {
         companyName: request.headers.get("x-company-name") || ((await this.ctx.storage.get("companyName")) as string) || "Open Polsia",
         mailDryRun: await this.isEvalCompany(),
         db: this.env.DB,
-        companyId: (await companyId()) || undefined,
+        companyId: id,
         userEmail: ((await this.ctx.storage.get("userEmail")) as string) || undefined,
-        env: this.env
+        env: this.env,
+        ...(id ? { files: { env: this.env, sql, companyId: id, onSize: (d: number) => this.apps.noteFilesDelta(d), later: (work: Promise<void>) => this.ctx.waitUntil(work) } } : {})
       },
       site: () => this.site(request),
       // Approving a post card posts it from the company's connected accounts (social.ts)
@@ -2066,13 +2072,15 @@ export class CompanyDO extends DurableObject<Env> {
    *  the posts are still due, and the alarm would come back every second */
   private postsWaitUntil = 0;
 
-  /** When the next scheduled post is due, or the next step of a video that
+  /** When the next scheduled post or planned email is due, or the next step of a video that
    *  goes ahead of its post (ms), or null. */
   private nextPostAt(): number | null {
     const at = nextScheduledPostAt(this.ctx.storage.sql);
-    const next = Math.min(at === null ? Infinity : Math.max(at, this.postsWaitUntil), this.uploadAt() ?? Infinity);
+    const next = Math.min(at === null ? Infinity : Math.max(at, this.postsWaitUntil), this.uploadAt() ?? Infinity, this.mailAt());
     return next < Infinity ? next : null;
   }
+  private mailWaitUntil = 0;
+  private mailAt = () => Math.max(nextMailAt(this.ctx.storage.sql) ?? Infinity, this.mailWaitUntil);
   private uploadsWaitUntil = 0;
   private uploadAt(): number | null {
     const at = nextUploadAt(this.ctx.storage.sql);
@@ -2454,65 +2462,14 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json({ documents, tasks, chat, emails, logs, logsTotal, apps, netLog, secrets });
     }
 
-    // POST /emails — insert an inbound email
+    // POST /emails — insert an inbound email (mailbox.ts)
     if (url.pathname === "/emails" && request.method === "POST") {
-      const body = await request.json<{
-        subject: string;
-        body: string;
-        from_addr: string;
-        to_addr: string;
-        reply_to?: string;
-        origin?: string;
-        /** An email from a customer that a person wrote (not automated) */
-        needs_reply?: boolean;
-        /** What the receiving server said (inbound-mail.ts authSummary) */
-        auth?: string;
-        /** The authenticated From of a person (fromAuthenticated) */
-        contact?: string;
-        /** A copy of someone's own mailbox (inbound-mail.ts copiedFrom) */
-        copy?: { of?: unknown; sent?: unknown };
-        message_id?: string;
-        /** Resend's id of it: a second try of the same email
-         *  (inbound-mail.ts) finds it by this and stores nothing */
-        received_id?: string;
-      }>();
-      const before = body.received_id && [...sql.exec("SELECT id FROM email WHERE received_id = ?", body.received_id)][0];
-      if (before) return Response.json({ id: before.id, before: true });
-      const id = crypto.randomUUID();
-      const now = new Date().toISOString();
-      const copyAddr = typeof body.copy?.of === "string" ? addressIn(body.copy.of) : "";
-      const copy = copyAddr ? { of: copyAddr, sent: body.copy?.sent === true } : null;
-      sql.exec(
-        "INSERT INTO email (id, subject, body, from_addr, to_addr, reply_to, origin, needs_reply, created_at, auth, person, copy_of, message_id, received_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        id, body.subject, body.body, body.from_addr, body.to_addr, body.reply_to || null,
-        // sent | founder | member (a colleague: internal, still untrusted
-        // text for the AI) | external (from outside: untrusted for the AI)
-        ["sent", "founder", "member", "external"].includes(body.origin || "") ? body.origin : "external",
-        body.needs_reply ? 1 : 0,
-        now,
-        typeof body.auth === "string" ? body.auth.slice(0, 200) : null,
-        // A person wrote it (not automated, not the founder): kept when needs_reply changes
-        body.needs_reply ? 1 : 0,
-        copy?.of || null,
-        typeof body.message_id === "string" && /^<[^<>\s]{1,250}>$/.test(body.message_id) ? body.message_id : null,
-        body.received_id || null
-      );
-      // A copy sent from the mailbox is the team's own mail to someone: no
-      // contact, no answer to earlier outreach email
-      if (body.origin === "external" && !copy?.sent) {
-        try {
-          // A person who wrote, as the receiving server proved: known (outreach.ts)
-          if (typeof body.contact === "string" && body.contact) recordContact(sql, body.contact, "mail", now);
-          // A clear stop blocks that address for the company and the
-          // founder; a reply to earlier outreach email is tagged
-          const r = outreachInbound(sql, { id, from_addr: body.from_addr, subject: body.subject, body: body.body, needs_reply: !!body.needs_reply }, !!body.contact);
-          if (r.block) await this.blockForFounder(r.block.address, r.block.reason);
-        } catch (e) {
-          console.error("outreach reply check failed", String(e).slice(0, 200));
-        }
-        if (typeof body.contact === "string" && body.contact) this.countReply(body.contact);
-      }
-      return Response.json({ id, ...(copy ? { copy } : {}) });
+      const { storeInbound, keepFiles } = await late();
+      const { answer, block, heard, files } = storeInbound(sql, await request.json());
+      if (files) this.ctx.waitUntil(this.companyIdNow().then((companyId) => keepFiles({ env: this.env, companyId, sql, onSize: (d) => this.apps.noteFilesDelta(d) }, answer.id)));
+      if (block) await this.blockForFounder(block.address, block.reason).catch((e) => console.error("outreach reply check failed", String(e).slice(0, 200)));
+      if (heard) this.countReply(heard);
+      return Response.json(answer);
     }
 
     return new Response("Not found", { status: 404 });
@@ -2980,6 +2937,13 @@ export class CompanyDO extends DurableObject<Env> {
     } catch (e) {
       this.postsWaitUntil = Date.now() + POSTS_RETRY_MS;
       console.error("scheduled posts failed", String(e).slice(0, 200));
+    }
+    // The mail app's planned emails (mailbox-send.ts)
+    try {
+      if (this.mailAt() <= Date.now()) await (await late()).sendPlannedMail(await this.mcpDeps(), this.apps);
+    } catch (e) {
+      this.mailWaitUntil = Date.now() + POSTS_RETRY_MS;
+      console.error("planned emails failed", String(e).slice(0, 200));
     }
     const nextPost = this.nextPostAt();
     if (nextPost !== null) {

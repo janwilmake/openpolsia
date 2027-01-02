@@ -15,7 +15,8 @@
 // new page (admin landing-accept); else the founder proposes a new campaign.
 // Pages are read only through the worker's own handler (self-fetch.ts: our
 // own hosts don't route back to us from a subrequest); without it nothing is read.
-import type { AdsEnv } from "./ad-network";
+import { sharedAccountFor, type AdsEnv } from "./ad-network";
+import { BRANDS } from "../../platform/brand";
 import { sha256Hex } from "../../platform/encode";
 import { LIVE_STATUSES } from "../hosting/app-address";
 import { SITES_DOMAINS } from "../../platform/hosts";
@@ -181,9 +182,13 @@ export function similarity(a: string, b: string): number {
   return both / (x.size + y.size - both);
 }
 
+/** Our own company (the one on our shared ad accounts) advertises this site itself: firmkit.ai, no other host of it. */
+export const ourSite = (env: AdsEnv, companyId: string, host: string): boolean => host.toLowerCase() === BRANDS.firmkit.siteDomain && sharedAccountFor(env, companyId);
+
 /** The company's own pages: its live addresses here, and every verified domain of its that is served (any app; an
  *  apex and its www both). A database that can't be read throws (the caller: not read now, never a change). */
 async function ownHost(env: AdsEnv, companyId: string, host: string): Promise<boolean> {
+  if (ourSite(env, companyId, host)) return true;
   const c = await env.DB.prepare(`SELECT slug FROM "company" WHERE id = ?`).bind(companyId).first<{ slug: string }>();
   if (!c) return false;
   const h = host.toLowerCase().replace(/\.$/, "");

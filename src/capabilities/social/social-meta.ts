@@ -1097,10 +1097,10 @@ export async function metaStats(env: Env, row: AccountRow, ref: string): Promise
   if (num(r.json?.comments?.summary?.total_count) !== undefined) stats.comments = r.json.comments.summary.total_count;
   stats.shares = num(r.json?.shares?.count) ?? 0;
   if (has("read_insights")) {
-    const i = await get(`${fbGraph(env)}/${ref}/insights`, { metric: "post_impressions", ...auth });
+    const i = await get(`${fbGraph(env)}/${ref}/insights`, { metric: "post_media_view", ...auth });
     if (i.status === 200) {
       insights(i.json);
-      if (out.post_impressions !== undefined) stats.views = out.post_impressions;
+      if (out.post_media_view !== undefined) stats.views = out.post_media_view;
     }
   }
   return stats;

@@ -162,6 +162,7 @@ export async function viewInNode(
   const observers: (() => void)[] = [];
   // What was typed in or clicked last; the body once it is drawn anew
   let active: FakeNode = body;
+  let typed: FakeNode | null = null;
   const document = {
     get activeElement() {
       return body.all().includes(active) ? active : body;
@@ -221,13 +222,15 @@ export async function viewInNode(
         click: (label) => {
           // A disabled button gets no click, as in a browser
           const b = buttons().find((n) => n.textContent === label && !n.disabled);
-          if (b) active = b;
+          // Leaving a box that was typed in: its change comes before the click, as in a browser
+          if (b && typed && active === typed) (typed.listeners.change || []).forEach((fn) => guard(fn)({ target: active }));
+          if (b) (typed = null), (active = b);
           if (b) (b.listeners.click || []).forEach((fn) => guard(fn)({ target: b }));
           return !!b;
         },
         type: (text) => {
           const t = body.all().find((n) => n.tagName === "TEXTAREA");
-          if (t) (active = t), (t.value = text), (t.listeners.input || []).forEach((fn) => guard(fn)({ target: t }));
+          if (t) (typed = active = t), (t.value = text), (t.listeners.input || []).forEach((fn) => guard(fn)({ target: t }));
           return !!t;
         },
         words: () => body.all().find((n) => n.tagName === "TEXTAREA")?.value ?? "",
@@ -452,6 +455,6 @@ setInterval(out, 100);
     } catch {}
     proc.kill();
     await new Promise((r) => (proc.exitCode !== null ? r(null) : proc.once("exit", r)));
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }

@@ -1121,6 +1121,47 @@ await test("store reviewers: several accounts in REVIEW_LOGIN (Meta Muse asks fo
   }
 });
 
+await test("store reviewers: REVIEW_LOGIN_2 adds logins beside REVIEW_LOGIN; a mistake in one leaves the other's on, and an address in both keeps the first's password", async () => {
+  const a = "review@firmkit.example", b = "review3@firmkit.example";
+  const pa = "Zk4".repeat(12), pb = "Qm7".repeat(12);
+  const h = (p: string) => createHash("sha256").update(p).digest("hex");
+  const enter = (pw: string, email: string) => {
+    freshLimits();
+    return post("/sign-in", `via=review&email=${encodeURIComponent(email)}&password=${encodeURIComponent(pw)}&next=%2Fdashboard&agreed=1`);
+  };
+  const field = async (email: string) => {
+    freshLimits();
+    return /type="password"/.test(await (await post("/sign-in", `via=email&email=${encodeURIComponent(email)}&next=%2Fdashboard&agreed=1`)).text());
+  };
+  const first = `${a} ${h(pa)}`, second = `${b} ${h(pb)}`;
+  // Each case: the two secrets, and whether a's and b's own password signs in
+  const cases: [string | undefined, string | undefined, boolean, boolean][] = [
+    [first, second, true, true],
+    [undefined, second, false, true],
+    [first, undefined, true, false],
+    [first, `${b} ${pb}`, true, false],
+    [`${first};broken`, second, false, true],
+    [first, `${a} ${h(pb)};${second}`, true, true],
+  ];
+  try {
+    for (const [one, two, aIn, bIn] of cases) {
+      env.REVIEW_LOGIN = one;
+      env.REVIEW_LOGIN_2 = two;
+      const label = JSON.stringify([one?.slice(-20), two?.slice(-20)]);
+      for (const [email, own, other, on] of [[a, pa, pb, aIn], [b, pb, pa, bIn]] as const) {
+        assert.equal(await field(email), on, `${label} ${email}: the password field`);
+        const res = await enter(own, email);
+        assert.equal(res.status === 303 && !!sessionTokenOf(res), on, `${label} ${email}: its own password`);
+        assert.equal(sessionTokenOf(await enter(other, email)), null, `${label} ${email}: the other's password`);
+      }
+    }
+  } finally {
+    delete env.REVIEW_LOGIN;
+    delete env.REVIEW_LOGIN_2;
+    freshLimits();
+  }
+});
+
 await test("store reviewers: the tries of one IP, a minute and a day; no limiter: refused", async () => {
   const password = "Zk4".repeat(12);
   env.REVIEW_LOGIN = `review@firmkit.example ${createHash("sha256").update(password).digest("hex")}`;

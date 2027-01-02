@@ -132,6 +132,18 @@ export async function approvalFor(db: D1Database, campaignId: string, hash: stri
     .first<{ id: number; user_id: string; declarations: string; consumer: number; consumer_text: string | null; created_at: string; emailed_at: string | null }>();
 }
 
+/** An admin's test approval on our own company (ads-admin.ts): no click on the confirm page, so it never spends */
+export const ADMIN_TEST = JSON.stringify(["admin test on our own company"]);
+/** The newest approval of this version is the owner's own, on its confirm page: only then may it run (an admin's test
+ *  after an older click isn't). */
+export async function clickedApproval(db: D1Database, row: { id: string; spec_hash: string; company_id: string }): Promise<boolean> {
+  const a = await db
+    .prepare(`SELECT a.declarations, a.user_id = c.user_id AS own FROM ad_approval a JOIN "company" c ON c.id = a.company_id WHERE a.campaign_id = ? AND a.spec_hash = ? AND a.company_id = ? ORDER BY a.id DESC LIMIT 1`)
+    .bind(row.id, row.spec_hash, row.company_id)
+    .first<{ declarations: string; own: number }>();
+  return !!a?.own && a.declarations !== ADMIN_TEST;
+}
+
 /** The confirmation email at approval (once per approval record). */
 export async function sendApprovalEmail(env: Pick<Env, "DB"> & { RESEND_API_KEY?: string; BETTER_AUTH_URL?: string }, o: { approvalId: number; companyId: string; campaignName: string; lines: [string, string][]; capUsd: string }): Promise<boolean> {
   const a0 = await env.DB.prepare(`SELECT emailed_at FROM ad_approval WHERE id = ?`).bind(o.approvalId).first<{ emailed_at: string | null }>();

@@ -206,7 +206,7 @@ export function builtMime(e: ResendReceivedEmail, to: string): Uint8Array {
 /** Where Resend keeps originals. Its docs say "a signed CloudFront URL" and
  *  show a name under resend.com; a link on another host isn't followed, and
  *  the app's log and ours name that host (never the link, which is signed). */
-const resendHost = (u: URL) => u.protocol === "https:" && !u.port && !u.username && !u.password && (u.hostname.endsWith(".resend.com") || u.hostname === "cdn.resend.app");
+export const resendHost = (u: URL) => u.protocol === "https:" && !u.port && !u.username && !u.password && (u.hostname.endsWith(".resend.com") || u.hostname === "cdn.resend.app");
 
 /** The scheme and host of a link, for a log line */
 function hostOf(link: unknown, base?: string): string {

@@ -448,6 +448,10 @@ export class AppHost extends DurableObject<Env> {
   private codeLoading = new Map<string, Promise<SandboxCode>>();
   /** The sandbox id the running facet was started from */
   private startedFrom: string | null = null;
+  /** The sandbox id host_started has: the last facet's, also one an earlier
+   *  instance of this AppHost started. undefined: not read yet, so nothing
+   *  was started by this instance (start) */
+  private lastStarted: string | null | undefined;
   /** While an app script runs: its sandbox (other requests use it too) */
   private scriptRun: { id: string; worker: AppWorker } | null = null;
   private inFlight = 0;
@@ -504,7 +508,7 @@ export class AppHost extends DurableObject<Env> {
   /** Waiting for the freeze's class to end (thaw), and how many do */
   private thawing: Promise<void> | null = null;
   private parked = 0;
-  /** abortApp calls so far (a request it cut off while frozen: a 503) */
+  /** Times the facet was stopped so far (a request it cut off while frozen: a 503) */
   private aborts = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -516,6 +520,8 @@ export class AppHost extends DurableObject<Env> {
     const sql = this.host.storage.sql;
     sql.exec(IDENTITY_SQL);
     sql.exec(FREEZE_SQL);
+    // (one row: the sandbox the facet was last started from, see start)
+    sql.exec("CREATE TABLE IF NOT EXISTS host_started (id INTEGER PRIMARY KEY, sandbox TEXT)");
     try {
       sql.exec("SELECT mapped_at FROM host_identity LIMIT 1").toArray?.();
     } catch {
@@ -937,12 +943,7 @@ export class AppHost extends DurableObject<Env> {
     // after it, at the next end
     if (this.scriptRun) return;
     this.facetSpent = false;
-    this.startedFrom = null;
-    try {
-      this.host.facets?.abort("obj", new Error("This object made 1,000 subrequests: restarted."));
-    } catch (e) {
-      console.error("app host: restart failed", String(e).slice(0, 200));
-    }
+    this.stopFacet("Out of subrequests: restarted.");
   }
 
   /** Stop the facet (a script that ran too long, a cron past its time): its
@@ -953,8 +954,7 @@ export class AppHost extends DurableObject<Env> {
   /** False when it couldn't be stopped */
   private stopFacet(reason: string): boolean {
     this.aborts++;
-    this.startedFrom = null;
-    this.scriptRun = null;
+    this.startedFrom = this.scriptRun = null;
     try {
       this.host.facets?.abort("obj", new Error(reason || "Stopped."));
       return true;
@@ -1096,12 +1096,20 @@ export class AppHost extends DurableObject<Env> {
     // (none started here, after a freeze: one of an earlier AppHost may still
     // run in the freeze's class. Once: its row goes)
     const over = this.marked && !this.frozen();
-    if (this.startedFrom !== useId && (this.startedFrom !== null || over)) {
-      try {
-        facets.abort("obj", new Error("This app's code or settings changed."));
-      } catch (e) {
-        console.error("app host: abort failed", String(e).slice(0, 200));
-      }
+    // A facet with work left (waitUntil, an open RPC answer) outlives an idle
+    // AppHost: the next instance asks host_started what may still run. Started
+    // over it, other code isn't used: Cloudflare fails that request ("Error",
+    // no message), workerd answers with the old code
+    const { sql } = this.host.storage;
+    let running = this.startedFrom;
+    if (this.lastStarted === undefined) {
+      this.lastStarted = ([...sql.exec("SELECT sandbox FROM host_started")][0] as { sandbox: string } | undefined)?.sandbox ?? null;
+      running ??= this.lastStarted;
+    }
+    // (not stopped: the row stays, so a next instance tries again)
+    if ((running === useId || (running === null && !over) || this.stopFacet("This app's code or settings changed.")) && this.lastStarted !== useId) {
+      sql.exec("INSERT OR REPLACE INTO host_started VALUES (1, ?)", useId);
+      this.lastStarted = useId;
     }
     this.startedFrom = useId;
     if (over && !moving) this.unmarkFreeze();
