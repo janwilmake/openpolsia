@@ -98,6 +98,10 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   // A link for someone without an account to set a new secret, and its
   // cancelling (mcp-secret.ts "OPEN link")
   uploadSecretLink: { properties: ["open", "hours"] },
+  // A phone number's name (phone/phone-name.ts)
+  setupPhone: { tool: "phoneNumber", properties: ["numberName"], values: { action: ["name"] } },
+  // (phoneNumber itself: setupPhone's line above)
+  buyPhoneNumber: { properties: ["numberName"] },
   manageSecret: { values: { action: ["cancelLink"] }, tools: { cancelSecretLink: "cancelLink" } }
 };
 
@@ -170,8 +174,11 @@ export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
     [" Offer it yourself when they have a file, photo or video for you, also from a phone.", ""],
     ["; a larger file goes straight to storage, up to 5 GB with a card, 100 MB without", ""]
   ],
-  // Texting US numbers has a page of its own (phone/texting-page.ts), no paperwork steps
+  // Texting US numbers has a page of its own (phone/texting-page.ts), no paperwork steps;
+  // a number's name (UNRELEASED.setupPhone)
   setupPhone: [
+    ["assign, name: like +14155550123", "assign: like +14155550123"],
+    [`\n"name" (number, numberName): Names one of the company's numbers, so everyone knows which line it is (phoneStatus and the inbox app show it; callers don't). Also to change a name.`, ""],
     [
       `"shaken", "submit", "remove": Paperwork steps: readSkill add-phone, Paperwork.\n"a2p", "campaign": Text US numbers: readSkill add-phone, Texting US numbers. Sends nothing: it gives the founder's page, what to fill in, the price and the waiting time.`,
       '"shaken", "a2p", "campaign", "submit", "remove": Paperwork steps: readSkill add-phone, Paperwork.'
@@ -224,6 +231,7 @@ export const UNRELEASED_SKILL_TEXTS: Readonly<Record<string, readonly TextEdit[]
   // An AI on the phone (ai.md above); two lesser remarks made room for it
   "add-phone/SKILL.md": [
     ["written out in the caller's language. This app", "written out in the caller's language (without the text if that fails). This app"],
+    [" and numberName, a short name for it: ask what the line is for", ""],
     ["says what waits.\n5. The founder wants an AI to answer or call: ai.md. Off until the owner turns it on.", "says what waits. A recording of a few seconds without words isn't emailed."]
   ],
   // A daily ideas run may write a company's setup plan (setup-plan.ts)

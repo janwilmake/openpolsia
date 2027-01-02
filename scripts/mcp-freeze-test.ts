@@ -358,13 +358,16 @@ await test("a field inside an argument (UNRELEASED fields): a post's replyTo, qu
 });
 
 await test("a listed tool's action and a renamed argument: out of /mcp's list, and refused by the name and arguments as called (resolveCall drops the action's key and renames)", () => {
-  // As mcp.ts: the list, and a call's refusal by the working tool, else as called
+  // As mcp.ts: the list, and a call's refusal as called, else by the working tool
   const working = [...accountTools(false, true, true), ...company].filter((t) => t.name !== "connectUnipile");
   const listWith = (e: ReturnType<typeof stableEdition>) => listedTools(working, (tool, args, listed) => !e.hides(tool, args) && !e.hidesListed!(listed.name, listed.args)).map((t) => e.forTool!(t));
   const refused = (e: ReturnType<typeof stableEdition>, called: string, calledArgs: Record<string, unknown>) => {
     const r = resolveCall(called, calledArgs, working);
-    return [r.args].some((a) => e.hides(r.name, a)) ? e.refusal(ORIGIN, r.name, r.args) : e.hidesListed!(called, calledArgs) ? e.refusal(ORIGIN, called, calledArgs) : null;
+    return e.hidesListed!(called, calledArgs) ? e.refusal(ORIGIN, called, calledArgs) : e.hides(r.name, r.args) ? e.refusal(ORIGIN, r.name, r.args) : null;
   };
+  // Two listed tools before one working tool: the one called is named
+  for (const [called, action] of [["buyPhoneNumber", "buy"], ["setupPhone", "assign"]])
+    assert.equal(refused(stableEdition(), called, { action, number: "+14155550100", numberName: "x" }), `Invalid arguments for ${called}: "numberName" is not one of its arguments. Call ${called} again without it.`);
   const status = (ts: EditionTool[]) => ts.find((t) => t.name === "domainStatus")!;
   const before = status(listWith(stableEdition({})));
   assert.ok(before.inputSchema.properties.action.enum.includes("probe") && before.inputSchema.properties.domain);
