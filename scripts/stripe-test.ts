@@ -174,6 +174,8 @@ let hideAccountsOnce = false;
 let conflictOnce = false;
 /** Making a webhook endpoint answers this Stripe error while set */
 let endpointError: string | null = null;
+/** What the charge list of an account answers instead (an error) */
+const chargeListError = new Map<string, { status: number; error: any }>();
 /** Charges on connected accounts the charge list gives too (after ch_latest) */
 const listedCharges: { account: string; mode: string; charge: any }[] = [];
 let nAcct = 0;
@@ -292,6 +294,8 @@ function fakeStripe(c: StripeCall): Response {
   // Lists the synthetic test events start from
   if (c.method === "GET" && c.path === "/v1/checkout/sessions") return Response.json({ object: "list", data: checkoutSessions.filter((x) => x.account === c.headers["stripe-account"]).slice(-1).map((x) => x.session) });
   if (c.method === "GET" && c.path === "/v1/charges") {
+    const refused = chargeListError.get(c.headers["stripe-account"] || "");
+    if (refused) return Response.json({ error: refused.error }, { status: refused.status });
     const mine = listedCharges.filter((x) => x.account === c.headers["stripe-account"] && x.mode === mode).map((x) => x.charge);
     let all: any[] = [{ id: "ch_latest", object: "charge", amount: 2500, amount_captured: 2500, amount_refunded: 0, refunded: false, currency: "eur", metadata: {} }, ...mine];
     // created[gte] / created[lt] as Stripe filters them
@@ -4360,6 +4364,53 @@ await test("the cron: one huge company doesn't hold up the others (its own call 
   assert.equal(keptOf(...stuck), bracketFee(25_000_00));
   assert.notEqual(rowOf("kstuck", M3).state, "error");
   assert.deepEqual((await feeRebateProblems(env2.DB)).filter((x) => x.company_id === "kstuck"), []);
+});
+
+await test("the monthly check: an account Stripe gives no access to is left out only when it never took a payment; with a finished form, a stored payment, an earlier check's payment or another error it keeps failing", async () => {
+  const db2 = new DatabaseSync(":memory:");
+  db2.exec(`CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT, slug TEXT, description TEXT, active INTEGER, created_at TEXT);`);
+  for (const m of ["0027_stripe_connect", "0028_stripe_revenue", "0035_stripe_fee_refunded", "0043_stripe_fee_tiers", "0062_stripe_dispute_lost"]) db2.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+  const env2: any = { ...env, DB: fakeD1(db2), FEE_TIERS_FROM: LAST_MONTH, STRIPE_TEST_SECRET_KEY: undefined };
+  const at = new Date().toISOString();
+  const noAccess = { status: 403, error: { type: "invalid_request_error", code: "account_invalid", message: "The provided key does not have access to account (or that account does not exist)." } };
+  const add = (company: string, o: { submitted?: number; charges?: number; answer?: { status: number; error: any } } = {}) => {
+    db2
+      .prepare("INSERT INTO stripe_account (company_id, mode, account_id, charges_enabled, payouts_enabled, details_submitted, requirements_due, created_at, updated_at) VALUES (?, 'live', ?, ?, 0, ?, '[]', ?, ?)")
+      .run(company, `acct_${company}`, o.charges ?? 0, o.submitted ?? 0, at, at);
+    chargeListError.set(`acct_${company}`, o.answer ?? noAccess);
+  };
+  const charge = (company: string, mode: string) =>
+    db2.prepare("INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, created_at, updated_at) VALUES (?, ?, ?, 'eur', 1000, ?, ?)").run(`ch_${company}_${mode}`, company, mode, at, at);
+  add("never");
+  charge("never", "test"); // test payments say nothing about live ones
+  add("submitted", { submitted: 1 });
+  add("enabled", { charges: 1 });
+  add("stored");
+  charge("stored", "live");
+  add("seen");
+  db2.prepare("INSERT INTO stripe_fee_rebate (company_id, mode, month, currency, payments, at) VALUES ('seen', 'live', ?, 'eur', 1, ?)").run(M2, at);
+  add("noright", { answer: { status: 403, error: { type: "invalid_request_error", message: "The provided key does not have the required permissions for this endpoint." } } });
+  add("badkey", { answer: { status: 401, error: { type: "invalid_request_error", message: "Invalid API Key provided" } } });
+  const loud = ["badkey", "enabled", "noright", "seen", "stored", "submitted"];
+  const failing = async () => (await feeRebateProblems(env2.DB)).map((p) => p.company_id).sort();
+  const rowOf = (company: string) => db2.prepare("SELECT * FROM stripe_fee_month WHERE company_id = ? AND month = ?").get(company, LAST_MONTH) as any;
+  try {
+    const r = await quietly(() => runFeeRebates(env2, JOB_NOW, ALL_MONTHS));
+    assert.equal(r.errors, loud.length);
+    assert.deepEqual(await failing(), loud);
+    assert.deepEqual([rowOf("never").state, rowOf("never").error, rowOf("never").runs], ["due", null, 1], "waits for its second look");
+    // A row that failed before the check knew this clears by itself
+    db2.prepare("UPDATE stripe_fee_month SET state = 'error', error = 'Stripe answered 403', due_at = ? WHERE company_id = 'never'").run(new Date(JOB_NOW).toISOString());
+    await quietly(() => runFeeRebates(env2, JOB_NOW + 7 * 3600_000, ALL_MONTHS));
+    assert.deepEqual([rowOf("never").state, rowOf("never").error], ["done", null]);
+    assert.deepEqual(await failing(), loud, "the others again after 6 hours");
+    // The admin route says which of the two it is
+    const dry = await quietly(() => adminRebateMonth(env2, "never", "live", LAST_MONTH, { apply: false, nowMs: JOB_NOW }));
+    assert.deepEqual([dry.error, dry.result?.unreachable], [undefined, true]);
+    assert.match(String((await quietly(() => adminRebateMonth(env2, "stored", "live", LAST_MONTH, { apply: false, nowMs: JOB_NOW }))).error), /Stripe answered 403/);
+  } finally {
+    chargeListError.clear();
+  }
 });
 
 await test("off without FEE_TIERS_FROM: no rows, no calls, refunds of old payments get 20% back as before; the founder and the AI see the bracket months' refunds", async () => {

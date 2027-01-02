@@ -1096,6 +1096,15 @@ await test("the monthly check: each company's payments on the shared account are
   assert.equal(one.revenueEur, 80000, "both its accounts, nothing of the others");
   assert.equal(one.targetEur, bracketFee(80000), "the brackets once");
   assert.equal((await rebateMonth(w.env, "live", "c2", LAST, { apply: false, nowMs: at })).revenueEur, 50000);
+  // Its own account out of reach and never finished: left out, the founder's still counts
+  const real = w.stripe.fail;
+  w.stripe.fail = (c) => (c.path === "/v1/charges" && c.account === "acct_c1" ? Response.json({ error: { code: "account_invalid", message: "The provided key does not have access to account" } }, { status: 403 }) : null);
+  await assert.rejects(rebateMonth(w.env, "live", "c1", LAST, { apply: false, nowMs: at }), /does not have access/, "a finished account is never left out");
+  w.main.exec(`UPDATE stripe_account SET details_submitted = 0, charges_enabled = 0 WHERE company_id = 'c1' AND mode = 'live'`);
+  const without = await rebateMonth(w.env, "live", "c1", LAST, { apply: false, nowMs: at });
+  assert.deepEqual([without.unreachable, without.revenueEur], [true, 50000]);
+  w.main.exec(`UPDATE stripe_account SET details_submitted = 1, charges_enabled = 1 WHERE company_id = 'c1' AND mode = 'live'`);
+  w.stripe.fail = real;
   await removeCompanySharing(w.env, "c0");
   w.main.exec(`DELETE FROM "company" WHERE id = 'c0'`);
   const r = await runFeeRebates(w.env, at);
