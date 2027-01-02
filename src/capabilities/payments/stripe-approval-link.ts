@@ -86,8 +86,8 @@ export const APPROVAL_LINK_PATH = "/mcp/approve/";
 export const APPROVAL_LINK_TTL_MS = 15 * 60_000;
 /** A single post's link: a day (Jan, 19 Dec 2026). It moves no money, opens only
  *  for the signed-in founder it was made for, works once, and posts only what
- *  its page showed (postSeen). The chat's code for it stays 15 minutes
- *  (confirm-in-chat.ts): a yes must belong to what was just asked. */
+ *  its page showed (postSeen). The chat's code for it works as long (Jan,
+ *  2 Jan 2027; confirm-in-chat.ts codeMs). */
 export const POST_LINK_TTL_MS = 24 * 3600_000;
 /** How long a link works, in words, for the answer that holds it */
 export const linkLasts = (minutes: number) => (minutes >= 120 ? `${Math.round(minutes / 60)} hours` : `${minutes} minutes`);

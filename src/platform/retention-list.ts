@@ -28,7 +28,8 @@ export const RETENTION: readonly Keep[] = [
   // One-time links and sign-in states (one-time.ts), a day past their end
   { table: "one_time", column: "expires_at", type: "ms", keepMs: DAY },
   // Confirm-in-the-chat codes (confirm-switch.ts) and Stripe approval links (stripe-approval-link.ts)
-  { table: "confirm_chat_code", column: "expires_at", type: "ms", keepMs: DAY },
+  // (a code works a day at most; the privacy page says "about two days")
+  { table: "confirm_chat_code", column: "created_at", type: "iso", keepMs: DAY },
   { table: "stripe_approval_link", column: "expires_at", type: "ms", keepMs: DAY },
   // Links to confirm a registrant's email address nobody clicked (registrant-email.ts); a confirmed one stays
   { table: "registrant_email_link", column: "expires_at", type: "ms", keepMs: 7 * DAY, where: "confirmed_at IS NULL" },
