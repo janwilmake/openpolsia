@@ -92,7 +92,7 @@ Meta wants one successful API call per permission within 30 days before submitti
 - `pages_read_user_content` (6): Read visitors' comments and posts on the Page, so the owner sees them in their inbox.
 - `pages_messaging` (6, 8): Answer Messenger messages to the Page within 24 hours of the customer's last message, and send one private reply to a comment. No message tags; every message is approved by the owner.
 - `pages_manage_metadata` (2, 6): Subscribe the Page to our webhook on connect, so new comments and messages arrive in the inbox.
-- `read_insights` (5): Show the owner the impressions of their own Page posts.
+- `read_insights` (5): Show the owner the views of their own Page posts.
 - The feature **Business Asset User Profile Access** (6): Show the owner the name of the person who wrote to their Page in Messenger, instead of a number. Asked once when a message comes in, kept with the message for less than 30 days. (Without it the inbox shows the number; Instagram gives the username with the permissions above.)
 
 **Threads**
