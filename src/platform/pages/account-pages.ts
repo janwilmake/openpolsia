@@ -49,6 +49,7 @@ import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
 import type { OverviewCompany, OverviewDomain, OverviewParked, OverviewRepo } from "../overview";
 import { INTRO_MAX, type FounderIntro } from "../founder-intro";
 import type { PersonalSocials } from "../../capabilities/social/account-socials";
+import { xSharePriceLine } from "../../capabilities/social/x-price";
 import { ACCOUNT_NAV_CSS, SIGN_OUT_PATH, SIGN_OUT_THEN_SIGN_IN, accountNav, avatar, type AccountPage } from "./account-nav";
 import { ALSO_CSS, type WaitlistView } from "./landing";
 import { startAiAddPath, startAiOptions } from "./start-ais";
@@ -1158,12 +1159,16 @@ const appLabel = (d: OverviewDomain) => `${d.app === "site" ? "website" : escape
 const heldSocialsHTML = (companyId: string, company: string, networks: string[]): string =>
   `<form class="notice" id="my-socials" method="post" action="/api/company/${encodeURIComponent(companyId)}/my-socials">${escapeHtml(company)} can't use the social accounts you connected to your account (${escapeHtml(networks.join(", "))}). If you share them, it can use them and any you connect later in full, and so can the other people in it, until you disconnect them or leave. <button class="cta sm">Share them</button></form>`;
 
+/** Others are in the company and they didn't say yet: their own accounts' comments and messages in its inbox (social/inbox-share.ts) */
+const shareAskHTML = (companyId: string, company: string, accounts: string[]): string =>
+  `<form class="notice" id="share-socials" method="post" action="/api/account/socials"><input type="hidden" name="company" value="${escapeHtml(companyId)}"><input type="hidden" name="from" value="company">Share the comments and messages of your own ${escapeHtml(accounts.join(", "))} with ${escapeHtml(company)}'s inbox? Everyone in it, and their AIs, can read them then. An answer goes out only on your own yes, as an admin or the owner there.${accounts.some((a) => a.startsWith("X")) ? ` ${xSharePriceLine()}` : ""} <button class="cta sm" name="share" value="on">Share</button> <button class="sec sm" name="share" value="off">No</button></form>`;
+
 /** /dashboard/<company>: its addresses, live apps and domain pages.
  *  mail: what came back for its email (mail-numbers.ts), hidden when empty.
  *  forward: its email also goes to the owner's own mailbox, for the owner.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; /** Networks of theirs it can't use until their yes (social/join-share.ts) */ heldSocial?: string[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string; waits?: boolean } | null; /** Its rules to other addresses, while it holds customer data (mail-routes.ts) */ forwardRules?: { on: boolean; rules: { address: string; to: string; confirmed: boolean }[] } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** The viewer's AI connections still to confirm here (ai-confirm.ts) */ confirmAI?: ToConfirm | null; /** An EU company's block of services outside the EU (outside-eu.ts) */ outsideEu?: OutsideEuShown | null; dpa?: { last: DpaAcceptance | null; changed: boolean; /** The company's own saved details, for the owner only: fill in the form */ saved?: DpaDetails | null } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton; /** Its setup plan (setup-plan.ts planFor), the owner's; null: not read in time */ setup?: { rows: PlanRow[]; hidden: Record<string, string> } | null }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; /** Networks of theirs it can't use until their yes (social/join-share.ts) */ heldSocial?: string[]; /** Accounts of theirs to ask about (social/inbox-share.ts) */ shareAsk?: string[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string; waits?: boolean } | null; /** Its rules to other addresses, while it holds customer data (mail-routes.ts) */ forwardRules?: { on: boolean; rules: { address: string; to: string; confirmed: boolean }[] } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** The viewer's AI connections still to confirm here (ai-confirm.ts) */ confirmAI?: ToConfirm | null; /** An EU company's block of services outside the EU (outside-eu.ts) */ outsideEu?: OutsideEuShown | null; dpa?: { last: DpaAcceptance | null; changed: boolean; /** The company's own saved details, for the owner only: fill in the form */ saved?: DpaDetails | null } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton; /** Its setup plan (setup-plan.ts planFor), the owner's; null: not read in time */ setup?: { rows: PlanRow[]; hidden: Record<string, string> } | null }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   // (orders without Stripe: the way to Stripe for a business in another country stays, as on the list)
@@ -1192,7 +1197,7 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
   ].filter(Boolean);
   // Their own AI still to confirm for a company that holds customer data: in that card; a member, who doesn't see it: a card
   const confirm = i.confirmAI ? `<h2>Confirm your AI</h2>${confirmForm(i.confirmAI, { back: "company" })}` : "";
-  const body = `${lines(i.notice, i.terms)}${i.heldSocial?.length ? heldSocialsHTML(c.id, c.name, i.heldSocial) : ""}<p class="crumb"><a href="/dashboard">Companies</a> /</p>
+  const body = `${lines(i.notice, i.terms)}${i.heldSocial?.length ? heldSocialsHTML(c.id, c.name, i.heldSocial) : ""}${i.shareAsk?.length ? shareAskHTML(c.id, c.name, i.shareAsk) : ""}<p class="crumb"><a href="/dashboard">Companies</a> /</p>
 <div class="head"><h1>${escapeHtml(c.name)}${euMark(c.eu)}</h1>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</div>
 ${confirm && !(admin && i.customerData) ? `<div class="card" id="confirm-ai">${confirm}</div>` : ""}${next || card ? ROUTINES_LINE + next + card : ""}<div class="card"><h2>Addresses</h2><ul class="rows adr">${own}${c.parked
     .map((p) => `<li><span class="name">${escapeHtml(p.domain)}</span><span class="end">parked${p.ends ? ` · ${parkedWhen(p)}` : ""}</span></li>`)
@@ -1222,6 +1227,8 @@ ${confirm && !(admin && i.customerData) ? `<div class="card" id="confirm-ai">${c
  *  (team-page.ts), and for the owner, where someone else may pay
  *  (payer-of.ts payersReady), who pays, one button per person. */
 export interface TeamCardView {
+  /** The personal accounts whose messages who joins can read (social/inbox-share.ts) */
+  reads?: string | null;
   people: { id: string; email: string; name: string | null; role: string; /** Who made the link they came in by */ byLinkFrom: string | null; /** The viewer may take them out */ remove: boolean }[];
   invites: { id: string; email: string; link: boolean; /** A link for a few: "2 of 10 joined" */ joined: string | null; /** Who made it */ by: string; until: number }[];
   pay?: {
@@ -1260,7 +1267,7 @@ function teamCard(companyId: string, t: TeamCardView): string {
       : other
         ? `<p class="hint">They pay what its apps use. Its domains, phone and ads stay yours.</p>`
         : `<p class="hint">Someone you let pay accepts it themselves, with their own card. Until then you pay.</p>`;
-  return `<div class="card" id="team"><h2>Team</h2><ul class="rows team">${t.people.map(row).join("")}${t.invites.map(open).join("")}<li><span class="name">Invite with a link</span><span class="end">${form(team, { op: "link" }, "One person", "sm")}${form(team, { op: "link", for: "few" }, "A few friends")}</span></li></ul>${note}</div>`;
+  return `<div class="card" id="team"><h2>Team</h2><ul class="rows team">${t.people.map(row).join("")}${t.invites.map(open).join("")}<li><span class="name">Invite with a link</span><span class="end">${form(team, { op: "link" }, "One person", "sm")}${form(team, { op: "link", for: "few" }, "A few friends")}</span></li></ul>${t.reads ? `<p class="hint">Whoever joins can read the comments and messages of ${escapeHtml(t.reads)}. Each person turns their own off on <a href="/account#socials">their account page</a>.</p>` : ""}${note}</div>`;
 }
 
 const revokeButton = (g: GrantListItem) => `<button type="button" data-grant="${escapeHtml(g.id)}" onclick="revoke(this)">Revoke</button>`;

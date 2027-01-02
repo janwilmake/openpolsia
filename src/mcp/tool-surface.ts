@@ -433,17 +433,18 @@ export const SURFACE: readonly Listed[] = [
       whatsapp: { tool: "phone", set: { action: "whatsappRegister" }, only: [], part: "whatsappRegister" },
       template: { tool: "phone", set: { action: "template" }, only: ["template"], needs: ["template"] },
       assign: { tool: "phoneNumber", set: { action: "assign" }, only: ["number", "app"], needs: ["number"] },
+      name: { tool: "phoneNumber", set: { action: "name" }, only: ["number", "numberName"], needs: ["number", "numberName"] },
       ...Object.fromEntries(["address", "document", "bundle", "profile", "shaken", "a2p", "campaign", "submit", "remove"].map((action) => [action, { tool: "phoneCompliance", set: { action } }]))
     },
     rules: ["phoneCompliance", "rules"],
-    args: { app: 'assign: the app taking its calls ("phone" in its openpolsia.json)', number: "assign: like +14155550123" }
+    args: { app: 'assign: the app taking its calls ("phone" in its openpolsia.json)', number: "assign, name: like +14155550123" }
   },
   {
     name: "buyPhoneNumber",
     title: "Buy or Release a Phone Number",
     intro: "Get a business phone number for the company, give one back, take WhatsApp off it, or close its phone for good.",
     acts: {
-      buy: { tool: "phoneNumber", set: { action: "buy" }, only: ["number", "country", "type", "app", "addressSid", "bundleSid"], needs: ["number"] },
+      buy: { tool: "phoneNumber", set: { action: "buy" }, only: ["number", "numberName", "country", "type", "app", "addressSid", "bundleSid"], needs: ["number"] },
       release: { tool: "phoneNumber", set: { action: "release" }, only: ["number"], needs: ["number"] },
       close: { tool: "phone", set: { action: "close" }, only: ["confirm"], needs: ["confirm"] },
       closeWhatsApp: { tool: "phone", set: { action: "whatsappOff" }, only: ["confirm"], needs: ["confirm"], part: "whatsappOff" }

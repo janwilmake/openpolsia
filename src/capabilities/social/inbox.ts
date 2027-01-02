@@ -33,7 +33,9 @@
 // - Which accounts are read (READ_SQL): the founder's own; a Telegram bot
 //   only once turned on (connectSocial inbox, its webhook takes the bot's
 //   updates); never a colleague's personal account (phase 1: no consent of
-//   theirs). Disconnecting an account deletes its messages here too,
+//   theirs). A member's own account: where they share it, read once for all
+//   their companies (inbox-share.ts), and answered only on their own yes.
+//   Disconnecting an account deletes its messages here too,
 //   within 24 hours (social-retention.ts forgetSocialAccountData).
 // - Messages are kept under 30 days, DMs and reviews too (pruned at 29),
 //   and one that old already isn't stored (social-retention.ts: the one
@@ -61,6 +63,7 @@ import {
   accountByKey,
   accountChannel,
   accountLabel,
+  accountPerson,
   companyAccounts,
   isSocialNetwork,
   postTooLong,
@@ -68,8 +71,10 @@ import {
   type AccountRow,
   type SocialNetwork
 } from "./social";
-import { forgetSocialData, keptSince, pruneSocialData } from "./social-retention";
+import { forgetSocialAccountData, forgetSocialData, keptSince, pruneSocialData } from "./social-retention";
 import { unipileAgain } from "./unipile";
+import { sharedAccounts, sharedToPoll, sharedWith } from "./inbox-share";
+import { userOfScope } from "./personal";
 import { companyDo } from "../../platform/company-region";
 
 export const INBOX_KINDS = ["comment", "mention", "dm", "review"] as const;
@@ -239,7 +244,9 @@ export function cleanInboxMessage(m: InboxMessage): (InboxMessage & { meta: Reco
 
 /** In the company's DO: new messages stored; a known one (by network and
  *  external id) updated when its text or meta changed (edited: true), else
- *  skipped. What was new or edited. */
+ *  skipped. One that came to the company's own account and to a person's
+ *  shared one (meta.shared: inbox-share.ts) is the company's, whichever was
+ *  read first. What was new or edited. */
 export function storeInboxMessages(sql: any, msgs: InboxMessage[]): { id: string; network: string; kind: InboxKind; edited?: true }[] {
   ensureInboxTable(sql);
   const added: { id: string; network: string; kind: InboxKind; edited?: true }[] = [];
@@ -247,7 +254,8 @@ export function storeInboxMessages(sql: any, msgs: InboxMessage[]): { id: string
   const oldest = keptSince();
   const now = new Date().toISOString();
   // (meta.named: when X gave the name, inbox-x.ts; another name is no edit)
-  const said = (t: string) => `json_remove(COALESCE(${t}.meta, '{}'), '$.named')`;
+  const said = (t: string) => `json_remove(COALESCE(${t}.meta, '{}'), '$.named', '$.shared')`;
+  const shared = (t: string) => `COALESCE(json_extract(${t}.meta, '$.shared'), 0)`;
   for (const raw of (Array.isArray(msgs) ? msgs : []).slice(0, MAX_INGEST)) {
     const m = cleanInboxMessage(raw);
     if (!m || m.receivedAt < oldest) continue;
@@ -257,10 +265,11 @@ export function storeInboxMessages(sql: any, msgs: InboxMessage[]): { id: string
         `INSERT INTO social_message (id, network, account_key, kind, external_id, thread_ref, parent_ref, post_ref, author_id, author_name, author_handle, body, url, received_at, window_ends_at, meta)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(network, external_id) DO UPDATE SET body = excluded.body, meta = excluded.meta, received_at = excluded.received_at,
+           account_key = CASE WHEN ${shared("social_message")} AND NOT ${shared("excluded")} THEN excluded.account_key ELSE social_message.account_key END,
            author_name = excluded.author_name, author_handle = CASE WHEN excluded.network = 'x' THEN excluded.author_handle ELSE COALESCE(excluded.author_handle, author_handle) END,
            url = COALESCE(excluded.url, url), window_ends_at = COALESCE(excluded.window_ends_at, window_ends_at),
            edited_at = CASE WHEN social_message.body IS NOT excluded.body OR ${said("social_message")} IS NOT ${said("excluded")} THEN ? ELSE edited_at END
-         WHERE social_message.body IS NOT excluded.body OR social_message.meta IS NOT excluded.meta
+         WHERE (social_message.body IS NOT excluded.body OR social_message.meta IS NOT excluded.meta) AND (social_message.account_key = excluded.account_key OR NOT ${shared("excluded")})
          RETURNING id, edited_at`,
         id,
         m.network,
@@ -412,8 +421,8 @@ export interface InboxState {
 }
 /** The company's switch (account_key '*', enabled 0: nothing is read) */
 export const COMPANY_SWITCH = "*";
-/** Whether an account (a, with its social_inbox row i) is read: never a
- *  colleague's or member's personal account (social/personal.ts), a
+/** Whether an account of the company's (a, with its social_inbox row i) is
+ *  read: never a colleague's (a member's own: inbox-share.ts), a
  *  Telegram bot only once turned on (connectSocial inbox: its webhook takes
  *  the bot's updates), the founder's others unless turned off; and not when
  *  the company's switch is off. */
@@ -521,6 +530,9 @@ export async function pollSocialInboxes(env: Env, now = Date.now()): Promise<{ p
     tableMissing(e);
     return out;
   }
+  // The people's own, once each (inbox-share.ts)
+  const people = await sharedToPoll<PollRow>(env, pollers.map((p) => p.network)).catch((e) => (console.error("shared accounts not polled", String((e as Error)?.message || e).slice(0, 160)), []));
+  if (people.length) rows = [...rows, ...people].sort((a, b) => Number(a.inbox_polled_at || 0) - Number(b.inbox_polled_at || 0));
   const due = rows
     .filter((r) => {
       const p = INBOX_PROVIDERS[r.network];
@@ -550,6 +562,11 @@ async function pollOne(env: Env, r: PollRow, now: number): Promise<number> {
   const p = INBOX_PROVIDERS[r.network];
   if (!p?.poll) return -1;
   const { inbox_cursor, inbox_polled_at: _p, ...account } = r;
+  // A person's own: for each company it is shared with now
+  const own = !userOfScope(r.company_id);
+  const to = own ? [r.company_id] : await sharedWith(env, r);
+  if (!to.length) return -1;
+  if (!own) (account as AccountRow).used_in = to[0];
   // Its turn is taken first: a slow or failing network waits its interval
   if (!(await updateInboxState(env.DB, r.company_id, r.account_key, r.network, { polled_at: now }))) return -1;
   const reads = SOCIAL_READS_PER_DAY[r.network] ?? 96;
@@ -564,8 +581,25 @@ async function pollOne(env: Env, r: PollRow, now: number): Promise<number> {
     await done?.();
     return 0;
   }
-  // Throws when the store failed: the cursor stays, and the next turn reads them again
-  const added = await storeSocialMessages(env, r.company_id, msgs.map((m) => ({ ...m, network: r.network, accountKey: r.account_key })));
+  // Throws when no company stored them: the cursor stays, and the next turn
+  // reads them again (one of several that failed doesn't hold up the others)
+  let added = 0;
+  const failed: unknown[] = [];
+  for (const id of to) {
+    try {
+      added += await storeSocialMessages(env, id, msgs.map((m) => ({ ...m, network: r.network, accountKey: r.account_key, ...(own ? {} : { meta: { ...m.meta, shared: true } }) })));
+    } catch (e) {
+      failed.push(e);
+      console.error("social messages not stored", id, r.network, String((e as Error)?.name || "error").slice(0, 60));
+    }
+  }
+  if (!own) {
+    // Turned off, or they left, while this ran: it goes again. Not known: nothing goes, and the cursor stays
+    const now = () => sharedWith(env, r);
+    const still = await now().catch(now);
+    for (const id of to) if (!still.includes(id)) await forgetSocialAccountData(env, id, { accountKey: r.account_key });
+  }
+  if (failed.length === to.length) throw failed[0];
   if (cursor) await updateInboxState(env.DB, r.company_id, r.account_key, r.network, { cursor });
   await done?.();
   return added;
@@ -604,9 +638,10 @@ async function providerAccounts(env: Env | undefined, companyId: string): Promis
   return out;
 }
 
-/** The company's accounts the inbox answers from: its social_account rows and the providers' own */
+/** The accounts the company's inbox answers from: its social_account rows, the
+ *  providers' own, and its people's own that they share (inbox-share.ts) */
 export async function inboxAccounts(env: Env | undefined, db: D1Database, companyId: string): Promise<AccountRow[]> {
-  return [...(await companyAccounts(db, companyId)), ...(await providerAccounts(env, companyId))];
+  return [...(await companyAccounts(db, companyId)), ...(await providerAccounts(env, companyId)), ...(await sharedAccounts(env, companyId))];
 }
 
 /** The account a message came to (of its network), or null: gone */
@@ -615,7 +650,15 @@ export async function messageAccount(env: Env | undefined, db: D1Database, compa
   const own = INBOX_PROVIDERS[m.network]?.accounts ? (await providerAccounts(env, companyId)).find((a) => a.network === m.network && a.account_key === m.account_key) : null;
   if (own) return own;
   const a = await accountByKey(db, companyId, m.account_key).catch(() => null);
-  return a && a.network === m.network ? a : null;
+  if (a) return a.network === m.network ? a : null;
+  return (await sharedAccounts(env, companyId)).find((s) => s.network === m.network && s.account_key === m.account_key) ?? null;
+}
+
+/** Why this answer can't be approved by this user (null: it can): from a
+ *  person's own account only on their own yes; unknown is never them */
+export function ownAnswerRefusal(account: AccountRow, approver: string | null | undefined): string | null {
+  const person = userOfScope(account.company_id);
+  return !person || person === approver ? null : `It came to ${accountPerson(account)}'s own ${netLabel(account.network)} account: only ${accountPerson(account)} approves an answer from it, with their own AI (listApprovals), as an admin or the owner here.`;
 }
 
 /** replySocial meta checked: null (fine, or none), or why not; transient:
@@ -706,8 +749,8 @@ export function replyTextProblem(network: string, text: string, dm = false): str
 export const msgById = (sql: any, id: string) => [...sql.exec("SELECT * FROM social_message WHERE id = ?", String(id))][0] as SocialMessage | undefined;
 
 /** Send an approved social_reply card (its payload): once, within the
- *  caps; the message marked replied. */
-export async function sendSocialReply(env: Env, sql: any, companyId: string, payload: Record<string, unknown>): Promise<CardActionDone | CardActionFailed> {
+ *  caps; the message marked replied. approver: the user id of who approved. */
+export async function sendSocialReply(env: Env, sql: any, companyId: string, payload: Record<string, unknown>, approver?: string | null): Promise<CardActionDone | CardActionFailed> {
   ensureInboxTable(sql);
   const msg = msgById(sql, String(payload.messageId || ""));
   if (!msg) return { error: "The message this answers isn't in the inbox any more.", close: true };
@@ -716,6 +759,8 @@ export async function sendSocialReply(env: Env, sql: any, companyId: string, pay
   const label = netLabel(msg.network);
   const account = await messageAccount(env, env.DB, companyId, msg);
   if (!account) return { error: `The ${label} account it came to isn't connected any more: nothing was sent.`, close: true };
+  const theirs = ownAnswerRefusal(account, approver);
+  if (theirs) return { error: theirs };
   if (account.last_error === "reconnect") return { error: `The ${label} connection stopped working: ${account.network.startsWith("unipile_") ? unipileAgain(env, ", then approves again") : "the founder connects it again (connectSocial), then approves again"}.` };
   const p = INBOX_PROVIDERS[msg.network];
   // A provider's own accounts (accounts()): it checks its availability itself
@@ -728,7 +773,7 @@ export async function sendSocialReply(env: Env, sql: any, companyId: string, pay
   const why = bad?.error || answerRefusal(sql, msg, mode, Date.now(), meta, mctx) || replyTextProblem(msg.network, text, mode === "dm" || msg.kind === "dm");
   if (why || !p) return { error: why || `Answering on ${label} isn't available yet.`, close: true };
   const day = capDay();
-  const key = `social_reply:${companyId}:${account.network}:${account.account_key}`;
+  const key = `social_reply:${account.company_id}:${account.network}:${account.account_key}`;
   const per = SOCIAL_REPLIES_PER_DAY[account.network] ?? 20;
   if (!(await reserveDailyLimit(env.DB, key, per))) return { error: `${per} answers from this ${label} account today, the most a day (UTC). Approve again tomorrow.` };
   if (account.network === "x" && !(await reserveDailyCap(env.DB, "x_post"))) {
@@ -771,12 +816,13 @@ export async function sendSocialReply(env: Env, sql: any, companyId: string, pay
 }
 
 /** The founder's card actions (company-do.ts founderCardDeps) */
-export function socialReplyCardActions(c: { env: Env; sql: any; companyId: () => Promise<string | null> }): CardActions {
+/** approver: who approves, where decideCard isn't told (app-company-inbox.ts) */
+export function socialReplyCardActions(c: { env: Env; sql: any; companyId: () => Promise<string | null>; approver?: string }): CardActions {
   return {
-    [SOCIAL_REPLY_ACTION]: async (payload) => {
+    [SOCIAL_REPLY_ACTION]: async (payload, approver) => {
       const id = await c.companyId();
       if (!id) return { error: "No company here." };
-      return sendSocialReply(c.env, c.sql, id, payload);
+      return sendSocialReply(c.env, c.sql, id, payload, approver ?? c.approver);
     }
   };
 }
@@ -920,8 +966,9 @@ export function socialInboxTools(ctx: ToolContext) {
         const on = await companyInboxOn(db, ctx.companyId);
         const states = await Promise.all(
           [...accounts.values()].filter((a) => INBOX_PROVIDERS[a.network]).map(async (a) => {
-            const s = await inboxState(db, ctx.companyId, a.account_key);
-            return { account: a.label, network: a.network, ...(s?.polled_at ? { lastRead: new Date(Number(s.polled_at)).toISOString() } : {}), ...(s?.note ? { note: s.note } : {}) };
+            // (a person's own: one place read up to, for all their companies)
+            const s = await inboxState(db, a.company_id, a.account_key);
+            return { account: a.label, network: a.network, ...(s?.polled_at ? { lastRead: new Date(Number(s.polled_at)).toISOString() } : {}), ...(s?.note ? { note: userOfScope(a.company_id) ? s.note.replace("the company's usage wallet", `${accountPerson(a)}'s own usage wallet`).replace("The founder adds credit", "They add credit").replace("mentions and DMs", "mentions") : s.note } : {}) };
           })
         );
         return {
@@ -1001,7 +1048,7 @@ export function socialInboxTools(ctx: ToolContext) {
           card: made.card.id,
           status: "pending",
           ...(m.network === "x" ? { costs: xAnswerCostLine(mode === "dm" || m.kind === "dm") } : {}),
-          note: account.owner_kind === "colleague" ? `It waits for ${acc?.label || "the colleague"} (their approval email) or the founder.` : "It waits for the founder: listApprovals, then decideApproval on their word.",
+          note: account.owner_kind === "colleague" ? `It waits for ${acc?.label || "the colleague"} (their approval email) or the founder.` : userOfScope(account.company_id) && userOfScope(account.company_id) !== ctx.mcp?.userId ? `It waits for ${accountPerson(account)}: it came to their own account, so only they approve it, with their own AI, as an admin or the owner here.` : "It waits for the founder: listApprovals, then decideApproval on their word.",
           ...(old ? { replaced: old.id } : {})
         };
         if (account.owner_kind === "colleague") {

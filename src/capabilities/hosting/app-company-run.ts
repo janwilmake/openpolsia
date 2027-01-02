@@ -486,7 +486,7 @@ export async function runAppCompany(
       break;
     }
     case "answerSocial":
-      out = await answerSocial(ctx, { id: args[0], text: args[1], opts: args[2] }, { by: who.email, app, draft: (input) => runTool(ctx, "replySocial", input) });
+      out = await answerSocial(ctx, { id: args[0], text: args[1], opts: args[2] }, { by: who.email, userId: person.userId, app, draft: (input) => runTool(ctx, "replySocial", input) });
       break;
     case "deletePhone":
       out = await deletePhone(deps, args[0]);
@@ -779,7 +779,7 @@ export class AppCompanySession extends RpcTarget {
   markSeen(ids: string[], seen = true) {
     return sessionCall(this, "markSeen", [ids, seen]);
   }
-  /** The social inbox, newest first: { messages, accounts, cursor } (app-company-inbox.ts readSocial). Only our own company's mail app, as mail() */
+  /** The social inbox, newest first: { messages, accounts: [{ key, network, label, name, number, personal, read }], cursor } (app-company-inbox.ts readSocial; name: the username, page or WhatsApp name, or null; number: only on WhatsApp, also on its messages: as phone()'s numbers have it, but it may be one given back since; personal: a team member's own account; read, only on those: whether its messages are here, where its person shares it, or it is listed by name only). Only our own company's mail app, as mail() */
   social(cursor?: string) {
     return sessionCall(this, "social", [cursor]);
   }
@@ -787,7 +787,7 @@ export class AppCompanySession extends RpcTarget {
   answerSocial(id: string, text: string, opts: unknown) {
     return sessionCall(this, "answerSocial", [id, text, opts]);
   }
-  /** The texts and calls of the company's numbers, newest first: { items, numbers, cursor } (app-company-inbox.ts readPhone) */
+  /** The texts and calls of the company's numbers, newest first: { items, numbers, names, cursor } (app-company-inbox.ts readPhone; names: number -> what the founder calls it, where it has one) */
   phone(cursor?: string) {
     return sessionCall(this, "phone", [cursor]);
   }

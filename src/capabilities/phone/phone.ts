@@ -205,6 +205,8 @@ export interface PhoneNumberRow {
   region_at?: string | null;
   region_due?: "ie1" | "us1" | null;
   text_choice?: "ie1" | "us1" | null;
+  /** What the founder calls it (phone-name.ts) */
+  name?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1774,6 +1776,7 @@ export async function phoneView(env: PhoneEnv, companyId: string, now = Date.now
     chargedThisMonth: money(Math.max(0, Number(spent?.m) || 0) / MICROS),
     numbers: numbers.map((n) => ({
       number: n.number,
+      ...(n.name ? { name: n.name } : {}),
       country: n.country,
       type: n.type,
       app: n.app,
