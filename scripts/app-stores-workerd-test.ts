@@ -198,6 +198,15 @@ try {
     assert.deepEqual([back.version, back.started, back.changes, back.room], ["v2", false, changes, "v2 1"], "nor does a rollback");
   });
 
+  await test("an object whose AppHost was evicted while its code still runs: the same instance goes on, and a deploy's first call gets the new code", async () => {
+    const evict = () => (mf as any).unsafeEvictDurableObject("w", "AppHost", { name: "c1:shop:production:Room:r1" });
+    const n = Number((await visit("v2" + NOW)).room.split(" ")[1]);
+    await evict();
+    assert.equal((await visit("v2" + NOW)).room, "v2 " + (n + 1), "the facet outlived it");
+    await evict();
+    assert.equal((await visit("v3" + NOW)).room, "v3 1");
+  });
+
   await test("a queue runs the app's code: the handler of the version that is live", async () => {
     const handled = async (version: string, want: string) => {
       for (let i = 0; i < 100; i++) {

@@ -546,7 +546,7 @@ export interface AppMailDoor {
   /** Paused because it pushed all companies' rates over (checkBreaker): whether it wasn't paused yet */
   appMailStop(reason: string): Promise<{ paused: boolean }>;
   /** What came back for one of the company's emails (sendMail, replies): counted (mail-record.ts), and it can pause the company's email to people who never wrote */
-  companyMailEvent(ev: { resendId: string; what: "delivered" | "bounced" | "complained"; at: number }): Promise<{ ok: true }>;
+  companyMailEvent(ev: { resendId: string; what: "delivered" | "bounced" | "complained"; at: number; messageId?: unknown }): Promise<{ ok: true }>;
 }
 
 export function appMailDoor(env: Pick<Env, "COMPANY_DO" | "DB">, companyId: string): AppMailDoor {
@@ -1030,7 +1030,7 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
   if (mailOf && what && resendId) {
     const at = Date.parse(String(event.created_at || "")) || Date.now();
     try {
-      await appMailDoor(env, mailOf).companyMailEvent({ resendId, what, at });
+      await appMailDoor(env, mailOf).companyMailEvent({ resendId, what, at, messageId: d.message_id });
     } catch (e) {
       console.log("company mail not counted", String(e).slice(0, 120));
       if (what !== "delivered") {

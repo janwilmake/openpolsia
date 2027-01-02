@@ -61,6 +61,8 @@ export { noticeEvent, noticeTag } from "./platform/notices";
 export { ownerMailRefused } from "./capabilities/email/owner-mail";
 // The pause of a company's own email, and what a pause says (company-do.ts)
 export { COMPANY_MAIL_PAUSE, companyMailStatus, forgiveCompanyMail, pauseCompanyMail, pausedNotice } from "./capabilities/email/mail-pause";
+// The company's inbox: an inbound email stored, threads (company-do.ts, mail.ts)
+export { answerHeaders, sentMessageId, storeInbound, threadMail } from "./capabilities/email/mailbox";
 // The owner's answer to a forward, sent from the company's object (company-do.ts ownerReply)
 export { ownerReplyInDo } from "./capabilities/email/owner-reply";
 // Our own emails and their look (mail.ts platformEmailOutcome)

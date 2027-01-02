@@ -25,6 +25,7 @@ import { linkSite } from "../platform/brand";
 import { mcpNote } from "./mcp-note";
 import { receiveUpload } from "./mcp-upload";
 import { MCP_IMAGE } from "../capabilities/files/shown-image";
+import { VIEW_ONLY, draftViewMeta } from "../capabilities/email/mail-draft";
 import { paywall } from "../platform/paywall";
 import { trialArgsProblem } from "./trial-rules";
 import { argsHelp, validationProblems, type ArgsSchema } from "./arg-help";
@@ -49,6 +50,8 @@ export interface McpCaller {
   claude?: boolean;
   /** Its editions (editions.ts): chatgpt and claude above are two of them */
   editions?: readonly EditionId[];
+  /** The client shows views (mcp-apps.ts showsApps): draftMail's card */
+  panel?: boolean;
   /** An agent trial's connection (mcp-trial.ts): mcpRunTool takes only
    *  what trial-rules.ts allows, also when mcp.ts already checked */
   trial?: boolean;
@@ -158,6 +161,7 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
       chatgpt: caller.chatgpt,
       claude: caller.claude,
       editions: caller.editions,
+      panel: caller.panel,
       trial: caller.trial,
       yes: caller.yes,
       order: caller.order,
@@ -235,6 +239,8 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   proposeCard: (a) => `added the card ${q(a.title)} for you`,
   sendMail: (a, out) => `sent an email to ${q(a.to)}: ${q(a.subject)}${out?.dryRun ? " (dry run)" : ""}`,
   draftReply: (a) => `drafted a reply to the email ${q(a.emailId, 40)} (a card for you)`,
+  // (only its id: the card looked at it again)
+  draftMail: (a, out) => (a.emailId ? `drafted a reply to the email ${q(a.emailId, 40)} (a card for you)` : !a.id ? `drafted an email to ${q(out?.to)} (a card for you)` : [a.to, a.subject, a.body, a.note].some((v) => v !== undefined) ? `changed the draft to ${q(out?.to)}` : null),
   markNoReply: (a) => `marked the email ${q(a.emailId, 40)} as needing no reply`,
   // Only the name (uploadSecretLink is noted when the value arrives)
   deleteSecret: (a, out) => (out?.deleted ? `deleted the secret ${q(String(a.name ?? "").trim().toUpperCase())}${out.level ? ` (${short(out.level, 40)})` : ""}` : null),
@@ -380,8 +386,8 @@ export async function mcpToolList(ctx: ToolContext): Promise<McpToolDef[]> {
     Object.entries(tools).map(async ([name, t]) => {
       const schema = { ...((await asSchema(t.inputSchema).jsonSchema) as Record<string, unknown>) };
       delete schema.$schema;
-      // The domain steps view (domain-app.ts) on domainSteps' answers
-      return { name, description: String(t.description || ""), inputSchema: { type: "object", ...schema }, ...(DOMAIN_VIEW_TOOLS.includes(name) ? { _meta: domainViewMeta() } : {}) };
+      // The domain steps view (domain-app.ts) on domainSteps' answers, the draft card (mail-draft.ts) on draftMail's
+      return { name, description: String(t.description || ""), inputSchema: { type: "object", ...schema }, ...(DOMAIN_VIEW_TOOLS.includes(name) ? { _meta: domainViewMeta() } : name === "draftMail" ? { _meta: draftViewMeta() } : {}) };
     })
   );
 }
@@ -452,6 +458,12 @@ export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown):
       const answer = text(rest, false);
       if ("content" in answer) answer.content.push({ type: "image", data: (image as any).data, mimeType: (image as any).mimeType });
       return answer;
+    }
+    // What only the tool's view gets (draftMail's card): the result's _meta, never the text the model reads
+    const only = !failed && out && typeof out === "object" ? (out as Record<string, unknown>)[VIEW_ONLY] : undefined;
+    if (only && typeof only === "object") {
+      const { [VIEW_ONLY]: _only, ...rest } = out as Record<string, unknown>;
+      return { ...text(rest, false), _meta: only as Record<string, unknown> } as McpCallAnswer;
     }
     return text(out, failed);
   } catch (e) {

@@ -2557,6 +2557,11 @@ await test("copies: never a founder instruction, never waiting for a reply, noth
   let b = doCalls.find((c) => c.path === "/emails")!.body;
   assert.equal(b.origin, "external");
   assert.equal(b.needs_reply, false);
+  // (what its thread needs goes along for the one company with a mail app only)
+  assert.equal(b.more, undefined);
+  doCalls.length = 0;
+  for (const slug of ["firmkit", "acme"]) await handleInboundMail(env, { ...company, slug }, await fromCloudflare(cfMessage(["From: a@shop.example", `To: "Us, all" <${slug}@openpolsia.app>, c@shop.example`, "Cc: d@shop.example", "In-Reply-To: <b@x>", "References: <a@x>", "Subject: Re: Price?"], "a@shop.example")));
+  assert.deepEqual(doCalls.filter((c) => c.path === "/emails").map((c) => c.body.more), [{ refs: "<a@x> <b@x>", toAll: ["firmkit@openpolsia.app", "c@shop.example"], cc: ["d@shop.example"] }, undefined]);
   // Received by it: no email routine, no reply waiting
   doCalls.length = 0;
   r = await handleInboundMail(env, company, await fromCloudflare(cfMessage(["From: buyer@shop.example", "To: founder@gmail.com", "Subject: Price?"], "buyer@shop.example")));
@@ -2613,6 +2618,10 @@ await test("copies: draftReply, reply cards and sendMail never answer a copy fro
   let r: any = await decideCard(sender, d.card.id, "approve");
   assert.ok(!("error" in r), JSON.stringify(r));
   assert.equal(sent("/emails").length, 1, "the reply-all's reply went");
+  // Sent under the card's id: a draft keeps its id. An id that is taken: a new one
+  assert.equal((c.db.prepare(`SELECT body FROM email WHERE id = ? AND origin = 'sent'`).get(d.card.id) as any)?.body, "Here is our price");
+  out = await sendCompanyEmail(sender, { to: "b@customer.example", subject: "Re: Hello", body: "Once more" }, { emailId: d.card.id });
+  assert.ok(out.sent && out.email_id && out.email_id !== d.card.id, JSON.stringify(out));
 
   // The copy's Reply-To counts like its From
   c.db.prepare(`INSERT INTO email (id, subject, body, from_addr, reply_to, to_addr, origin, needs_reply, created_at, copy_of) VALUES ('form1', 'Quote', 'text', 'noreply@forms.example', 'c@customer.example', 'acme@openpolsia.app', 'external', 0, ?, 'you@theirco.com')`).run(now);
