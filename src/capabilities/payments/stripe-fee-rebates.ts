@@ -346,7 +346,7 @@ const noAccess = (e: unknown) => e instanceof StripeApiError && e.status === 403
  *  payment stored in this mode, and none read by an earlier month's check
  *  (one on the founder's own account counts too: rather a failure too many). */
 async function neverPaid(db: D1Database, acct: StripeAccountRow): Promise<boolean> {
-  if (acct.details_submitted || acct.charges_enabled) return false;
+  if (acct.details_submitted || acct.charges_enabled || acct.onboarded_by_email) return false;
   return !(await db
     .prepare(
       `SELECT 1 AS x FROM stripe_charge WHERE company_id = ?1 AND mode = ?2
@@ -417,7 +417,8 @@ export async function rebateMonth(
         list = await call(env, mode, "GET", "/v1/charges", params, { account });
       } catch (e) {
         // Nothing can be owed there: on to the founder's account, if any
-        if (acct && account === acct.account_id && noAccess(e) && (await neverPaid(env.DB, acct))) {
+        // (only when its first page is refused: payments read are payments)
+        if (!after && acct && account === acct.account_id && noAccess(e) && (await neverPaid(env.DB, acct))) {
           console.warn(`stripe fee rebate: account left out, no access and never a payment (${mode} ${month})`, companyId);
           result.unreachable = true;
           break;
