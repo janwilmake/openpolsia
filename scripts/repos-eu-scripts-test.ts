@@ -4,7 +4,7 @@
 // didn't see. They go with transferToEu.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -27,13 +27,14 @@ async function test(name: string, fn: () => Promise<void>) {
 const COMPANY = "co-proof";
 type Out = Record<string, unknown>;
 /** What the platform answers: the report, each check, each transfer; `calls`: of a company's object */
-let world: { asked: number; repos: string[]; check: (repo: string) => Out | string; transfer: () => Out | string; link: () => boolean };
+let world: { asked: number; repos: string[]; check: (repo: string) => Out | string; transfer: () => Out | string; link: () => boolean; after?: (what: string, from: number) => Promise<void> };
 let calls = 0;
 let requests = 0;
 const server = createServer((req, res) => {
   let body = "";
   req.on("data", (d) => (body += d));
-  req.on("end", () => {
+  req.on("end", async () => {
+    const from = Date.now();
     const url = new URL(req.url!, "http://x");
     if (url.pathname.startsWith("/git/")) {
       if (!world.link()) return void res.writeHead(401, { "WWW-Authenticate": "Basic" }).end();
@@ -43,15 +44,19 @@ const server = createServer((req, res) => {
     assert.equal(url.pathname, "/admin/api/repos-eu");
     requests++;
     let out: Out | string;
+    let what = "";
     if (req.method === "GET" && url.searchParams.get("company")) out = { name: "Proof", region: "eu", domains: 0, payments: 0, people: 0 };
     else if (req.method === "GET") {
+      what = "report";
       calls += world.asked;
       out = { ready: !world.repos.length, repos: world.repos.map((repo) => ({ company: COMPANY, repo, trash: false, storage: `${COMPANY}--${repo}` })), old: [], unknown: [], noCompany: [], strayInEu: [], failed: [], asked: world.asked };
     } else {
       calls++;
       const b = JSON.parse(body);
+      what = b.do;
       out = b.do === "check" ? world.check(b.storage.slice(COMPANY.length + 2)) : world.transfer();
     }
+    if (what) await world.after?.(what, from);
     res.end(typeof out === "string" ? out : JSON.stringify(out));
   });
 });
@@ -68,7 +73,7 @@ writeFileSync(
 case "$*" in
   *"artifacts namespaces get"*) echo '{"jurisdiction":"eu"}' ;;
   *"artifacts repos get"*) r=$5; ns=$7; if [ -e "$FAKE/$ns/$r" ]; then echo '{}'; else echo "Repository not found"; exit 1; fi ;;
-  *"wrangler tail"*) cat "$FAKE/tail"; exec sleep 60 ;;
+  *"wrangler tail"*) exec tail -n +1 -f "$FAKE/tail" ;;
   *) echo "unexpected: $*" >&2; exit 9 ;;
 esac
 `
@@ -92,6 +97,8 @@ const start = (w: Partial<typeof world>) => {
 const lastLine = (out: string) => out.trim().split("\n").pop()!;
 
 await test("opadmin.sh repos-eu transfer: two repos that fail each time end it at a second failure, and it counts its calls", async () => {
+  /** The lines of EU_CALLS */
+  const read = (file: string) => readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { what: string; calls: number; from: number; seconds: number; ok: boolean });
   let n = 0;
   const cycle = [
     { done: [{ goesOn: "ant", far: "read 1 of 3" }], left: 2 },
@@ -105,11 +112,27 @@ await test("opadmin.sh repos-eu transfer: two repos that fail each time end it a
   assert.equal(n, 5, r.out);
   assert.match(r.out, /STOPPED co-proof: ant failed twice/);
   assert.match(r.out, /to move: co-proof zoo/);
-  const made = readFileSync(file, "utf8").trim().split("\n").reduce((a, b) => a + Number(b), 0);
-  assert.equal(made, calls);
+  assert.equal(read(file).reduce((a, b) => a + b.calls, 0), calls);
+  assert.ok(read(file).every((c) => c.ok && c.seconds > 0 && c.from > 1.7e9), JSON.stringify(read(file)));
+  // A too large one (it fails in each call) next to one that needs several, after its first failure: that one goes on to its end
+  n = 0;
+  const steps: Out[] = [
+    { done: [{ failed: "big", why: "too large" }, { goesOn: "zoo", far: "read 1 of 3" }], left: 2 },
+    { done: [{ failed: "big", why: "too large" }, { goesOn: "zoo", far: "read 2 of 3" }], left: 2 },
+    { done: [{ failed: "big", why: "too large" }, { goesOn: "zoo", far: "copied" }], left: 2 },
+    { done: [{ failed: "big", why: "too large" }, { moved: "zoo", branches: 1, tags: 0, objects: 3, pushes: 3, linksUntil: null }], left: 1 },
+    { done: [{ failed: "big", why: "too large" }], left: 1 }
+  ];
+  start({ repos: ["big", "zoo"], transfer: () => steps[n++] });
+  const both = await run("opadmin.sh", ["repos-eu", "transfer", COMPANY]);
+  assert.match(both.out, /moved zoo/);
+  assert.match(both.out, /STOPPED co-proof: big failed twice/);
+  assert.equal(n, 5, both.out);
   // A call that stopped: said so, and nothing more is asked
   start({ repos: ["ant"], transfer: () => "error code: 1101" });
-  const cut = await run("opadmin.sh", ["repos-eu", "transfer", COMPANY]);
+  const file2 = join(ROOT, "calls-2");
+  const cut = await run("opadmin.sh", ["repos-eu", "transfer", COMPANY], { env: { EU_CALLS: file2 } });
+  assert.deepEqual(read(file2).map((c) => [c.what, c.ok]), [["report", true], ["transfer", false], ["report", true]]);
   assert.match(cut.out, /CALL FAILED co-proof: error code: 1101\. Its repo stays/);
   assert.equal(requests, 3);
 });
@@ -136,53 +159,90 @@ git(join(ROOT, "source"), "add", "-A");
 git(join(ROOT, "source"), "commit", "-qm", "One");
 
 const ALL = ["a-delete", "b-purge", "parts", "large", "small"];
-/** The move step with a platform that moves these, and a tail that shows `seen` of the calls made */
-async function move(opts: { moves: string[]; seen: (made: number) => number; outcome?: string }) {
+const LIMIT = 1.5;
+/** The move step with a platform that moves these. `slow`: which call takes longer than a call may
+ *  (`LIMIT` here); `shown`: what the tail says of it, nothing if not given; `pair`: the first transfer is
+ *  too slow and not shown, the next one takes 1.3 s and is shown */
+async function move(opts: { moves: string[]; slow?: string; shown?: { outcome: string; cpuTime: number }; fails?: string; pair?: boolean }) {
   const work = mkdtempSync(join(ROOT, "work-"));
   const links = join(work, "links");
   writeFileSync(links, `small ${BASE}/git/openpolsia-companies/${COMPANY}--small.git\n`);
   const old = join(ROOT, "fake/openpolsia-companies");
   mkdirSync(old, { recursive: true });
   writeFileSync(join(old, `${COMPANY}--small`), "");
+  writeFileSync(join(ROOT, "fake/tail"), "");
   const left = [...opts.moves];
+  let slowed = false;
+  let pairs = 0;
+  const show = (from: number, e: { outcome: string; cpuTime: number }) =>
+    appendFileSync(join(ROOT, "fake/tail"), JSON.stringify({ ...e, wallTime: Date.now() - from, eventTimestamp: from, event: { rpcMethod: "reposToEu" }, exceptions: e.outcome === "ok" ? [] : [{ message: "Durable Object exceeded its CPU time limit and was reset." }] }) + "\n");
   start({
     repos: [...ALL],
     check: (repo) => ({ repo, branches: 1, tags: 0, objects: 3, pushes: repo === "parts" ? 3 : 1, bytes: 10, waits: null }),
     transfer: () => {
+      if (opts.fails) return opts.fails;
       const repo = left.shift();
       world.repos = left.length ? [...left] : [];
       return repo ? { done: [{ moved: repo, branches: 1, tags: 0, objects: 3, pushes: 1, linksUntil: null }], left: left.length } : { done: [], left: 0 };
     },
-    link: () => world.repos.length > 0
+    link: () => world.repos.length > 0,
+    after: async (what, from) => {
+      if (opts.pair && what === "transfer" && ++pairs <= 2) {
+        await new Promise((r) => setTimeout(r, pairs === 1 ? 2200 : 1300));
+        if (pairs === 2) show(from, { outcome: "ok", cpuTime: 300 });
+        return;
+      }
+      if (what !== opts.slow || slowed) return;
+      slowed = true;
+      await new Promise((r) => setTimeout(r, LIMIT * 1000 + 400));
+      if (opts.shown) show(from, opts.shown);
+    }
   });
-  // Report, checks, report, transfers, report
-  const made = 3 + ALL.length + opts.moves.length;
-  const event = (outcome: string) => JSON.stringify({ outcome, cpuTime: 900, wallTime: 1000, event: { rpcMethod: "reposToEu" }, exceptions: outcome === "ok" ? [] : [{ message: "Durable Object exceeded its CPU time limit and was reset." }] });
-  writeFileSync(join(ROOT, "fake/tail"), Array.from({ length: opts.seen(made) }, (_, i) => event(i ? "ok" : (opts.outcome ?? "ok"))).join("\n") + "\n");
-  const r = await run("prove-eu-repos.sh", ["move", work, COMPANY, links], { input: "Proof\n\n", env: { TAIL_START: "1" } });
-  return { ...r, work, notLive: existsSync(join(work, "not-live")) ? readFileSync(join(work, "not-live"), "utf8").trim() : "" };
+  const r = await run("prove-eu-repos.sh", ["move", work, COMPANY, links], { input: "Proof\n\n", env: { TAIL_START: "0", TAIL_WAIT: "0.3", MAX_CALL: String(LIMIT) } });
+  const read = (f: string) => (existsSync(join(work, f)) ? readFileSync(join(work, f), "utf8").trim() : "");
+  return { ...r, work, notLive: read("not-live"), moved: read("moved") };
 }
 
-await test("prove-eu-repos.sh move: each repo's outcome; calls the tail didn't show, and a delete that came before the copy, are noted as not proven live; a stopped call fails", async () => {
-  const all = await move({ moves: ALL, seen: (n) => n });
+await test("prove-eu-repos.sh move: each repo's outcome; a call done in time is proven without the tail, a longer one only with its CPU time; an error or a stopped call never", async () => {
+  const all = await move({ moves: ALL });
   assert.equal(all.code, 0, all.out);
   for (const r of ALL) assert.match(all.out, new RegExp(`^done +${r}$`, "m"));
-  assert.match(all.out, /13 seen of 13 made/);
+  assert.equal(all.out.match(/^ok +transfer, 1 call: /gm)?.length, ALL.length, all.out);
   assert.equal(all.notLive, "", all.out);
+  assert.ok(all.moved);
 
-  const fewer = await move({ moves: ALL, seen: (n) => n - 4 });
-  assert.equal(fewer.code, 0, fewer.out);
-  assert.match(fewer.notLive, /^the CPU time of 4 of 13 calls/);
-
-  const early = await move({ moves: ALL.slice(1), seen: (n) => n });
+  const early = await move({ moves: ALL.slice(1) });
   assert.equal(early.code, 0, early.out);
   assert.match(early.out, /The delete of a-delete came before its copy, not during it/);
   assert.equal(early.notLive, "a delete during a copy");
 
-  const stopped = await move({ moves: ALL, seen: (n) => n, outcome: "exceededCpu" });
+  for (const slow of ["transfer", "report"]) {
+    const unknown = await move({ moves: ALL, slow });
+    assert.notEqual(unknown.code, 0, unknown.out);
+    assert.match(unknown.out, /CPU NOT KNOWN/);
+    assert.match(unknown.out, /NOT PROVEN: a call took 1.5 s or more and the tail didn't show its CPU time/);
+    assert.equal(unknown.moved, "");
+    const known = await move({ moves: ALL, slow, shown: { outcome: "ok", cpuTime: 900 } });
+    assert.equal(known.code, 0, known.out);
+    assert.match(known.out, /CPU seen: 900 ms/);
+  }
+  // The next call starts within a second of the slow one's end: its time isn't the slow one's
+  const pair = await move({ moves: ALL, pair: true });
+  assert.notEqual(pair.code, 0, pair.out);
+  assert.match(pair.out, /^ok +transfer, 1 call: 2\.\d+ s  CPU NOT KNOWN$/m);
+  assert.equal(pair.moved, "");
+  const near = await move({ moves: ALL, slow: "transfer", shown: { outcome: "ok", cpuTime: 1600 } });
+  assert.notEqual(near.code, 0);
+  assert.match(near.out, /NOT PROVEN: a call stopped, or came near/);
+  const stopped = await move({ moves: ALL, slow: "transfer", shown: { outcome: "exceededCpu", cpuTime: 900 } });
   assert.notEqual(stopped.code, 0);
   assert.match(stopped.out, /^exceededCpu 900 Durable Object exceeded its CPU/m);
-  assert.match(stopped.out, /NOT PROVEN: a call stopped, or came near/);
+
+  const error = await move({ moves: ALL, fails: "error code: 1101" });
+  assert.notEqual(error.code, 0);
+  assert.match(error.out, /^ERROR +transfer/m);
+  assert.match(error.out, /NOT PROVEN: a call ended in an error/);
+  assert.equal(error.moved, "");
 });
 
 await test("prove-eu-repos.sh after: \"Proven.\" only when nothing is missing, else the last line names it; another or a lost object fails", async () => {
@@ -197,6 +257,7 @@ await test("prove-eu-repos.sh after: \"Proven.\" only when nothing is missing, e
       git(ROOT, "clone", "-q", "--mirror", join(ROOT, "source"), join(work, `before-${r}`));
       cpSync(join(work, `before-${r}`), join(eu, `${COMPANY}--${r}.git`), { recursive: true });
     }
+    writeFileSync(join(work, "moved"), "2026-12-30T00:00:00Z\n");
     writeFileSync(join(work, "links"), COPIES.map((r) => `${r} file://${eu}/${COMPANY}--${r}.git\n`).join(""));
     return { work, eu };
   };
@@ -205,12 +266,21 @@ await test("prove-eu-repos.sh after: \"Proven.\" only when nothing is missing, e
   const good = await after(setUp([]).work);
   assert.equal(good.code, 0, good.out);
   assert.equal(lastLine(good.out), "Proven.");
+  // The same, but move failed or never ran
+  for (const how of ["failed", "never ran"]) {
+    const { work } = setUp([]);
+    if (how === "failed") writeFileSync(join(work, "moved"), "");
+    else rmSync(join(work, "moved"));
+    const no = await after(work);
+    assert.notEqual(no.code, 0, how);
+    assert.match(lastLine(no.out), /NOT PROVEN: move didn't run here, or didn't end well/);
+  }
 
   const w = setUp(["a-delete", "b-purge"]).work;
-  writeFileSync(join(w, "not-live"), "the CPU time of 4 of 13 calls\n");
+  writeFileSync(join(w, "not-live"), "something else\n");
   const kept = await after(w);
   assert.equal(kept.code, 0, kept.out);
-  assert.equal(lastLine(kept.out), "The copies are the same. NOT PROVEN LIVE: the CPU time of 4 of 13 calls; a delete during a copy; a purge after the transfer");
+  assert.equal(lastLine(kept.out), "The copies are the same. NOT PROVEN LIVE: something else; a delete during a copy; a purge after the transfer");
   assert.ok(!/Proven\./.test(kept.out));
 
   // One more object on one side, with the same refs

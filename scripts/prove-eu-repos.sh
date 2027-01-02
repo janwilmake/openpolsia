@@ -30,14 +30,14 @@
 #   purge during a copy: only scripts/repo-import-test.ts). Changes only that
 #   company.
 #   The clone link from before works until then, and not after it.
-#   Then how each call ended and what it took of its CPU time (large is near
-#   the limits in repos.ts, of the content that takes the most, and goes in
-#   several calls), and per repo: done, failed or not tried. Can run again:
-#   only what is left moves. Without the delete by hand a-delete just moves.
+#   Then how each call ended and how long it took, or its CPU time when that
+#   was 25 s or more (large is near the limits in repos.ts, of the content
+#   that takes the most, and goes in several calls), and per repo: done,
+#   failed or not tried. Can run again: only what is left moves. Without the delete by hand a-delete just moves.
 #   What wasn't shown is kept in <work-dir>/not-live, and after ends with it.
-# after: clones again and compares with the mirrors: every ref, HEAD, the
-#   number of objects, git fsck; the deleted ones are in neither namespace
-#   (first restoreFromTrash b-purge, and delete it for good on its page).
+# after: clones again and compares with the mirrors: every ref, HEAD, each
+#   object's id, git fsck; only after a move that ended well; the deleted
+#   ones are in neither namespace (first restoreFromTrash b-purge, and delete it for good on its page).
 # By hand after that, in the same company: createRepo, commitFolder, a push
 #   by repoPushLink, importRepo, a public clone, deleteRepo and
 #   restoreFromTrash. Then delete the company: `repos-eu` lists nothing of it.
@@ -45,6 +45,7 @@ set -euo pipefail
 OLD=openpolsia-companies
 EU=openpolsia-companies-eu
 WORKER=openpolsia-prod
+MAX_CALL="${MAX_CALL:-25}"
 HERE=$(cd "$(dirname "$0")" && pwd)
 usage() { sed -n '7,9p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 fail() { echo "NOT PROVEN: $*" >&2; exit 1; }
@@ -88,22 +89,28 @@ not_live() {
   echo "NOT PROVEN LIVE: $*"
   command grep -qxF -- "$*" "$WORK/not-live" 2>/dev/null || echo "$*" >> "$WORK/not-live"
 }
-# How each call ended. One that stopped has no answer: opadmin.sh says CALL
-# FAILED. Its CPU time only the tail knows, and that shows a call minutes
-# later, or never: so wait for all that were made, four minutes at most, and
-# say of how many it is.
+# How each request's calls ended, and that none came near its 30 seconds of
+# CPU. A call can't use more CPU than the time it takes, and the calls of a
+# request run one after the other, so one that was done within MAX_CALL seconds,
+# waiting included, is proven. A longer one needs its CPU time from the tail
+# (which shows a call minutes later, or never): what is left of the request
+# without the calls it showed must be under MAX_CALL, as nothing else ran.
 calls_ended() {
-  local made seen _
-  made=$(awk '{ n += $1 } END { print n + 0 }' "$WORK/calls")
+  local _ judged
   for _ in $(seq "${TAIL_ROUNDS:-24}"); do
-    seen=$(jq -s length "$WORK/cpu")
-    [ "$seen" -lt "$made" ] || break
+    judged=$(jq -nc --slurpfile calls "$WORK/calls" --slurpfile cpu "$WORK/cpu" --argjson max "$MAX_CALL" '$calls[] | . as $c
+      | [$cpu[] | select(.at / 1000 >= $c.from and (.at + .wallTime) / 1000 <= $c.from + $c.seconds + 1)] as $seen
+      | . + {cpu: [$seen[].cpuTime], open: (.seconds >= $max and .seconds - ([$seen[].wallTime] | add // 0) / 1000 >= $max)}')
+    echo "$judged" | jq -se 'any(.[]; .open)' >/dev/null || break
     sleep "${TAIL_WAIT:-10}"
   done
-  seen=$(jq -s length "$WORK/cpu")
-  echo "How each call ended (CPU in ms; a call gets 30,000), $seen seen of $made made:"
-  jq -r '"\(.outcome) \(.cpuTime) \(.why // "")"' "$WORK/cpu"
-  [ "$seen" -ge "$made" ] || not_live "the CPU time of $((made - seen)) of $made calls (the tail didn't show them; Cloudflare's dashboard has them)"
+  echo "How each request ended (a call gets 30 s of CPU, and can't use more than the time it takes):"
+  echo "$judged" | jq -r '"\(if .ok then "ok    " else "ERROR " end) \(.what), \(.calls) call\(if .calls == 1 then "" else "s" end): \(.seconds) s" + (if .cpu != [] then ", CPU seen: \(.cpu | map(tostring) | join(", ")) ms" else "" end) + (if .open then "  CPU NOT KNOWN" else "" end)'
+  jq -r 'select(.outcome != "ok") | "\(.outcome) \(.cpuTime) \(.why // "")"' "$WORK/cpu"
+  [ -n "$judged" ] || fail "no call was counted"
+  echo "$judged" | jq -se 'all(.[]; .ok)' >/dev/null || fail "a call ended in an error"
+  jq -se --argjson max "$MAX_CALL" 'all(.[]; .outcome == "ok" and .cpuTime < $max * 1000)' "$WORK/cpu" >/dev/null || fail "a call stopped, or came near its 30 seconds of CPU: lower CALL_LIMITS in repos.ts first"
+  ! echo "$judged" | jq -se 'any(.[]; .open)' >/dev/null || fail "a call took $MAX_CALL s or more and the tail didn't show its CPU time: look it up in the object's analytics at Cloudflare"
 }
 
 fill() {
@@ -153,6 +160,8 @@ fill() {
 
 move() {
   local ns out
+  # Only a move that ends well writes it; after asks for it
+  : > "$WORK/moved"
   ns=$(artifacts namespaces get "$EU") || fail "the namespace $EU can't be read: $ns"
   echo "$ns" | jq -e '.jurisdiction == "eu"' >/dev/null || fail "the namespace doesn't say it is in the EU: $ns"
   echo "Namespace: in the EU"
@@ -166,7 +175,7 @@ move() {
   echo "$out"
   echo "$out" | not_found || fail "no clear answer for a repo that isn't there"
   # The CPU time of the company's calls; of the rest that passes by nothing is kept
-  npx wrangler tail "$WORKER" --format json 2>"$WORK/tail-errors" > >(jq -c --unbuffered 'select(.event.rpcMethod? == "reposToEu") | {outcome, cpuTime, wallTime, why: ([.exceptions[]?.message] | join("; "))}' > "$WORK/cpu") &
+  npx wrangler tail "$WORKER" --format json 2>"$WORK/tail-errors" > >(jq -c --unbuffered 'select(.event.rpcMethod? == "reposToEu") | {at: .eventTimestamp, outcome, cpuTime, wallTime, why: ([.exceptions[]?.message] | join("; "))}' > "$WORK/cpu") &
   TAIL=$!
   trap 'kill "$TAIL" 2>/dev/null || true' EXIT
   sleep "${TAIL_START:-15}"
@@ -200,11 +209,13 @@ move() {
   if out=$(reads small 2>&1); then fail "the old clone link of small still reads the old copy"; fi
   echo "$out" | command grep -qiE "40[134]|authentication|not found|denied|terminal prompts" || fail "no clear refusal of the old clone link"
   echo "The old clone link of small: refused"
-  jq -se 'all(.[]; .outcome == "ok" and .cpuTime < 25000)' "$WORK/cpu" >/dev/null || fail "a call stopped, or came near its 30 seconds of CPU: lower CALL_LIMITS in repos.ts first"
+  date -u +%Y-%m-%dT%H:%M:%SZ > "$WORK/moved"
+  echo "move: proven. Now after."
 }
 
 after() {
   local r ns out b a
+  [ -s "$WORK/moved" ] || fail "move didn't run here, or didn't end well"
   for r in a-delete b-purge; do
     # Moved and never deleted for good: nothing to see here
     if artifacts repos get "$COMPANY--$r" --namespace "$EU" >/dev/null; then

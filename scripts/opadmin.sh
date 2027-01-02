@@ -97,11 +97,13 @@ auth() { printf 'Authorization: Bearer %s\n' "$1"; }
 
 # api METHOD PATH [JSON]: bearer token, JSON body, no Origin
 api() {
-  local method="$1" path="$2" body="${3:-}"
+  local method="$1" path="$2" body="${3:-}" with=()
+  # API_TIME: a last line with the seconds it took and the status
+  [ -z "${API_TIME:-}" ] || with=(-w '\n%{time_total} %{http_code}')
   if [ "$method" = GET ]; then
-    curl -sS -H @<(auth "$(token)") "$BASE$path"
+    curl -sS ${with[@]+"${with[@]}"} -H @<(auth "$(token)") "$BASE$path"
   else
-    curl -sS -X "$method" -H @<(auth "$(token)") -H 'Content-Type: application/json' -d "${body:-$EMPTY}" "$BASE$path"
+    curl -sS ${with[@]+"${with[@]}"} -X "$method" -H @<(auth "$(token)") -H 'Content-Type: application/json' -d "${body:-$EMPTY}" "$BASE$path"
   fi
 }
 
@@ -155,14 +157,31 @@ case "${1:-}" in
       echo "$out" | jq -r 'if .error then "Error: \(.error)" elif (.lines | length) == 0 then "No log lines" else .lines[] | [.at, .level, (.status // "" | tostring), .text] | map(tostring) | map(select(. != "")) | join("  ") end' 2>/dev/null || echo "$out"
     fi ;;
   repos-eu)
-    # EU_CALLS: a file that gets how many calls of a company's object each request made (prove-eu-repos.sh)
-    made() { [ -z "${EU_CALLS:-}" ] || echo "$1" >> "$EU_CALLS"; }
-    report() {
-      local out
-      out=$(api GET /admin/api/repos-eu)
-      made "$(echo "$out" | jq -r '.asked? // 0' 2>/dev/null || echo 0)"
+    # EU_CALLS: a file that gets a line per request (prove-eu-repos.sh): how
+    # many calls of a company's object it made, one after the other, how long
+    # all of it took, and if every one ended well. check and transfer are one
+    # call each; the report is one per company
+    eu() {
+      local what="$1" out rc=0 from last calls=1 ok=false
+      shift
+      [ -n "${EU_CALLS:-}" ] || { api "$@"; return; }
+      from=$(date +%s)
+      out=$(API_TIME=1 api "$@") || rc=$?
+      last="${out##*$'\n'}"
+      out="${out%$'\n'*}"
+      if [ "$what" = report ]; then
+        calls=$(echo "$out" | jq -r '.asked? // 0' 2>/dev/null) || calls=0
+        ! echo "$out" | jq -e '(.failed | length) == 0 and has("ready")' >/dev/null 2>&1 || ok=true
+      else
+        # (null: the repo of a check isn't there any more)
+        ! echo "$out" | jq -se 'length == 1 and (.[0] == null or (.[0] | type == "object" and (has("error") | not)))' >/dev/null 2>&1 || ok=true
+      fi
+      [ "$rc" = 0 ] && [ "${last##* }" = 200 ] || ok=false
+      jq -cn --arg what "$what" --argjson calls "${calls:-0}" --argjson from "$from" --arg took "${last%% *}" --argjson ok "$ok" '{what: $what, calls: $calls, from: $from, seconds: ($took | tonumber? // 0), ok: $ok}' >> "$EU_CALLS"
       echo "$out"
+      return "$rc"
     }
+    report() { eu report GET /admin/api/repos-eu; }
     show() {
       echo "$1" | jq -e 'has("ready")' >/dev/null 2>&1 || { echo "Error: $1" >&2; exit 1; }
       echo "$1" | jq -r '(.repos[] | "to move: \(.company) \(.repo)\(if .trash then " (in the trash)" else "" end)"), (.unknown[] | "UNKNOWN, look at it: \(.)"), (.noCompany[] | "company gone: \(.)"), (.failed[] | "NOT REACHED: \(.company) \(.error)"), (.strayInEu[] | "IN THE EU, NO COMPANY HAS IT: \(.)"), (.old[] | "old copy: \(.company) \(.copy)  moved \(.movedAt)" + (if .linksUntil then "; OLD CLONE LINKS MAY STILL READ IT until \(.linksUntil): transfer again" else "" end)), (if .ready then "Ready: no repo of an EU company is outside the EU; old copies: \(.old | length), no link reads them" else "Not ready" end)'
@@ -176,8 +195,7 @@ case "${1:-}" in
         echo "$r" | jq -r --arg c "${3:-}" '.repos[] | select($c == "" or .company == $c) | "\(.company) \(.storage)"' | while read -r company storage; do
           # (a large one in several calls: each goes on where the last one stopped)
           for _ in $(seq 200); do
-            out=$(api POST /admin/api/repos-eu "$(jq -cn --arg c "$company" --arg s "$storage" '{company: $c, do: "check", storage: $s}')" </dev/null)
-            made 1
+            out=$(eu check POST /admin/api/repos-eu "$(jq -cn --arg c "$company" --arg s "$storage" '{company: $c, do: "check", storage: $s}')" </dev/null)
             far=$(echo "$out" | jq -r '.goesOn? // empty | "x"' 2>/dev/null) || far=
             [ -n "$far" ] || break
             echo "  $storage: $(echo "$out" | jq -r .far)" >&2
@@ -190,19 +208,21 @@ case "${1:-}" in
         echo "$r" | jq -e 'has("ready")' >/dev/null 2>&1 || { echo "Error: $r" >&2; exit 1; }
         for company in $(echo "$r" | jq -r --arg c "${3:-}" '[.repos[].company, (.old[] | select(.linksUntil) | .company)] | unique[] | select($c == "" or . == $c)'); do
           failed=" "
-          twice=
           for _ in $(seq 1000); do
-            out=$(api POST /admin/api/repos-eu "$(jq -cn --arg c "$company" '{company: $c, do: "transfer"}')")
-            made 1
+            out=$(eu transfer POST /admin/api/repos-eu "$(jq -cn --arg c "$company" '{company: $c, do: "transfer"}')")
             # (cut off, e.g. "error code: 1101": the repo in hand is as it was)
             echo "$out" | jq -e .done >/dev/null 2>&1 || { echo "CALL FAILED $company: $out. Its repo stays where it is and works; run this again to go on"; break; }
             echo "$out" | jq -r --arg c "$company" '.done[] | "\($c) " + (if .moved then "moved \(.moved): \(.branches) branches, \(.tags) tags, \(.objects) objects, all the same; pushes: \(.pushes)" + (if .linksUntil then "; OLD CLONE LINKS MAY STILL WORK until \(.linksUntil)" else "" end) elif .goesOn then "goes on with \(.goesOn): \(.far)" elif .waits then "WAITS \(.waits): \(.why)" else "NOT MOVED \(.failed): \(.why)" end)'
-            # The ones that failed come last: one that fails again, and nothing else is left to do
+            # The ones that failed come last. One fails again, nothing moved, and the one in
+            # hand (if any) had its try in this run too: no more to win now
+            twice=
             for repo in $(echo "$out" | jq -r '.done[] | .failed // empty'); do
-              case "$failed" in *" $repo "*) twice="$repo" ;; esac
-              failed="$failed$repo "
+              case "$failed" in *" $repo "*) twice="$repo" ;; *) failed="$failed$repo " ;; esac
             done
-            [ -z "$twice" ] || { echo "STOPPED $company: $twice failed twice"; break; }
+            if [ -n "$twice" ] && echo "$out" | jq -e --arg f "$failed" 'all(.done[]; (.moved | not) and (.goesOn == null or (.goesOn as $r | $f | contains(" \($r) "))))' >/dev/null; then
+              echo "STOPPED $company: $twice failed twice"
+              break
+            fi
             # (one moves per call, a large one in several; none did: nothing more to do now)
             echo "$out" | jq -e '.left > 0 and any(.done[]; .moved or .goesOn)' >/dev/null || break
           done
