@@ -7238,6 +7238,17 @@ await test("posts (finding M4): the agent's decideCard approve on a post only gi
     assert.equal(tweets.length, 2);
     assert.equal(c1Card(id2).status, "done");
     assert.ok(accountNotes.slice(notes).some((n) => / under your posting rule$/.test(n.what)), "the founder's activity says so");
+    // One LinkedIn didn't answer for may be up: not sent again by the rule, the founder looks first
+    Object.assign(env, { LINKEDIN_CLIENT_ID: "li", LINKEDIN_CLIENT_SECRET: "li" });
+    assert.ok("key" in (await saveAccount(env, "c1", "linkedin", { profile: { id: "li-1", handle: "Acme" }, tokens: { access: "lat", expiresAt: Date.now() + 3600_000 }, grantId: "g-owner-x", connectedBy: "u1" })));
+    const maybe = toolJson(await callTool(T, "proposeCard", { kind: "post", title: "Maybe up", payload: { text: "Maybe up", channels: ["linkedin"] } })).card.id as string;
+    companies.c1.sql.exec("UPDATE card SET payload = json_set(payload, '$._errors', json(?)) WHERE id = ?", JSON.stringify({ linkedin: "LinkedIn didn't answer: it may have posted anyway." }), maybe);
+    const unsure = await tool("decideCard", { id: maybe, decision: "approve" });
+    assert.match(unsure.text, /^Not posted: it may be up already from the last try: the founder looks at the account first/);
+    assert.equal(c1Card(maybe).status, "pending");
+    main.prepare("DELETE FROM social_account WHERE network = 'linkedin'").run();
+    delete (env as any).LINKEDIN_CLIENT_ID;
+    delete (env as any).LINKEDIN_CLIENT_SECRET;
     // The admin's own X account (connected by their connection): never under the rule
     const theirs = toolJson(await callTool(T, "proposeCard", { kind: "post", title: "On the admin's X", payload: { text: "Hi", channels: [`x:${(adminX as any).key}`] } })).card.id as string;
     const notTheirs = await tool("decideCard", { id: theirs, decision: "approve" });

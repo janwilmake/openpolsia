@@ -198,6 +198,19 @@ export interface PostPublisher {
    *  is approved, and publish posts only those versions */
   mediaFingerprint?(payload: Record<string, unknown>): Promise<Record<string, string> | { error: string }>;
 }
+/** A post a network didn't answer for (each network's refused): it may be up */
+export const mayBeOut = (error: unknown): boolean => /may have posted anyway/.test(String(error));
+/** A try to post one part of a card on X, kept until X says what came of it
+ *  (social/x-landed.ts): when the first and the last were sent, and the
+ *  texts sent (the card may be edited in between) */
+export interface PostTry {
+  at: string;
+  last: string;
+  texts: string[];
+}
+/** payload._tries: by partKey */
+const triesOf = (v: unknown): Record<string, PostTry> =>
+  Object.fromEntries(Object.entries((v && typeof v === "object" ? v : {}) as Record<string, PostTry>).filter(([k, t]) => k.length <= 100 && ISO_TIME(String(t?.at)) && ISO_TIME(String(t?.last)) && Array.isArray(t.texts)));
 export type ReplyMode = "chain" | "comment" | null;
 /** Scheduled post cards a company may hold at once */
 export const MAX_SCHEDULED_POSTS = 200;
@@ -530,6 +543,7 @@ function normalizePayload(
     const ids = keepPosted ? postIdsOf(p._ids) : {};
     const refs = keepPosted ? postRefsOf(p._refs) : {};
     const errors = keepPosted ? lineMap(p._errors, (u) => !!u) : {};
+    const tries = keepPosted ? triesOf(p._tries) : {};
     const deleted = keepPosted ? lineMap(p._deleted, ISO_TIME) : {};
     // The accounts whose owner turned the post down (decidePostForAccounts)
     const declined = keepPosted ? lineMap(p._declined, ISO_TIME) : {};
@@ -565,6 +579,7 @@ function normalizePayload(
         ...(Object.keys(ids).length ? { _ids: ids } : {}),
         ...(Object.keys(refs).length ? { _refs: refs } : {}),
         ...(Object.keys(errors).length ? { _errors: errors } : {}),
+        ...(Object.keys(tries).length ? { _tries: tries } : {}),
         ...(Object.keys(deleted).length ? { _deleted: deleted } : {}),
         ...(Object.keys(declined).length ? { _declined: declined } : {}),
         ...(approvedBy ? { _approvedBy: approvedBy } : {}),
@@ -1372,8 +1387,9 @@ async function postClaimed(
   const refs: Record<string, string[]> = Object.fromEntries(Object.entries(p._refs || {}).map(([k, v]) => [k, [...v]]));
   const errors: Record<string, string> = {};
   const notes: Record<string, string> = {};
+  const tries = triesOf(next.payload._tries);
   const save = (status: string, result: string | null) => {
-    const { _errors: _old, ...rest } = next.payload as Record<string, unknown>;
+    const { _errors: _old, _tries: _before, ...rest } = next.payload as Record<string, unknown>;
     sql.exec(
       "UPDATE card SET body = ?, payload = ?, status = ?, decided_at = ?, result = ? WHERE id = ? AND status = 'sending'",
       next.body,
@@ -1382,7 +1398,8 @@ async function postClaimed(
         ...(Object.keys(posted).length ? { _posted: posted } : {}),
         ...(Object.keys(ids).length ? { _ids: ids } : {}),
         ...(Object.keys(refs).length ? { _refs: refs } : {}),
-        ...(Object.keys(errors).length ? { _errors: errors } : {})
+        ...(Object.keys(errors).length ? { _errors: errors } : {}),
+        ...(Object.keys(tries).length ? { _tries: tries } : {})
       }),
       status,
       status === "pending" || status === "sending" ? null : new Date().toISOString(),
@@ -1394,6 +1411,28 @@ async function postClaimed(
   const ourSide = (n: string, e: unknown) => {
     console.error("post failed", n, String((e as Error)?.message || e).slice(0, 200));
     return { error: `${publisher.label(n)} didn't work on our side. Approve again to retry.` };
+  };
+  /** One part, sent: on X with what is known of an earlier try (looked up
+   *  there before anything goes out), and kept as a try before it is sent,
+   *  so a restart meanwhile doesn't lose it either */
+  const sendPart = async <T extends object>(n: string, reply: number, text: string, payload: Record<string, unknown>, send: (payload: Record<string, unknown>) => Promise<T | { error: string }>): Promise<T | { error: string }> => {
+    const key = partKey(n, reply);
+    const was = tries[key];
+    const now = new Date().toISOString();
+    if (channelNetwork(n) === "x") {
+      tries[key] = { at: was?.at ?? now, last: now, texts: [...new Set([...(was?.texts ?? []), text])].slice(-5) };
+      save("sending", null);
+    }
+    try {
+      const out = await send(was ? { ...payload, _tried: was } : payload);
+      // Still unsure: kept. An earlier try's too, whatever else went wrong now
+      const unsure = "error" in out && mayBeOut(out.error) && !("unsent" in out);
+      if (!("error" in out) || (!unsure && !was)) delete tries[key];
+      else if (!unsure) tries[key] = was;
+      return out;
+    } catch (e) {
+      return ourSide(n, e);
+    }
   };
   const postTo = async (n: string) => {
     const { text, replies } = plan.parts[n];
@@ -1407,12 +1446,7 @@ async function postClaimed(
       return;
     }
     if (!posted[n]) {
-      let out: PostOutcome;
-      try {
-        out = await publisher.publish(n, text, next.payload, uploads[n]);
-      } catch (e) {
-        out = ourSide(n, e);
-      }
+      const out: PostOutcome = await sendPart(n, 0, text, next.payload, (p) => publisher.publish(n, text, p, uploads[n]));
       if (!("url" in out)) {
         errors[n] = out.error;
         failed.push(out.error);
@@ -1430,13 +1464,7 @@ async function postClaimed(
     for (let i = Math.max(0, chain.length - 1); i < replies.length; i++) {
       let out: { ref: string } | { error: string };
       if (!chain.length || !publisher.reply) out = { error: `${publisher.label(n)} can't take its replies here.` };
-      else {
-        try {
-          out = await publisher.reply(n, chain, replies[i], replyPayload(next.payload, i), uploads[partKey(n, i + 1)]);
-        } catch (e) {
-          out = ourSide(n, e);
-        }
-      }
+      else out = await sendPart(n, i + 1, replies[i], replyPayload(next.payload, i), (p) => publisher.reply!(n, chain, replies[i], p, uploads[partKey(n, i + 1)]));
       if (!("ref" in out) || !POST_REF.test(out.ref)) {
         const why = `${publisher.label(n)}: the post went out, reply ${i + 1} of ${replies.length} didn't: ${"error" in out ? out.error : "no id came back."}`;
         errors[n] = why;
@@ -1459,7 +1487,7 @@ async function postClaimed(
     return `Posted on ${publisher.label(n)}: ${url}${extra ? ` (${extra})` : ""}`;
   });
   if (failed.length) {
-    const result = [...lines, ...failed.map((f) => `Not posted: ${f}`)].join("\n");
+    const result = [...lines, ...failed.map((f) => `${mayBeOut(f) ? "Not sure" : "Not posted"}: ${f}`)].join("\n");
     save("pending", result.slice(0, 1000));
     return { error: result };
   }

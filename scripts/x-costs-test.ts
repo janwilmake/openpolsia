@@ -9,6 +9,8 @@
 // - From it: one row per post X took; refused, no answer or cut off: nothing,
 //   and never twice; an empty wallet at the approval and at the planned time;
 //   two at once on the last dollar; whose wallet pays.
+// - No answer from X: the account's posts are read before anything is sent
+//   again (x-landed.ts): up is posted, absent is sent once, unknown is not.
 // - Reads: numbers and quoted posts, once a UTC day (also two at once), older posts less often;
 //   the inbox's own: only from credit, at most $3 a month.
 // - Every page, skill and notice that names a price or the date says the code's.
@@ -27,6 +29,7 @@ import { whoseHTML } from "../src/capabilities/social/pages/social-connect";
 import { ruleText } from "../src/capabilities/social/post-rule";
 import { founderAccount, saveAccount, socialPublisher } from "../src/capabilities/social/social";
 import { postApprovalView, postPartHTML, postRuleApprovalPageHTML, postSeenOf } from "../src/capabilities/social/post-approval";
+import { SETTLE_MS, sameOnX, xLandedDeps } from "../src/capabilities/social/x-landed";
 import { xStatsDue } from "../src/capabilities/social/social-posts";
 import { mailTools } from "../src/mcp/tools/mail";
 import { cardView } from "../src/mcp/mcp-apps";
@@ -115,6 +118,9 @@ const fresh = (micros = 20_000_000) => {
   usersAnswer = null;
   answers = [];
   shorten = true;
+  landed = [];
+  looks.length = 0;
+  ownAnswer = null;
 };
 const cap = (kind: string) => Number((main.prepare(`SELECT SUM(n) AS n FROM daily_cap WHERE kind = ?`).get(kind) as any)?.n ?? 0);
 
@@ -130,6 +136,12 @@ let usersAnswer: (() => Response) | null = null;
 let answers: (() => Response)[] = [];
 /** X makes a t.co link of what looks like one */
 let shorten = true;
+/** The account's own posts on X, the looks at them, and X's answer to a look when it isn't the usual one */
+let landed: any[] = [];
+const looks: string[] = [];
+let ownAnswer: (() => Response) | null = null;
+const noAnswer = () => { throw new TypeError("network"); };
+xLandedDeps.sleep = async () => {};
 globalThis.fetch = (async (input: any, init: any = {}) => {
   const url = new URL(String(input?.url || input));
   if (url.href === "https://api.x.com/2/tweets") {
@@ -138,6 +150,12 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
     if (own) return own();
     tweets.push(b);
     return Response.json({ data: { id: String(9000 + tweets.length), text: shorten ? String(b.text).replace(/https?:\/\/\S+|\b[a-z]+\.com\S*/g, "https://t.co/abc") : b.text } }, { status: 201 });
+  }
+  // What the account itself posted (x-landed.ts)
+  if (/^\/2\/users\/\d+\/tweets$/.test(url.pathname)) {
+    looks.push(url.href);
+    if (ownAnswer) return ownAnswer();
+    return Response.json(landed.length ? { data: landed, meta: { result_count: landed.length } } : { meta: { result_count: 0 } });
   }
   if (url.pathname.startsWith("/2/tweets")) {
     reads.push(url.href);
@@ -281,7 +299,7 @@ await test("a name with a dot: the link's price is taken, the difference given b
 });
 
 await test("X refuses, answers 500 or not at all: given back, the card says why; approved again it is paid once", async () => {
-  for (const bad of [() => new Response("{}", { status: 403 }), () => new Response("{}", { status: 500 }), () => { throw new TypeError("network"); }]) {
+  for (const bad of [() => new Response("{}", { status: 403 }), () => new Response("{}", { status: 500 }), noAnswer]) {
     fresh();
     answers = [bad];
     const id = card({ text: "https://acme.com" });
@@ -289,10 +307,131 @@ await test("X refuses, answers 500 or not at all: given back, the card says why;
     assert.equal(tweets.length, 0);
     assert.equal(row(id).status, "pending");
     assert.equal(spent(), 0);
+    if (bad === noAnswer) goto(Date.now() + SETTLE_MS);
     assert.equal((await decide(id)).error, "");
     assert.equal(tweets.length, 1);
     assert.equal(spent(), 220_000);
   }
+});
+
+// ---------- No answer: looked up on X before anything is sent again ----------
+
+const payloadOf = (id: string) => JSON.parse(row(id).payload);
+
+await test("no answer, and the post is up: reported as posted at once, sent once, paid once", async () => {
+  for (const bad of [noAnswer, () => new Response("", { status: 504 }), () => new Response("{}", { status: 201 })]) {
+    fresh();
+    landed = [{ id: "8001", text: "Another post" }, { id: "8002", text: "See https://t.co/abc" }];
+    answers = [bad];
+    const id = card({ text: "See https://acme.com" });
+    assert.equal((await decide(id)).error, "");
+    assert.equal(payloadOf(id)._posted.x, "https://x.com/acme/status/8002");
+    assert.equal(payloadOf(id)._tries, undefined);
+    assert.deepEqual([tweets.length, looks.length, spent()], [0, 1, 220_000]);
+  }
+});
+
+await test("no answer, and not up yet: 'Not sure', nothing paid; within the minute nothing is sent; then X is looked at first: up counts as posted, absent is sent once", async () => {
+  for (const up of [true, false]) {
+    fresh();
+    answers = [noAnswer];
+    const id = card({ text: "Hello there" });
+    const first = await decide(id);
+    assert.match(first.error, /^Not sure: X didn't answer: it may have posted anyway/);
+    assert.doesNotMatch(first.error, /Not posted/);
+    assert.deepEqual([row(id).status, looks.length, spent()], ["pending", 2, 0]);
+    const at = payloadOf(id)._tries["x"].at;
+    goto(Date.now() + 5000);
+    assert.match((await decide(id)).error, /^Not sure/);
+    assert.deepEqual([tweets.length, looks.length, spent()], [0, 3, 0], "looked at, not sent");
+    assert.deepEqual([payloadOf(id)._tries["x"].at, payloadOf(id)._tries["x"].last], [at, at], "the wait isn't made longer by asking");
+    goto(Date.now() + SETTLE_MS);
+    if (up) landed = [{ id: "8003", text: "Hello there" }];
+    assert.equal((await decide(id)).error, "");
+    assert.equal(tweets.length, up ? 0 : 1);
+    assert.equal(/8003$/.test(payloadOf(id)._posted.x), up);
+    assert.equal(payloadOf(id)._tries, undefined);
+    assert.equal(spent(), 16_500);
+  }
+});
+
+await test("X can't say whether it is up (an error, or more posts than one page): nothing is sent", async () => {
+  for (const say of [() => new Response("{}", { status: 503 }), () => new Response("{}", { status: 200 }), () => Response.json({ data: [{ id: "1", text: "other" }], meta: { result_count: 1, next_token: "n" } })]) {
+    fresh();
+    answers = [noAnswer];
+    ownAnswer = say;
+    const id = card({ text: "Hello there" });
+    await decide(id);
+    goto(Date.now() + 10 * SETTLE_MS);
+    assert.match((await decide(id)).error, /^Not sure: X doesn't say whether this post is up.*Nothing was sent now/);
+    assert.deepEqual([tweets.length, spent()], [0, 0]);
+    ownAnswer = null;
+    assert.equal((await decide(id)).error, "");
+    assert.equal(tweets.length, 1);
+  }
+});
+
+await test("a refusal after an unsure try keeps the unsure one: the next yes still looks first", async () => {
+  fresh();
+  answers = [noAnswer, () => new Response("{}", { status: 403 })];
+  const id = card({ text: "Hello there" });
+  await decide(id);
+  goto(Date.now() + SETTLE_MS);
+  assert.match((await decide(id)).error, /^Not posted/);
+  assert.ok(payloadOf(id)._tries["x"]);
+  landed = [{ id: "8004", text: "Hello there" }];
+  assert.equal((await decide(id)).error, "");
+  assert.deepEqual([tweets.length, /8004$/.test(payloadOf(id)._posted.x)], [0, true]);
+});
+
+await test("the text changed after an unsure try: the first text on X counts as this post, no second one", async () => {
+  fresh();
+  answers = [noAnswer];
+  const id = card({ text: "Hello there" });
+  await decide(id);
+  goto(Date.now() + SETTLE_MS);
+  const edited: any = await founderCard(deps("c1"), id, "edit", { edits: { text: "Hello there, all" } });
+  assert.equal(edited.status, 200, JSON.stringify(edited.body));
+  assert.ok(payloadOf(id)._tries["x"], "an edit keeps the try");
+  landed = [{ id: "8005", text: "Hello there" }];
+  assert.equal((await decide(id)).error, "");
+  assert.deepEqual([tweets.length, /8005$/.test(payloadOf(id)._posted.x)], [0, true]);
+});
+
+await test("a thread's second post without an answer: found under the first, the third goes on; the same text elsewhere isn't it", async () => {
+  fresh();
+  const id = card({ text: "One", thread: ["Two", "Three"] });
+  answers = [null as any, noAnswer];
+  landed = [{ id: "8006", text: "Two" }];
+  assert.match((await decide(id)).error, /Not sure: X: the post went out, reply 1 of 2 didn't.*may have posted anyway/);
+  assert.equal(tweets.length, 1);
+  landed = [{ id: "8007", text: "Two", referenced_tweets: [{ type: "replied_to", id: "9001" }] }];
+  assert.equal((await decide(id)).error, "");
+  assert.deepEqual(tweets.map((t) => [t.text, t.reply?.in_reply_to_tweet_id]), [["One", undefined], ["Three", "8007"]]);
+  assert.equal(spent(), 3 * 16_500);
+});
+
+await test("a restart while X is asked: the try is already on the card", async () => {
+  fresh();
+  let during: any;
+  const id = card({ text: "Hello there" });
+  answers = [() => ((during = payloadOf(id)), noAnswer())];
+  await decide(id);
+  assert.deepEqual(during._tries.x.texts, ["Hello there"]);
+});
+
+await test("the same text on X: its own links, the media's, escapes and @names; not another post's", () => {
+  for (const [onX, sent, answer] of [
+    ["Hello", "Hello"],
+    ["See https://t.co/a now", "See https://acme.com/x now"],
+    ["See https://t.co/a", "See acme.com"],
+    ["Look https://t.co/pic", "Look"],
+    ["https://t.co/a", "https://acme.com"],
+    ["a &amp; b &lt;3", "a & b <3"],
+    ["One\n\ntwo", "One\n\ntwo "],
+    ["@bob thanks", "thanks", true]
+  ] as [string, string, boolean?][]) assert.equal(sameOnX(onX, sent, answer), true, `${onX} | ${sent}`);
+  for (const [onX, sent] of [["Hello", "Hello there"], ["Hello there", "Hello"], ["See https://t.co/a now", "See it all now"], ["@bob thanks", "thanks"], ["https://t.co/a", "Hello"], ["", "Hello"]]) assert.equal(sameOnX(onX, sent), false, `${onX} | ${sent}`);
 });
 
 await test("a thread that stops half-way: what is out is paid, the rest not; approving again pays only the rest", async () => {

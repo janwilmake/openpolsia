@@ -99,7 +99,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { open, seal } from "../../platform/secrets";
 import { capDay, releaseDailyAmount, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
-import { TIKTOK_PRIVACY_LABEL, channelNetwork, isAccountChannel, postNetworksOf, postPaths, threadOf, wrapUntrusted, type PostPublisher, type ReplyMode } from "../../platform/cards";
+import { TIKTOK_PRIVACY_LABEL, channelNetwork, isAccountChannel, mayBeOut, postNetworksOf, postPaths, threadOf, wrapUntrusted, type PostPublisher, type ReplyMode } from "../../platform/cards";
 import { FilesError, ScopedFiles, parseFilesTarget } from "../files/files";
 import { companyTier } from "../../platform/plan";
 import { siteBrandOf } from "../../platform/brand";
@@ -1196,8 +1196,9 @@ export function postTooLong(network: SocialNetwork, text: string, xMax?: number)
   return own ? own(text, xMax) : tooLongLine(NETWORK_LABEL[network], text.length, 3000, "characters");
 }
 
-/** linked: X only, whether X made a link of something in the text (left out: not known) */
-export type Posted = { url: string; id?: string; ref?: string; note?: string; linked?: boolean } | { error: string };
+/** unsent: an earlier try is still unsure and nothing was sent now (x-landed.ts).
+ *  linked: X only, whether X made a link of something in the text (left out: not known) */
+export type Posted = { url: string; id?: string; ref?: string; note?: string; linked?: boolean } | { error: string; unsent?: true };
 /** Why a post failed, in our own words (never the network's text). */
 export function refused(network: SocialNetwork, status: number): string {
   const n = NETWORK_LABEL[network];
@@ -1495,7 +1496,7 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
     if ("error" in m) return m;
     try {
       const out = await send(m.env, { ...payloadFor(postAdapter(network) ?? { network }, payload), ...(video ? { _video: video } : {}) }, m.docs);
-      return "error" in out && (await m.changed()) ? { error: mediaChanged(paths) } : out;
+      return "error" in out && !mayBeOut(out.error) && (await m.changed()) ? { error: mediaChanged(paths) } : out;
     } catch (e) {
       if (await m.changed()) return { error: mediaChanged(paths) };
       throw e;
