@@ -828,6 +828,11 @@ await test("social: the inbox as it is kept, page by page, with what was answere
   const two = (await press("social", [one.cursor], { method: "GET" })).data;
   const ids = [...one.messages, ...two.messages].map((m: any) => m.id);
   assert.deepEqual([ids.length, new Set(ids).size, two.cursor], [INBOX_PAGE + 7, INBOX_PAGE + 7, null]);
+  // A WhatsApp message says which of the company's numbers it came to, also once WhatsApp is off
+  storeInboxMessages(inboxCo.sql, [soc("wa", { network: "whatsapp", accountKey: "wa14155550100", kind: "dm", receivedAt: new Date().toISOString() })]);
+  const wa = (await press("social", [], { method: "GET" })).data.messages;
+  assert.deepEqual([wa[0].network, wa[0].number, "number" in wa[1]], ["whatsapp", "+14155550100", false]);
+  inboxCo.sql.exec("DELETE FROM social_message WHERE network = 'whatsapp'");
   for (const bad of ["x", "'; DROP TABLE social_message", 5, {}]) assert.equal((await press("social", [bad], { method: "GET" })).status, 400);
 });
 

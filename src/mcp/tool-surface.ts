@@ -437,7 +437,7 @@ export const SURFACE: readonly Listed[] = [
       ...Object.fromEntries(["address", "document", "bundle", "profile", "shaken", "a2p", "campaign", "submit", "remove"].map((action) => [action, { tool: "phoneCompliance", set: { action } }]))
     },
     rules: ["phoneCompliance", "rules"],
-    args: { app: 'assign: the app taking its calls ("phone" in its openpolsia.json)', number: "assign: like +14155550123" }
+    args: { app: 'assign: the app taking its calls ("phone" in its openpolsia.json)', number: "assign, name: like +14155550123" }
   },
   {
     name: "buyPhoneNumber",

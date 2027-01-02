@@ -155,11 +155,11 @@ export function phoneTools(ctx: ToolContext) {
         ctx.onDataChange?.("phone");
         return {
           bought: r.number.number,
-          ...(named ? { name } : name ? { nameNote: "The name wasn't saved: give it again with setupPhone name." } : {}),
+          ...(named ? { name } : {}),
           app: r.number.app,
           charged: money(r.number.monthly_micros / MICROS),
           paidUntil: r.number.paid_until.slice(0, 10),
-          note: r.number.app ? "Calls and texts go to the app now. Call it to try." : 'It answers "not taking calls" until assigned to an app.'
+          note: (r.number.app ? "Calls and texts go to the app now. Call it to try." : 'It answers "not taking calls" until assigned to an app.') + (name && !named ? " Its name wasn't saved: give it again with setupPhone name." : "")
         };
       }
     }),

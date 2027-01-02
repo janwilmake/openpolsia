@@ -54,6 +54,10 @@ const payloadOf = (row: { payload: string }): Record<string, unknown> => {
 
 /** WhatsApp, ours or through Unipile: its handle is its number */
 const onWhatsApp = (a: Pick<AccountRow, "network">) => /^(unipile_)?whatsapp$/.test(a.network);
+/** The phone number WhatsApp is on, as readPhone's numbers have it: one inbox
+ *  per number. Ours is in the account's key (waKey), so also once it's off. */
+const whatsappNumber = (network: string, key: string, a?: Pick<AccountRow, "network" | "handle">): { number?: string | null } =>
+  network === "whatsapp" ? { number: key.replace(/^wa/, "+") } : a && onWhatsApp(a) ? { number: a.handle } : {};
 /** What the account is called there: its username, else its page's or
  *  channel's name; on WhatsApp its own name. */
 export function accountName(a: Pick<AccountRow, "network" | "handle" | "name">): string | null {
@@ -94,6 +98,7 @@ export async function readSocial(ctx: ToolContext, before: PageCursor | null) {
       label: netLabel(m.network),
       account: account?.label ?? null,
       accountKey: m.account_key,
+      ...whatsappNumber(m.network, m.account_key, account),
       kind: m.kind,
       thread: m.thread_ref,
       from: m.author_name || m.author_handle || m.author_id,
@@ -116,7 +121,7 @@ export async function readSocial(ctx: ToolContext, before: PageCursor | null) {
   const last = page[page.length - 1];
   return {
     messages,
-    accounts: [...accounts.values()].map((a) => ({ key: a.account_key, network: a.network, label: a.label, name: accountName(a), ...(onWhatsApp(a) ? { number: a.handle } : {}) })),
+    accounts: [...accounts.values()].map((a) => ({ key: a.account_key, network: a.network, label: a.label, name: accountName(a), ...whatsappNumber(a.network, a.account_key, a) })),
     cursor: rows.length > page.length && last ? cursorOf({ at: last.received_at, id: last.id }) : null
   };
 }

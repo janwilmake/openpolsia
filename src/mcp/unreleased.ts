@@ -100,7 +100,8 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   uploadSecretLink: { properties: ["open", "hours"] },
   // A phone number's name (phone/phone-name.ts)
   setupPhone: { tool: "phoneNumber", properties: ["numberName"], values: { action: ["name"] } },
-  buyPhoneNumber: { tool: "phoneNumber", properties: ["numberName"] },
+  // (phoneNumber itself: setupPhone's line above)
+  buyPhoneNumber: { properties: ["numberName"] },
   manageSecret: { values: { action: ["cancelLink"] }, tools: { cancelSecretLink: "cancelLink" } }
 };
 
@@ -176,6 +177,7 @@ export const UNRELEASED_TEXTS: Readonly<Record<string, readonly TextEdit[]>> = {
   // Texting US numbers has a page of its own (phone/texting-page.ts), no paperwork steps;
   // a number's name (UNRELEASED.setupPhone)
   setupPhone: [
+    ["assign, name: like +14155550123", "assign: like +14155550123"],
     [`\n"name" (number, numberName): Names one of the company's numbers, so everyone knows which line it is (phoneStatus and the inbox app show it; callers don't). Also to change a name.`, ""],
     [
       `"shaken", "submit", "remove": Paperwork steps: readSkill add-phone, Paperwork.\n"a2p", "campaign": Text US numbers: readSkill add-phone, Texting US numbers. Sends nothing: it gives the founder's page, what to fill in, the price and the waiting time.`,

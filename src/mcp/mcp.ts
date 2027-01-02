@@ -967,10 +967,10 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       // A tool taken out (REMOVED_TOOLS): a short error, no call
       if (removed) return done({ content: [{ type: "text", text: removed }], isError: true });
       // Not in this connection's edition (editions.ts): a short error, no call
-      // (by the tool that does the work: adCampaign's pause and stop are ads')
-      // ... also as it was called: an action's key and a renamed argument
-      // are only there (tool-surface.ts resolveCall; unreleased.ts)
-      const notHere = editions.refusal(issuer, name, args, sentArgs) ?? editions.listedRefusal(issuer, called, calledArgs as Record<string, unknown>);
+      // As it was called first: that is the name to say, and an action's key
+      // and a renamed argument are only there (tool-surface.ts resolveCall)
+      // ... and by the tool that does the work: adCampaign's pause and stop are ads'
+      const notHere = editions.listedRefusal(issuer, called, calledArgs as Record<string, unknown>) ?? editions.refusal(issuer, name, args, sentArgs);
       if (notHere) return done({ content: [{ type: "text", text: notHere }], isError: true });
       // Not offered (unipile.ts UNIPILE_CONNECT), also to a chat's cached list
       if (name === "connectUnipile" && !unipileConnectOn(env)) return done({ content: [{ type: "text", text: UNIPILE_OFF }], isError: true });

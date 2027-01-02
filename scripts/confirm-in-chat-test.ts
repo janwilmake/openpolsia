@@ -1001,7 +1001,7 @@ await test("the repo with the company's documents: public by the code, only by a
 await test("a phone number above the purchase limit: the company's object is told the price they said yes to; a member of another's company gets none", async () => {
   const REFUSED = "$130.00 is above the founder's limit for one purchase by their AI ($120.00): the founder confirms it on the page instead.";
   canned.phoneNumber = (caller) => (caller.yes === 13000 ? { bought: "+14155550100", charged: "$130.00", note: "It works now." } : { error: REFUSED });
-  const r = await tool(ada, "phoneNumber", { action: "buy", number: "+14155550100" });
+  const r = await tool(ada, "phoneNumber", { action: "buy", number: "+14155550100", numberName: "Support line" });
   assert.equal(r.actions.length, 1, r.raw);
   assert.match(r.actions[0].what, /Buy the phone number \+14155550100 for Acme: \$130\.00 for the first month and again every month/);
   assert.ok(callers.filter((c) => c.name === "phoneNumber").every((c) => c.caller.yes === undefined), "an AI's own call never has it");
@@ -1009,7 +1009,7 @@ await test("a phone number above the purchase limit: the company's object is tol
   assert.match(done.raw, /\+14155550100 is bought for \$130\.00/);
   const last = callers.filter((c) => c.name === "phoneNumber").at(-1)!;
   assert.equal(last.caller.yes, 13000);
-  assert.deepEqual(last.args, { number: "+14155550100", action: "buy" });
+  assert.deepEqual(last.args, { number: "+14155550100", numberName: "Support line", action: "buy" });
   assert.equal(q(`SELECT via FROM company_audit WHERE action = 'confirm.phone'`)[0].via, "chat");
   run(`INSERT INTO company_member (company_id, user_id, role, created_at) VALUES ('c3', 'u1', 'admin', ?)`, now);
   assert.equal((await tool(ada, "phoneNumber", { action: "buy", number: "+14155550100", company: "bob-co" })).actions.length, 0, "the owner's card: only the owner");

@@ -1144,7 +1144,7 @@ await test("a number's name (phone-name.ts): given when it is bought or later, s
   assert.ok((await enablePhone(oldEnv, "c1")).ok);
   const o = await (phoneTools({ env: oldEnv, companyId: "c1" } as any) as any).phoneNumber.execute({ action: "buy", number, numberName: "Support line" });
   assert.deepEqual([o.bought, o.name], [number, undefined]);
-  assert.match(o.nameNote, /wasn't saved/);
+  assert.match(o.note, /name wasn't saved/);
 });
 
 await test("an EU company (outside-eu.ts): its phone runs; blocked by its owner, its live number refuses calls and texts, the check suspends it (numbers kept), lifting the block resumes it, and no phone moves in", async () => {
