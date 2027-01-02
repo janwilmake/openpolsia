@@ -143,6 +143,7 @@
         "R2_BUCKET_EU": "openpolsia-files-eu",
         "CF_REALTIME_APP_ID": "4e162714-585a-4883-afb2-52d6c30c3378",
         "ADS": "d80881c8-ef25-4d74-8513-aed68df725d4",
+        "ADS_LIVE": "1",
         "ADS_SHARED_ACCOUNT_COMPANY": "d80881c8-ef25-4d74-8513-aed68df725d4",
         "TWILIO_PRIMARY_PROFILE_SID": "BU6a1fedf2e348e7945a7dcb808be98f18",
         "META_WA_APP_ID": "2085864485460916",
