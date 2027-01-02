@@ -419,6 +419,18 @@ export interface Env {
    *  (comma-separated): only those; "none": closed (nothing new is read, and
    *  what came stays until it is 29 days old or its person turns it off). */
   PERSONAL_INBOX_COMPANIES?: string;
+  /** People's own calendars (capabilities/calendar/): which kinds anyone may
+   *  connect, comma-separated ("caldav,google,microsoft"). Unset: none, and
+   *  nothing of it shows. CALENDAR_TEST_USERS: user ids (comma-separated) that
+   *  may connect every kind before that. */
+  CALENDARS_OPEN?: string;
+  CALENDAR_TEST_USERS?: string;
+  /** Google's and Microsoft's own apps for calendars, apart from the sign-in's
+   *  and YouTube's (google.ts, microsoft.ts there): off until the pair is set */
+  CALENDAR_GOOGLE_CLIENT_ID?: string;
+  CALENDAR_GOOGLE_CLIENT_SECRET?: string;
+  CALENDAR_MICROSOFT_CLIENT_ID?: string;
+  CALENDAR_MICROSOFT_CLIENT_SECRET?: string;
   /** Until the MCP store approvals: the company ids (comma-separated) that
    *  may sign up for WhatsApp through /mcp and /claude/mcp (whatsapp.ts
    *  whatsappOpenFor; through /mcp/latest every company may, since 27 Dec

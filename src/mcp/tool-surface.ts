@@ -195,6 +195,9 @@ export const SURFACE: readonly Listed[] = [
   { name: "computer", title: "Use the Company's Computer", intro: "", ...one("computer") },
   // (/mcp/latest only: unreleased.ts)
   { name: "research", title: "Research Other Businesses", intro: "", ...one("research") },
+  // (/mcp/latest only: unreleased.ts)
+  { name: "calendar", title: "Calendar", intro: "", ...one("calendar") },
+  { name: "changeCalendar", title: "Change Calendar", intro: "", ...one("changeCalendar") },
   {
     name: "promoteApp",
     title: "Put an App Live",

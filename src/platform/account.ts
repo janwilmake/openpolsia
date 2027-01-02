@@ -66,6 +66,7 @@ import { adminEmails, escapeHtml, type Env } from "./types";
 import { sendPlatformEmail, undeliverable } from "../capabilities/email/mail";
 import { revokeGrant } from "../mcp/mcp-oauth";
 import { openCreditBlock } from "../mcp/delete-company";
+import { forgetCalendars } from "../capabilities/calendar/calendars";
 import { companyAccounts, disconnectTheirAccounts, forgetPersonalAccounts } from "../capabilities/social/social";
 import { personalPosts, personalScope } from "../capabilities/social/personal";
 import { closePhone, phoneConfigured } from "../capabilities/phone/phone";
@@ -465,6 +466,9 @@ export async function buildExport(env: Env, userId: string, now = Date.now()): P
       connectReminder: cleanAll(await rows(db, `SELECT ai, sent_at FROM connect_reminder WHERE user_id = ?`, userId)),
       // Their own social accounts (social/personal.ts), and what was posted from them
       socials: cleanAll((await companyAccounts(db, personalScope(userId))) as unknown as Record<string, unknown>[], ["owner_email", "owner_id", "connected_by", "company_id", "grant_id"]),
+      // Their calendars (calendar/calendars.ts): the sign-in left out; appointments aren't kept
+      calendars: cleanAll(await rows(db, `SELECT provider, label, tz, calendars, write_to, connected_at FROM calendar_account WHERE user_id = ? ORDER BY connected_at`, userId)),
+      calendarShares: await rows(db, `SELECT company_id, level, updated_at FROM calendar_share WHERE user_id = ?`, userId),
       socialPosts: await personalPosts(db, userId, 10_000).catch(() => []),
       // Email addresses confirmed for buying domains (registrant-email.ts): which address is a registrant contact, left out
       domainConfirms: cleanAll(await rows(db, `SELECT domain, created_at, sent_at, confirmed_at FROM registrant_email_link WHERE user_id = ? ORDER BY created_at`, userId)),
@@ -753,6 +757,8 @@ export async function deleteAccount(env: Env, userId: string, waitUntil: (p: Pro
   // Their own social accounts (social/personal.ts), while their companies are
   // still known: scheduled posts there are cancelled, the tokens revoked
   await forgetPersonalAccounts(env, userId);
+  // ... and their calendars' (calendar/calendars.ts)
+  await forgetCalendars(env, userId);
 
   // 4. Others' companies: left, as the members tool's remove (their social accounts go); those in the trash too
   const teams = await rows<{ id: string }>(db, `SELECT company_id AS id FROM company_member WHERE user_id = ?1 AND company_id NOT IN (SELECT id FROM ${OWN})`, userId);

@@ -39,6 +39,7 @@ import { linkSite } from "../../platform/brand";
 import { documentTools } from "./documents";
 import { bashTools } from "./bash";
 import { computerTool } from "./computer";
+import { calendarTool, changeCalendarTool } from "../../capabilities/calendar/calendar-tools";
 import { researchTool } from "../../capabilities/research/research";
 import { mailTools } from "./mail";
 import { cancelSecretLinkTool, companyInfoTools, deleteSecretTool, moveSecretTool, whoamiTool } from "./company";
@@ -67,6 +68,8 @@ export const MCP_TOOL_NAMES = [
   "useApp",
   "computer",
   "research",
+  "calendar",
+  "changeCalendar",
   "screenshotPage",
   "getAnalytics",
   "shareLinks",
@@ -215,6 +218,9 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     computer: computerTool(ctx),
     // Other businesses from the outside (capabilities/research; /mcp/latest only: unreleased.ts)
     research: researchTool(ctx),
+    // The calendars of the people in it (capabilities/calendar; /mcp/latest only: unreleased.ts)
+    calendar: calendarTool(ctx),
+    changeCalendar: changeCalendarTool(ctx),
     // How a page looks, as an image in the chat (app-browser.ts)
     screenshotPage: screenshotPageTool(ctx),
     // ?ref= links per channel for a launch or a post (share.ts)

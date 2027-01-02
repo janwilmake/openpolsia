@@ -20,6 +20,7 @@
 //   it; PERSONAL_INBOX_COMPANIES "none" closes it.
 import type { Env } from "../../platform/types";
 import { recordAudit, recordGrantAudit } from "../../platform/audit";
+import { calendarLine, keepCalendars } from "../calendar/calendar-share";
 import { USABLE_SCOPES, personalScope, userOfScope } from "./personal";
 import { NETWORK_LABEL, accountLabel, type AccountRow, type SocialNetwork } from "./social";
 import { forgetSocialAccountData, queueSocialForgets } from "./social-retention";
@@ -153,8 +154,10 @@ export async function setShares(env: Env, user: { id: string; email?: string | n
 }
 
 /** Right before somebody joins: in a company of one, what is on by itself
- *  stays on. Tried twice, never throws: without it, it is off. */
+ *  stays on (their calendar too: calendar-share.ts). Tried twice, never
+ *  throws: without it, it is off. */
 export async function keepShares(env: Partial<Env>, companyId: string): Promise<void> {
+  if (env.DB) await keepCalendars(env.DB, companyId);
   const gate = openFor(env);
   if (gate === undefined || !env.DB) return;
   const db = env.DB;
@@ -180,11 +183,12 @@ export async function sharedNow(env: Partial<Env> | undefined, companyId: string
   const on = (await sharesOf(env, { companyId })).filter((s) => s.on);
   return on.length ? { names: named(on, userId, mine), mine: on.some((s) => s.account.company_id === personalScope(userId)) } : null;
 }
-/** ... said to their AI, with the invite's answer */
+/** ... said to their AI, with the invite's answer; also whose calendar they will see */
 export async function sharedLine(env: Partial<Env> | undefined, companyId: string, userId: string, origin: string): Promise<Record<string, string>> {
-  const now = await sharedNow(env, companyId, userId, "their");
-  if (!now) return {};
+  const [now, calendars] = await Promise.all([sharedNow(env, companyId, userId, "their"), calendarLine(env?.DB, companyId, userId, origin)]);
+  if (!now) return calendars;
   return {
+    ...calendars,
     sharedAccounts: `Tell the person this now: whoever joins can read the comments and messages of the personal accounts in this company's inbox: ${now.names}.${
       now.mine ? ` It stays on. Offer to turn their own off before the person joins: connectSocial with network and share "stop" where you have share, else they do it on ${origin}/account#socials.` : ""
     }`

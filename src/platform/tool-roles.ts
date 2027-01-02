@@ -124,6 +124,9 @@ export const TOOL_ROLES: Record<string, Need> = {
   draftReply: "member",
   draftMail: "member",
   sortMail: "member",
+  // Their own calendar, and what others share with the company (capabilities/calendar/calendar-tools.ts)
+  calendar: "member",
+  changeCalendar: "member",
   markNoReply: "member",
   draftNewsletter: "member",
   sendToList: "member",

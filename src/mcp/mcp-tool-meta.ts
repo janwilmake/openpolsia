@@ -124,6 +124,9 @@ export const TOOL_META: Record<string, ToolMeta> = {
   computer: destructive("Use the Company's Computer", false, true),
   // Reads public pages elsewhere; costs cents, changes nothing (capabilities/research)
   research: read("Research Other Businesses", true),
+  // The people's own calendars (capabilities/calendar): a change can cancel an appointment
+  calendar: read("Calendar", true),
+  changeCalendar: destructive("Change Calendar", false, true),
   promoteApp: destructive("Put App Live", true, true),
   rollbackApp: destructive("Roll Back App", false, true),
   deleteApp: destructive("Delete App", true, true),

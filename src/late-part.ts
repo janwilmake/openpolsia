@@ -1,4 +1,6 @@
 // The second file: what the first one asks for (late.ts).
+import { appCalendar } from "./capabilities/calendar/app-calendar";
+import { browserToken as phoneToken } from "./capabilities/phone/phone-browser";
 export { default as worker } from "./worker";
 
 // The cloud computer of one app of ours (computer.ts)
@@ -95,8 +97,8 @@ export { invoiceCharge } from "./capabilities/payments/invoice-charge";
 // Google Places for apps (app-places.ts: AppGateway asks for it) and the live home page's speed (promoteApp)
 export { handleAppPlacesApi, placesDeps } from "./capabilities/hosting/app-places-api";
 export { runPageSpeed } from "./capabilities/hosting/app-pagespeed";
-// A token to call in the browser, for the company's phone app (AppGateway asks for it)
-export { browserToken } from "./capabilities/phone/phone-browser";
+// A token to call in the browser, for the company's phone app, and the people's calendars for an app (AppGateway asks for both)
+export const browserToken: typeof phoneToken = (request, env, caller) => (request.url.endsWith("/_calendar") ? appCalendar : phoneToken)(request, env, caller);
 // ... and its calls to Twilio, sent to the region its number is in
 export { phoneApi } from "./capabilities/phone/phone-ireland";
 // An app's own requests to Twilio, without WhatsApp while Meta has no DPA (AppGateway)

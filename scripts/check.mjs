@@ -66,6 +66,7 @@ const TESTS = {
   "app-ai-api": ["app-ai-api-test"], // streaming, tools and the openai, @anthropic-ai/sdk and ai-sdk libraries on apps' AI (app-ai-api.ts): the libraries unchanged, the providers' streams played; metering when a visitor leaves or a stream breaks; the budget's holds
   "app-scripts": ["app-scripts-test"],
   "secret-levels": ["secret-levels-test", "secret-open-link-test"], // secret-open-link-test: links anyone can use once (uploadSecretLink open), who may use a signed-in one, the former site; secrets on the account, the company or one app (secrets.ts): precedence, who the account level reaches, a handover, moveSecret, masking, an app's move, the page's card
+  calendars: ["calendars-test"], // people's own calendars (capabilities/calendar): .ics, connecting Google, Microsoft and CalDAV (played), one grouped calendar, adding, what each company gets, the tools, an app's door
   booking: ["booking-test"], // the add-booking skill's app template, deployed and run
   "business-fit": ["business-fit-test"], // the gap map, the businessFit tool, its records, the admin table (D1 on SQLite)
   "client-work": ["client-work-test"], // the client-work skill's templates (login, CMS, review box, proposals, portal), deployed and run

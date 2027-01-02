@@ -448,8 +448,10 @@ export const AUTO_COMPANY_TOOLS: ReadonlySet<string> = new Set([
  *  connection (a repo's push link), or are the owner's
  *  money. useApp reaches other companies' apps and may top up there with
  *  the payer's card (Agents buying); its own-app part is callApp, open.
- *  computer and research spend the wallet too. */
-export const AUTO_CLOSED_TOOLS: ReadonlySet<string> = new Set(["socialLink", "socialAccountsApp", "repoPushLink", "setupPayments", "adBalance", "useApp", "computer", "research"]);
+ *  computer and research spend the wallet too. calendar and changeCalendar
+ *  are the person's own, and who came in this way shares theirs only by
+ *  their own hand (calendar-share.ts). */
+export const AUTO_CLOSED_TOOLS: ReadonlySet<string> = new Set(["socialLink", "socialAccountsApp", "repoPushLink", "setupPayments", "adBalance", "useApp", "computer", "research", "calendar", "changeCalendar"]);
 /** A company tool, or these arguments of one, that it doesn't get */
 export function autoRefusesCall(name: string, args: Record<string, unknown> = {}): boolean {
   // (the person's own list of companies; their account's secrets)

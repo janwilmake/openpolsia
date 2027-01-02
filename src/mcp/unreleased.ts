@@ -75,6 +75,9 @@ export const UNRELEASED: Readonly<Record<string, Unreleased>> = {
   // Public pages, posts and ads of other businesses (capabilities/research),
   // for now only for companies of the platform's own founder
   research: { whole: true },
+  // People's own calendars (capabilities/calendar)
+  calendar: { whole: true },
+  changeCalendar: { whole: true },
   // An invite link for a friend, without an email address (invite-link.ts),
   // and a Claude organisation's people in by themselves (claude-org.ts): at
   // /mcp only on the company's page, whoever it is on for (EMA_COMPANIES)

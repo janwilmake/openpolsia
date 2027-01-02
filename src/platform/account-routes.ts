@@ -13,6 +13,8 @@ import { setConfirmInChat } from "./confirm-switch";
 import { FOR_CHAT, STEPUP_CLEAR, useStepup, verifyHref } from "./stepup";
 import { deleteIntro, introInput, saveIntro } from "./founder-intro";
 import { ACCOUNT_SOCIALS_API, changeAccountSocials } from "../capabilities/social/account-socials";
+import { changeAccountCalendars } from "../capabilities/calendar/calendar-connect";
+import { ACCOUNT_CALENDARS_API } from "../capabilities/calendar/pages/calendars";
 import { CONSENT_HEADERS, accountDeletePageHTML, deleteMessagePageHTML } from "../mcp/pages/mcp-consent";
 import { AGENTS_BUYING_PATH } from "../capabilities/payments/agent-mandate";
 import { handleAgentsBuying } from "../capabilities/payments/pages/agents-buying";
@@ -104,6 +106,15 @@ export async function handleAccountRoutes(request: Request, env: Env, ctx: Pick<
     const r = await changeAccountSocials(env, session.user.id, url.origin, new URLSearchParams(body.length <= 500 ? body : ""), (x) => ctx.waitUntil(x));
     if ("error" in r) return pageOf("Not connected", r.error, r.status);
     return new Response(null, { status: 303, headers: { Location: r.to, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+  }
+
+  // "Calendars" (capabilities/calendar/): their switches, and what each company gets
+  if (p === ACCOUNT_CALENDARS_API) {
+    if (request.method !== "POST") return pageOf("Not here", "Use your account page (/account).", 405);
+    const session = await auth.api.getSession({ headers: request.headers });
+    if (!session) return signInRedirect(request, "/account");
+    const body = await request.text().catch(() => "");
+    return changeAccountCalendars(env, session.user, new URLSearchParams(body.length <= 6000 ? body : ""));
   }
 
   // Agents buying (agent-mandate.ts): the person's own mandate; its card is on /account

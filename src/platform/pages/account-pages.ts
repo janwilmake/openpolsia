@@ -62,6 +62,8 @@ import { CONNECT_CSS } from "./connect-rows";
 import { SETUP_CARD_CSS, isGuard, setupCard } from "./setup-card";
 import type { PlanRow } from "../setup-plan";
 import { GET_PAID_PATH } from "../founder-step";
+import { ACCOUNT_CALENDARS_CSS, accountCalendarsHTML, calendarAskHTML, companyCalendarsHTML, type AccountCalendars } from "../../capabilities/calendar/pages/calendars";
+import type { CompanyCalendar } from "../../capabilities/calendar/calendar-share";
 import { PERSONAL_SOCIALS_CSS, networkIcon, personalSocialsHTML } from "./personal-socials";
 import { claudeAddUrl } from "./site-kit";
 import { FORM_CSS, FORM_DASHBOARD } from "../../mcp/pages/form-page";
@@ -505,7 +507,7 @@ ul.rows{list-style:none}
 .card.danger{border-color:var(--red)}
 button.red{background:var(--red);border-color:var(--red);color:#fff}
 button.red:hover{border-color:var(--red);filter:brightness(1.08)}
-${PERSONAL_SOCIALS_CSS}/* a company under another (company-tree.ts): indented, the name column
+${PERSONAL_SOCIALS_CSS}${ACCOUNT_CALENDARS_CSS}/* a company under another (company-tree.ts): indented, the name column
    shorter by as much so the lists stay aligned, a └ to its parent */
 .rows.cos li.d1{margin-left:20px;grid-template-columns:minmax(100px,220px) 1fr}
 .rows.cos li.d2{margin-left:40px;grid-template-columns:minmax(80px,200px) 1fr}
@@ -1168,7 +1170,7 @@ const shareAskHTML = (companyId: string, company: string, accounts: string[]): s
  *  forward: its email also goes to the owner's own mailbox, for the owner.
  *  Settings for admins and the owner (the domain page's role, worker.ts);
  *  the domains bought here for the owner (domain-sales-routes.ts). */
-export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; /** Networks of theirs it can't use until their yes (social/join-share.ts) */ heldSocial?: string[]; /** Accounts of theirs to ask about (social/inbox-share.ts) */ shareAsk?: string[]; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string; waits?: boolean } | null; /** Its rules to other addresses, while it holds customer data (mail-routes.ts) */ forwardRules?: { on: boolean; rules: { address: string; to: string; confirmed: boolean }[] } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** The viewer's AI connections still to confirm here (ai-confirm.ts) */ confirmAI?: ToConfirm | null; /** An EU company's block of services outside the EU (outside-eu.ts) */ outsideEu?: OutsideEuShown | null; dpa?: { last: DpaAcceptance | null; changed: boolean; /** The company's own saved details, for the owner only: fill in the form */ saved?: DpaDetails | null } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton; /** Its setup plan (setup-plan.ts planFor), the owner's; null: not read in time */ setup?: { rows: PlanRow[]; hidden: Record<string, string> } | null }): string {
+export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCompany; /** Networks of theirs it can't use until their yes (social/join-share.ts) */ heldSocial?: string[]; /** Accounts of theirs to ask about (social/inbox-share.ts) */ shareAsk?: string[]; /** Their calendar, to ask about (calendar/calendar-share.ts) */ calendarAsk?: CompanyCalendar | null; notice?: string | null; terms?: TermsNotice | null; brand?: Brand; secrets?: SecretsCardView | null; team?: TeamCardView | null; autoConnect?: AutoConnectView | null; autoConnectDocs?: boolean; pay?: "may" | "pays" | null; mail?: string; forward?: { on: boolean; to: string; waits?: boolean } | null; /** Its rules to other addresses, while it holds customer data (mail-routes.ts) */ forwardRules?: { on: boolean; rules: { address: string; to: string; confirmed: boolean }[] } | null; /** "Show revenue publicly" (revenue-public.ts) */ revenue?: RevenueCardView | null; customerData?: CustomerDataCardView | null; /** The viewer's AI connections still to confirm here (ai-confirm.ts) */ confirmAI?: ToConfirm | null; /** An EU company's block of services outside the EU (outside-eu.ts) */ outsideEu?: OutsideEuShown | null; dpa?: { last: DpaAcceptance | null; changed: boolean; /** The company's own saved details, for the owner only: fill in the form */ saved?: DpaDetails | null } | null; ownerEmail?: string | null; approvals: number; /** Its one next step (founder-step.ts), the owner's */ step?: StepId | null; routines?: RoutinesButton; /** Its setup plan (setup-plan.ts planFor), the owner's; null: not read in time */ setup?: { rows: PlanRow[]; hidden: Record<string, string> } | null }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const c = i.company;
   // (orders without Stripe: the way to Stripe for a business in another country stays, as on the list)
@@ -1197,7 +1199,7 @@ export function companyPageHTML(i: { email: string; me?: Me; company: OverviewCo
   ].filter(Boolean);
   // Their own AI still to confirm for a company that holds customer data: in that card; a member, who doesn't see it: a card
   const confirm = i.confirmAI ? `<h2>Confirm your AI</h2>${confirmForm(i.confirmAI, { back: "company" })}` : "";
-  const body = `${lines(i.notice, i.terms)}${i.heldSocial?.length ? heldSocialsHTML(c.id, c.name, i.heldSocial) : ""}${i.shareAsk?.length ? shareAskHTML(c.id, c.name, i.shareAsk) : ""}<p class="crumb"><a href="/dashboard">Companies</a> /</p>
+  const body = `${lines(i.notice, i.terms)}${i.heldSocial?.length ? heldSocialsHTML(c.id, c.name, i.heldSocial) : ""}${i.shareAsk?.length ? shareAskHTML(c.id, c.name, i.shareAsk) : ""}${i.calendarAsk ? calendarAskHTML(i.calendarAsk) : ""}<p class="crumb"><a href="/dashboard">Companies</a> /</p>
 <div class="head"><h1>${escapeHtml(c.name)}${euMark(c.eu)}</h1>${c.role !== "owner" ? `<span class="pill off">${escapeHtml(c.role)}</span>` : ""}</div>
 ${confirm && !(admin && i.customerData) ? `<div class="card" id="confirm-ai">${confirm}</div>` : ""}${next || card ? ROUTINES_LINE + next + card : ""}<div class="card"><h2>Addresses</h2><ul class="rows adr">${own}${c.parked
     .map((p) => `<li><span class="name">${escapeHtml(p.domain)}</span><span class="end">parked${p.ends ? ` · ${parkedWhen(p)}` : ""}</span></li>`)
@@ -1229,6 +1231,8 @@ ${confirm && !(admin && i.customerData) ? `<div class="card" id="confirm-ai">${c
 export interface TeamCardView {
   /** The personal accounts whose messages who joins can read (social/inbox-share.ts) */
   reads?: string | null;
+  /** Whose calendars it can use (calendar/calendar-share.ts), and whose appointments who joins sees */
+  calendars?: { rows: CompanyCalendar[]; me: string; seen: string | null };
   people: { id: string; email: string; name: string | null; role: string; /** Who made the link they came in by */ byLinkFrom: string | null; /** The viewer may take them out */ remove: boolean }[];
   invites: { id: string; email: string; link: boolean; /** A link for a few: "2 of 10 joined" */ joined: string | null; /** Who made it */ by: string; until: number }[];
   pay?: {
@@ -1267,7 +1271,7 @@ function teamCard(companyId: string, t: TeamCardView): string {
       : other
         ? `<p class="hint">They pay what its apps use. Its domains, phone and ads stay yours.</p>`
         : `<p class="hint">Someone you let pay accepts it themselves, with their own card. Until then you pay.</p>`;
-  return `<div class="card" id="team"><h2>Team</h2><ul class="rows team">${t.people.map(row).join("")}${t.invites.map(open).join("")}<li><span class="name">Invite with a link</span><span class="end">${form(team, { op: "link" }, "One person", "sm")}${form(team, { op: "link", for: "few" }, "A few friends")}</span></li></ul>${t.reads ? `<p class="hint">Whoever joins can read the comments and messages of ${escapeHtml(t.reads)}. Each person turns their own off on <a href="/account#socials">their account page</a>.</p>` : ""}${note}</div>`;
+  return `<div class="card" id="team"><h2>Team</h2><ul class="rows team">${t.people.map(row).join("")}${t.invites.map(open).join("")}<li><span class="name">Invite with a link</span><span class="end">${form(team, { op: "link" }, "One person", "sm")}${form(team, { op: "link", for: "few" }, "A few friends")}</span></li></ul>${t.reads ? `<p class="hint">Whoever joins can read the comments and messages of ${escapeHtml(t.reads)}. Each person turns their own off on <a href="/account#socials">their account page</a>.</p>` : ""}${t.calendars ? companyCalendarsHTML(t.calendars.rows, t.calendars.me) : ""}${t.calendars?.seen ? `<p class="hint">Whoever joins can see the appointments in ${escapeHtml(t.calendars.seen)}, and add new ones.</p>` : ""}${note}</div>`;
 }
 
 const revokeButton = (g: GrantListItem) => `<button type="button" data-grant="${escapeHtml(g.id)}" onclick="revoke(this)">Revoke</button>`;
@@ -1316,11 +1320,12 @@ function aboutCard(intro: FounderIntro | null): string {
 /** /account: who the founder is, whether their AI may confirm for them
  *  (confirm-switch.ts), and their data. Export and Delete each
  *  email a link (account.ts): the export's download, the deletion's confirm page. */
-export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intro?: FounderIntro | null; /** On: the line they agreed to (confirm-switch.ts) */ confirmInChat?: string | null; grants?: GrantListItem[]; /** Their own social accounts (account-socials.ts) */ socials?: PersonalSocials | null; /** Agents buying (agent-mandate.ts) */ agentsBuying?: AgentsBuyingView | null; approvals: number }): string {
+export function accountPageHTML(i: { email: string; me?: Me; brand?: Brand; intro?: FounderIntro | null; /** On: the line they agreed to (confirm-switch.ts) */ confirmInChat?: string | null; grants?: GrantListItem[]; /** Their own social accounts (account-socials.ts) */ socials?: PersonalSocials | null; /** Their calendars (capabilities/calendar/) */ calendars?: AccountCalendars | null; /** Agents buying (agent-mandate.ts) */ agentsBuying?: AgentsBuyingView | null; approvals: number }): string {
   const brand = i.brand || DEFAULT_BRAND;
   const body = `<div class="head"><h1>Account</h1></div>
 ${agentsCard(brand, i.grants ?? [])}
 ${i.socials ? personalSocialsHTML(i.socials) : ""}
+${i.calendars ? accountCalendarsHTML(i.calendars) : ""}
 ${aboutCard(i.intro ?? null)}
 <div class="card"><div class="act"><label class="sw"><input type="checkbox" role="switch" aria-describedby="confirm-line"${i.confirmInChat ? " checked" : ""} onchange="confirmInChat(this)">${CONFIRM_LABEL}</label><span class="hint" id="confirm-line">${escapeHtml(CONFIRM_RISK)} ${escapeHtml(CONFIRM_STILL)}${i.confirmInChat && i.confirmInChat !== CONFIRM_RISK ? ` ${escapeHtml(CONFIRM_AGAIN)}` : ""} Turning it on accepts our <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</span></div></div>
 ${i.agentsBuying ? agentsBuyingCard(i.agentsBuying, brand) : ""}

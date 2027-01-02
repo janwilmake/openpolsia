@@ -371,6 +371,8 @@ export async function forgetMembers(db: D1Database, companyId: string): Promise<
       ]),
     () => []
   );
+  // What its people shared of their calendars with it (calendar-share.ts)
+  await db.prepare(`DELETE FROM calendar_share WHERE company_id = ?`).bind(companyId).run().catch(() => {});
 }
 
 export interface TransferRow {

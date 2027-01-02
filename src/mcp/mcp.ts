@@ -56,6 +56,7 @@ import { microsoftOn } from "../platform/types";
 import { grantForAccessToken, isBoundGrant, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { AUTO_ACCOUNT_TOOLS, autoConnectHolds, autoInstructions, autoRefusal, autoRefusesCall, isAutoGrant, ownerHere } from "./auto-connect";
 import { heldLine, heldSocials } from "../capabilities/social/join-share";
+import { calendarNudge, calendarNudgeLine } from "../capabilities/calendar/calendar-share";
 import { nudgeLine, shareNudge } from "../capabilities/social/inbox-share";
 import { autoConnectForUser } from "../platform/claude-org";
 import { bashSummary } from "./tools/bash";
@@ -423,6 +424,9 @@ const MASKED_ARGS: Record<string, string[]> = {
   computer: ["command"],
   // Whose page was looked at: may be a person's (capabilities/research; and LOGGED_ARGS)
   research: ["find", "args", "only"],
+  // What an appointment says, and with whom (capabilities/calendar; and LOGGED_ARGS)
+  calendar: ["person"],
+  changeCalendar: ["person", "title", "location", "notes", "appointment", "start", "end"],
   // The company's details: a person's name, contact and address (company-identity.ts)
   // parent: the caller's own structure (company-tree.ts), not for the activity
   updateCompany: ["identity", "postalAddress", "parent"],
@@ -448,7 +452,9 @@ const LOGGED_ARGS: Record<string, string[]> = {
   saveFounderIntro: ["skip"],
   founderIntro: [],
   // Also an argument beside args, where a handle doesn't belong
-  research: ["read", "maxUsd", "company"]
+  research: ["read", "maxUsd", "company"],
+  calendar: ["from", "to", "company"],
+  changeCalendar: ["action", "kind", "level", "everywhere", "company"]
 };
 /** Tools whose path's query is masked: a Stripe path (stripeRequest: the
  *  old name), an app's (callApp) */
@@ -1224,6 +1230,13 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         if (ask.length && !(await inRun(env.DB, grant.id))) {
           answer = withLine(answer, "shareSocials", nudgeLine(ask));
           await recordFunnel(env.DB, grant.user_id, "socials_share", { feature: companyId, companyId });
+        } else if (!ask.length) {
+          // ... else their calendar (calendar/calendar-share.ts)
+          const calendar = await calendarNudge(env.DB, grant.user_id, companyId);
+          if (calendar && !(await inRun(env.DB, grant.id))) {
+            answer = withLine(answer, "shareCalendar", calendarNudgeLine(calendar));
+            await recordFunnel(env.DB, grant.user_id, "calendar_share", { feature: companyId, companyId });
+          }
         }
       }
       // The tick for a company that holds customer data ends in days: said

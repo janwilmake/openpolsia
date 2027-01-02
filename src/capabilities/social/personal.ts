@@ -66,7 +66,7 @@ export const SHARED_WITH = sharedWith("it");
 export const ALL_SHARED_WITH = sharedWith("them");
 export const SHARED_ENDS = "To stop: disconnect the account, or leave the company.";
 /** Said before somebody joins a company (the invite's page and its emailed sign-in) */
-export const JOIN_SHARES = (company: string) => `${company} can use the social accounts you connect to your account.`;
+export const JOIN_SHARES = (company: string) => `${company} can use the social accounts you connect to your account, and see when you're free or busy if you connect your calendar.`;
 
 /** The companies a user owns or is in now */
 export async function companiesOf(db: D1Database, userId: string): Promise<string[]> {
