@@ -161,6 +161,8 @@ export interface Alternative {
   costs?: { h2: string; body: string };
   /** What OpenPolsia is, for the JSON-LD, when the description is mostly about them */
   about?: string;
+  /** Before "moving" (Polsia: what to do with a bug nobody fixes) */
+  stuck?: { h2: string; body: string };
   moving?: { h2: string; body: string };
 }
 
@@ -205,6 +207,13 @@ export const ALTERNATIVES: Alternative[] = [
         <tr><td>To cancel</td><td>In your Polsia account, not here: <a href="#cancel">how to cancel</a>, from ${polsiaHelp("cancel-and-manage-billing", "Polsia's help page")}</td></tr>
       </table></div>
       <p style="margin-top:20px"><b>What OpenPolsia costs:</b> ${OUR_PRICE}. See <a href="/pricing">our pricing</a>.</p>`
+    },
+    stuck: {
+      h2: "Stuck on a bug in Polsia?",
+      body: `<p>Download your code first, so you have a copy whatever happens.</p>
+      <p>Then you can show it to your own AI, such as Claude or ChatGPT, and ask what is wrong. You don't need OpenPolsia for that.</p>
+      <p>If you want to go on here: your AI builds on a preview, tests it, and puts it live when you say yes. You can go back to an earlier version. There are no credits per task: small apps are free, and usage above {{FREE_ALLOWANCE_USD}} a month is at cost + 10%. Your AI's own plan is separate and has its own limits.</p>
+      <p>A plain website moves easily. An app with its own server and database has to be partly rewritten.</p>`
     },
     moving: {
       h2: "If your company is on Polsia",
@@ -457,7 +466,7 @@ ${a.news ? proseSection(a.news) : ""}${a.costs ? proseSection(a.costs) : ""}  <s
     <h2>Who should choose ${a.name}</h2>
     <div class="prose"><ul>${a.choose.map((c) => `<li>${c}</li>`).join("")}</ul></div>
   </div></section>
-${a.moving ? proseSection(a.moving) : ""}  <section class="sec"><div class="wrap"><h2>Questions</h2>${faqBlock(a.faq)}<p class="note">Other comparisons: <a href="/alternatives">alternatives</a>, <a href="/capabilities">per tool</a>.</p></div></section>
+${a.stuck ? proseSection(a.stuck) : ""}${a.moving ? proseSection(a.moving) : ""}  <section class="sec"><div class="wrap"><h2>Questions</h2>${faqBlock(a.faq)}<p class="note">Other comparisons: <a href="/alternatives">alternatives</a>, <a href="/capabilities">per tool</a>.</p></div></section>
   <section class="band"><div class="wrap"><div><h2>Try it in your own AI</h2><p>Companies are free.</p></div><div class="ctas">${GET_STARTED}</div></div></section>
   <div class="wrap"><p class="legal">${trademarkLine(a.name)}</p></div>`;
   return page({ path, title: a.title, description: a.description, body, css: CSS, ld: [appLd(path, a.about || a.description), faqLd(a.faq)] });
