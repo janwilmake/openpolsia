@@ -490,6 +490,8 @@ export interface Env {
    *  password, "<address> <SHA-256 of the password, hex>", up to four,
    *  separated by ";" (review-login.ts); unset: no such login */
   REVIEW_LOGIN?: string;
+  /** Secret: more of them, same form, without touching the first */
+  REVIEW_LOGIN_2?: string;
   /** "1" in wrangler dev only (top-level vars in wrangler.json; the prod env
    *  has its own vars): allows the *.localhost.localhost hosts of the repos host */
   LOCAL_DEV?: string;

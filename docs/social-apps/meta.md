@@ -67,7 +67,7 @@ Pages and Instagram accounts are subscribed on connect (`subscribed_apps`); Thre
 - A **test Instagram professional account** in a business portfolio Jan manages, with **Allow access to messages** on (Instagram app: Settings → Messages and story replies → Message controls → Connected tools), and its **Threads profile**. While the app is in development it needs the **Instagram Tester** role (App roles; accept it in Instagram on the web: Settings → Website permissions → Apps and websites → Tester invites). Meta's test users don't work for this login.
 - A **second, personal account** (Instagram + Facebook + Threads) to comment, mention and DM from in the video. On Threads it needs the **Threads Tester** role too (App roles; accept it in the browser, signed in as that account: threads.com → Settings → More settings → Website permissions → Invitations): before the approval Meta's `/mentions` returns only mentions made by a tester of our app ([Meta's docs](https://developers.facebook.com/docs/threads/threads-mentions/)). Replies come in without it.
 - An Instagram mention arrives as ids only. Firmkit asks Meta for its text, and for a post who wrote it (`mentioned_media`, `mentioned_comment`); Meta gives no author for a comment and no link for either.
-- A **reviewer login**: a new Google account, signed up on firmkit.ai with a company "Firmkit Review", and a claude.ai account (Continue with Google) with Firmkit added as a connector. Jan connects the test Page, Instagram and Threads to that company once and uploads one photo as `photos/review.jpg`, so reviewers can try everything without Meta passwords of ours. 2-step verification off.
+- A **reviewer login**: `meta-review@firmkit.ai` with a random password, in the secret `REVIEW_LOGIN_2` (`src/platform/review-login.ts`; no codes, and the other reviewers' `REVIEW_LOGIN` stays untouched). Jan signs in with it on firmkit.ai (Other, the address, the password), names the company "Firmkit Review", connects the test Page, Instagram and Threads to it once and uploads one photo as `photos/review.jpg`, so reviewers can try everything without Meta passwords of ours. They use their own Claude account: Google can ask a shared one for a code, and Claude's terms don't allow sharing an account.
 
 Passwords go in 1Password and only into Meta's form, never in this repo.
 
@@ -125,15 +125,15 @@ English UI everywhere. No audio needed: each scene gets an on-screen caption (th
 ## 5. Reviewer instructions (paste)
 
 > Firmkit is used from an AI assistant. To test:
-> 1. Open https://claude.ai and choose Continue with Google with the account below. Firmkit is already added as a connector.
-> 2. New chat: "Use Firmkit. What's in my social inbox?" The company "Firmkit Review" has a test Instagram account, Facebook Page and Threads profile connected.
-> 3. Comment on, mention or message those accounts from your test user, ask again, then "Reply to the newest comment: thanks!" and click Approve on the card. "Send a private reply to that comment" works on Facebook and Instagram.
-> 4. "Post photos/review.jpg on Instagram, Facebook and Threads with the text: Hello from the review", then Approve. "How did my posts do?" shows the numbers; "Delete the Threads post" deletes it.
-> 5. To connect your own account: "Connect Instagram" (or Facebook, Threads) and open the link.
+> 1. Sign in to https://claude.ai with your own account (a free one works).
+> 2. Open https://claude.ai/customize/connectors: Add, Add custom connector, https://firmkit.ai/mcp, Continue, Add.
+> 3. Connect it. On Firmkit's sign-in page choose Other, type the email address below and click "Email me a link". For this address a password field opens instead, and no email is sent. Enter the password, sign in and allow Claude.
+> 4. New chat: "Use Firmkit. What's in my social inbox?" The company "Firmkit Review" has a test Instagram account, Facebook Page and Threads profile connected.
+> 5. Comment on, mention or message those accounts from your test user, ask again, then "Reply to the newest comment: thanks!" and click Approve on the card. "Send a private reply to that comment" works on Facebook and Instagram.
+> 6. "Post photos/review.jpg on Instagram, Facebook and Threads with the text: Hello from the review", then Approve. "How did my posts do?" shows the numbers; "Delete the Threads post" deletes it.
+> 7. To connect your own account: "Connect Instagram" (or Facebook, Threads) and open the link.
 >
-> Login: (the reviewer Google account and password, from 1Password)
-
-If Meta writes that the Google sign-in asked for a code, reply with a fresh code or point to the screencast.
+> Login: (the address and password, from 1Password)
 
 ## 6. Data handling answers
 
