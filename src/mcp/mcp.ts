@@ -409,6 +409,9 @@ const MASKED_ARGS: Record<string, string[]> = {
   useApp: ["body"],
   // A code, and a secret's value (confirm-in-chat.ts)
   confirmAction: ["code", "value"],
+  // The send code of an email's card (mail-draft.ts)
+  decideCard: ["code"],
+  decideApproval: ["code"],
   // The panel's one-time code (unipile-app.ts)
   connectUnipile: ["code"],
   // A command can hold a customer's details or a key (logArgs: what it changed)
@@ -1132,7 +1135,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         }
         else if (target) {
           // The role and the owner (the plan is theirs) go to the DO too
-          answer = await stubOf(target.id).mcpCall({ ...caller(), companyArg: !!named, ...acting }, name, callArgs);
+          answer = await stubOf(target.id).mcpCall({ ...caller(), panel: !!state.showsApps, companyArg: !!named, ...acting }, name, callArgs);
           // A fresh stage for the instructions (stageOf)
           if (name === "whoami") rememberStage(target.id, nextSkillOf(answer));
           if (name === "whoami") answer = withFields(answer, {}, { fileUploads: FILES_LINE });

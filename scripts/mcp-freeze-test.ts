@@ -152,7 +152,7 @@ await test("/mcp/latest: /mcp and exactly what unreleased.ts lists; the instruct
   }
 });
 
-await test("LATEST_UNLISTED: useAppAsFounder stays on /mcp and /claude/mcp as frozen; on /mcp/latest it isn't listed, useApp is, and a call by the old name still goes to callApp, not refused", () => {
+await test("LATEST_UNLISTED: useAppAsFounder stays on /mcp and /claude/mcp as frozen; on /mcp/latest it isn't listed, useApp is, and a call by the old name still goes to callApp, not refused; so for draftReply and draftMail", () => {
   const working = [...accountTools(false, true, true), ...company].filter((t) => t.name !== "connectUnipile");
   for (const [old, now] of Object.entries(LATEST_UNLISTED)) {
     assert.ok(served[MCP_PATH].other.tools.some((t) => t.name === old), `${old} on /mcp`);
@@ -160,10 +160,11 @@ await test("LATEST_UNLISTED: useAppAsFounder stays on /mcp and /claude/mcp as fr
     assert.ok(UNRELEASED[now]?.whole, `${now} is unreleased as a whole`);
     const latest = listAt(MCP_LATEST_PATH, "other").map((t) => t.name);
     assert.ok(latest.includes(now) && !latest.includes(old));
-    const r = resolveCall(old, { app: "pipeline", path: "/api/events" }, working);
-    assert.equal(r.name, "callApp");
+    const call = { useAppAsFounder: { to: "callApp", args: { app: "pipeline", path: "/api/events" } }, draftReply: { to: "draftReply", args: { emailId: "e1", body: "Hi" } } }[old]!;
+    const r = resolveCall(old, call.args, working);
+    assert.equal(r.name, call.to);
     const e = editionsOf(editionIds(MCP_LATEST_PATH, CLIENTS.claude));
-    assert.equal(e.refusal(ORIGIN, r.name, r.args) ?? e.listedRefusal(ORIGIN, old, { app: "pipeline", path: "/api/events" }), null, "answered at /mcp/latest");
+    assert.equal(e.refusal(ORIGIN, r.name, r.args) ?? e.listedRefusal(ORIGIN, old, call.args), null, "answered at /mcp/latest");
   }
   // The new tool's inputs, exactly (company as every company tool)
   const u = listAt(MCP_LATEST_PATH, "other").find((t) => t.name === "useApp")!;

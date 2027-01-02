@@ -9,6 +9,7 @@
 // asking: a live grant of the owner over MCP.
 import { decideCard, editCard, type Card, type CardActions, type CardEdits, type PostPublisher, type SiteRef } from "./cards";
 import type { MailSender } from "../capabilities/email/mail";
+import { DRAFT_CHANGED, draftVersion } from "../capabilities/email/mail-draft";
 
 export interface FounderCardDeps {
   /** The company's mail sender (an approved email_reply is sent with it) */
@@ -41,6 +42,8 @@ export interface FounderCardInput {
   action?: unknown;
   edits?: unknown;
   answer?: unknown;
+  /** An email sent from its card: the draft as the founder saw it (mail-draft.ts draftVersion) */
+  seen?: unknown;
 }
 
 export type FounderCardAnswer = { status: 200 | 400; body: { card?: Card; error?: string } & Record<string, unknown> };
@@ -52,13 +55,19 @@ export async function founderCard(d: FounderCardDeps, id: string, op: "decide" |
     if ("error" in out) return { status: 400, body: out };
     return { status: 200, body: out };
   }
+  const actions = await d.actions();
+  // Compared here with nothing awaited before decideCard claims the card: what goes out is what they saw
+  if (typeof b.seen === "string") {
+    const row = [...d.sender.sql.exec("SELECT payload FROM card WHERE id = ? AND status = 'pending'", id)][0] as { payload: string } | undefined;
+    if (row && draftVersion(JSON.parse(row.payload || "{}")) !== b.seen) return { status: 400, body: { error: DRAFT_CHANGED } };
+  }
   const out = await decideCard(
     d.sender,
     id,
     String(b.action || ""),
     edits,
     typeof b.answer === "string" ? b.answer : undefined,
-    await d.actions(),
+    actions,
     d.publisher ? { publisher: d.publisher, site: d.site, ...(d.same ? { same: d.same } : {}), approver: d.approver } : undefined
   );
   if ("error" in out) return { status: 400, body: out };
